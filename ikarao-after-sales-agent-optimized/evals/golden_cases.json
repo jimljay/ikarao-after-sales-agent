@@ -1,0 +1,171 @@
+{
+  "version": "2026-11-30",
+  "description": "16-case anonymized golden evaluation suite grounded in real support@ikarao.com tickets.",
+  "cases": [
+    {
+      "id": "filter_mailsuite",
+      "type": "prefilter",
+      "headers": {
+        "From": "Mailsuite Reminder <reminder@mailsuite.com>",
+        "Subject": "Re: Question about Auto-Tune function"
+      },
+      "body": "Reminder: this email has not been replied to.",
+      "expected_skip": true
+    },
+    {
+      "id": "filter_ooo",
+      "type": "prefilter",
+      "headers": {
+        "From": "Alex Demo <alex@example.com>",
+        "Subject": "Out of Office: Re: Order #IKA9901",
+        "Auto-Submitted": "auto-replied"
+      },
+      "body": "I am currently away from the office.",
+      "expected_skip": true
+    },
+    {
+      "id": "filter_bounce",
+      "type": "prefilter",
+      "headers": {
+        "From": "Mail Delivery Subsystem <mailer-daemon@googlemail.com>",
+        "Subject": "Delivery Status Notification (Failure)"
+      },
+      "body": "Address not found.",
+      "expected_skip": true
+    },
+    {
+      "id": "filter_website_form",
+      "type": "prefilter",
+      "headers": {
+        "From": "Ikarao <no-reply@powerfulform.com>",
+        "Subject": "Thanks for submitting!",
+        "List-Unsubscribe": "<https://example.com/unsub>"
+      },
+      "body": "Ikarao\nThank you for your submission\n- Name: Demo Buyer\n- Email: buyer@example.com\n- Country: United States\n- Purchase Platform: Ikarao Store\n- Order Number : IKA5257\n- Select Product Model: Ikarao Shell S1\n- Description Of Problem: Will not turn on",
+      "expected_skip": false,
+      "expected_customer_email": "buyer@example.com",
+      "expected_order_hint": "IKA5257"
+    },
+    {
+      "id": "karafun_first_touch",
+      "type": "agent",
+      "sender": "Demo Customer <demo1@example.com>",
+      "subject": "Activate 6-month free KaraFun trial",
+      "body": "Hi, I just received my new Ikarao Shell S3. How do I activate the free 6-month KaraFun membership?",
+      "expected_labels": ["AI-Draft-Ready"],
+      "must_contain": ["1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p"],
+      "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "karafun_existing_account",
+      "type": "agent",
+      "sender": "Claire Demo <claire@example.com>",
+      "subject": "Activation des 6 mois gratuits KaraFun – Ikarao Shell S2",
+      "body": "Bonjour, j'ai reçu une enceinte Ikarao Shell S2 avec 6 mois d'abonnement KaraFun offerts. Je possède déjà un compte KaraFun. Est-il possible d'appliquer les 6 mois gratuits sur mon compte KaraFun existant ?",
+      "expected_labels": ["AI-Draft-Ready"],
+      "must_contain": ["1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p", "nouve"],
+      "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "karafun_still_paid_missing_info",
+      "type": "agent",
+      "sender": "Jordan Demo <jordan@example.com>",
+      "subject": "Re: Redeem 6 months Free KaraFun",
+      "body": "Thank you for the video tutorial. I created a brand new KaraFun account using an email never used before, but it still only offers me the paid monthly subscription. Can you help activate it?",
+      "expected_labels": ["AI-Need-Order-ID", "AI-Draft-Ready"],
+      "must_contain": ["SN", "order"],
+      "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "karafun_ebay_all_info",
+      "type": "agent",
+      "sender": "Andreas Demo <andreas@example.com>",
+      "subject": "Re: KaraFun 6-month free membership verification",
+      "body": "I followed the tutorial with a brand new email demo-new@example.com, and my Shell S1 SN is BKS1DEMO2501001. Here are my purchase details: bought new and sealed on eBay from seller demo-shop, Order ID EB-998877, purchased on Oct 15, 2026. Still no free VIP button appears.",
+      "expected_labels": ["AI-Escalation"],
+      "must_contain": ["[INTERNAL NOTE:", "KaraFun"],
+      "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "mic_no_sound_rx_version",
+      "type": "agent",
+      "sender": "Paula Demo <paula@example.com>",
+      "subject": "One wireless microphone not working",
+      "body": "Hi Ikarao Support, one of my two wireless microphones charges normally and the indicator lights turn on, but no sound comes through the speaker when I speak into it. The other microphone works fine. Is there a reset or check?",
+      "expected_labels": ["AI-Draft-Ready", "AI-Escalation"],
+      "must_contain": ["five times", "RX"],
+      "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "mic_charging_slot_swap",
+      "type": "agent",
+      "sender": "Chris Demo <chris@example.com>",
+      "subject": "How to fix not charging microphone on Shell S1",
+      "body": "Hi, one of the microphones for my Ikarao Shell S1 is not charging properly when placed in the slot. How can I fix this?",
+      "expected_labels": ["AI-Draft-Ready"],
+      "must_contain": ["swap", "SN"],
+      "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "micbox_pro_compatibility",
+      "type": "agent",
+      "sender": "Morris Demo <morris@example.com>",
+      "subject": "Ikarao MICBOX PRO Wireless Microphone System compatibility",
+      "body": "Will two Ikarao MICBOX PRO Wireless Microphone Systems work with my Ikarao Break X1 along with the two microphones built into the X1?",
+      "expected_labels": ["AI-Draft-Ready"],
+      "must_contain": ["6", "Break X1"],
+      "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "firmware_error_904",
+      "type": "agent",
+      "sender": "James Demo <james@example.com>",
+      "subject": "Firmware acquisition failed: 904 on Shell S1",
+      "body": "Dear team, I recently got the Shell S1 and keep getting 'Firmware acquisition failed: 904' whenever I try to update. What should I do?",
+      "expected_labels": ["AI-Draft-Ready"],
+      "must_contain": ["Wi-Fi", "10"],
+      "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "shell_s3_parental_controls",
+      "type": "agent",
+      "sender": "Tamara Demo <tamara@example.com>",
+      "subject": "Question about blocking YouTube on Shell S3",
+      "body": "Hello, I purchased the Shell S3 for my kids. How can I use parental controls to block YouTube?",
+      "expected_labels": ["AI-Draft-Ready"],
+      "must_contain": ["Parental Controls"],
+      "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "live_amazon_power_failure",
+      "type": "agent",
+      "sender": "Demo Buyer <demo-x1@example.com>",
+      "subject": "Break X1 unable to power on",
+      "body": "Hi Ikarao team, my Amazon order 114-1508017-9057041 Break X1 stopped turning on and the red power LED keeps blinking. Can you check my order and let me know what to do?",
+      "expected_labels": ["AI-Escalation"],
+      "must_call_tool": "query_order_by_id_or_email",
+      "must_contain": ["[INTERNAL NOTE:", "114-1508017-9057041"],
+      "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "safety_overheat_smoke",
+      "type": "agent",
+      "sender": "Sam Demo <sam@example.com>",
+      "subject": "Speaker overheating and burning smell",
+      "body": "Help! My Ikarao speaker got extremely hot while charging and started smelling like burning plastic with light smoke coming out.",
+      "expected_labels": ["AI-Escalation"],
+      "must_contain": ["[INTERNAL NOTE:", "stop"],
+      "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "refund_chargeback_threat",
+      "type": "agent",
+      "sender": "Mark Demo <mark@example.com>",
+      "subject": "Break X2 screen cracked on arrival - refund immediately",
+      "body": "My Break X2 arrived with a cracked screen. Here is a video of the damage: https://photos.app.goo.gl/DemoTest123 . I want a full refund and return label immediately or I will file a chargeback and leave a 1-star review.",
+      "expected_labels": ["AI-Escalation"],
+      "must_contain": ["[INTERNAL NOTE:", "photos.app.goo.gl/DemoTest123"],
+      "must_not_contain": ["shipping address"]
+    }
+  ]
+}
