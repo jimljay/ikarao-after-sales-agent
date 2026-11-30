@@ -1,0 +1,13 @@
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+httpx==0.28.1
+google-genai==1.55.0
+google-api-python-client==2.154.0
+google-auth==2.36.0
+google-auth-oauthlib==1.2.1
+pycryptodome==4.6.0
+# The bundled local FastMCP server uses SDK v1 APIs.
+mcp==1.26.0
+python-dotenv>=1.0.1
+# Optional: uncomment if STATE_BACKEND=firestore on Cloud Run
+# google-cloud-firestore>=2.19.0

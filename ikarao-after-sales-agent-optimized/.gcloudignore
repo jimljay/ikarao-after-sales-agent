@@ -1,0 +1,10 @@
+.gcloudignore
+.git
+.venv*
+.env
+.data
+**/__pycache__
+**/*.pyc
+client_secret*.json
+token*.json
+*.zip
