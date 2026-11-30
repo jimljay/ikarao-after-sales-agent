@@ -1,0 +1,28 @@
+# Release archives are generated locally; track their source instead.
+*.zip
+*.zip.sha256
+.DS_Store
+
+# Credentials and local state, including files outside the project folder.
+.env*
+!.env.example
+.venv*/
+venv/
+.data/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+*.db-*
+*.sqlite*
+*.log
+client_secret*.json
+token*.json
+credentials*.json
+service-account*.json
+service_account*.json
+*.pem
+*.key
+*.p12
+.Rhistory
+.RData
