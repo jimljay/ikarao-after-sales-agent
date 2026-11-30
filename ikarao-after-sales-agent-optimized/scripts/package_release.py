@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Build a clean, source-only ZIP; exclude local credentials and runtime state."""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+import zipfile
+
+ROOT = Path(__file__).resolve().parent.parent
+BLOCKED_DIRS = {".git", ".data", "__pycache__", ".pytest_cache", "node_modules"}
+
+
+def included(path: Path) -> bool:
+    relative = path.relative_to(ROOT)
+    if path.is_symlink() or not path.is_file():
+        return False
+    if any(part in BLOCKED_DIRS or part.startswith(".venv") for part in relative.parts):
+        return False
+    name = path.name
+    if name.startswith(("client_secret", "token")) or name in (".env", ".DS_Store", "last_eval_report.json"):
+        return False
+    if name.startswith(".env") and name != ".env.example":
+        return False
+    if name == ".env.example":
+        return True
+    if name in ("Dockerfile", ".gitignore", ".dockerignore", ".gcloudignore"):
+        return True
+    return path.suffix in {".py", ".md", ".json", ".txt", ".sh", ".command"}
+
+
+def build(output: Path | None = None) -> Path:
+    output = output or ROOT.parent / "ikarao-after-sales-agent-v1.1.0-optimized.zip"
+    files = sorted(path for path in ROOT.rglob("*") if included(path))
+    manifest = []
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in files:
+            relative = path.relative_to(ROOT).as_posix()
+            archive.write(path, ROOT.name + "/" + relative)
+            manifest.append(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + relative)
+        archive.writestr(ROOT.name + "/MANIFEST.sha256", "\n".join(manifest) + "\n")
+    with zipfile.ZipFile(output) as archive:
+        if archive.testzip() is not None:
+            raise RuntimeError("ZIP integrity check failed")
+    checksum = hashlib.sha256(output.read_bytes()).hexdigest()
+    output.with_suffix(".zip.sha256").write_text(checksum + "  " + output.name + "\n")
+    print(f"{output}\n{len(files)} source files; {output.stat().st_size} bytes")
+    return output
+
+
+if __name__ == "__main__":
+    build()
