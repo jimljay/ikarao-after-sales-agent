@@ -26,7 +26,8 @@ jobs:
             ikarao-after-sales-agent-optimized/requirements.txt
             ikarao-after-sales-agent-optimized/constraints-tested.txt
       - name: Install dependencies
-        run: python -m pip install --only-binary=:all: -r requirements.txt -c constraints-tested.txt
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt -c constraints-tested.txt
       - name: Check dependency compatibility
         run: python -m pip check
       - name: Run offline tests
