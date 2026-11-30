@@ -1,0 +1,33 @@
+name: Offline tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    name: Offline tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ikarao-after-sales-agent-optimized
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            ikarao-after-sales-agent-optimized/requirements.txt
+            ikarao-after-sales-agent-optimized/constraints-tested.txt
+      - name: Install dependencies
+        run: python -m pip install --only-binary=:all: -r requirements.txt -c constraints-tested.txt
+      - name: Check dependency compatibility
+        run: python -m pip check
+      - name: Run offline tests
+        run: python -m unittest discover -s tests -v
