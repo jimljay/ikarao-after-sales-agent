@@ -1,0 +1,394 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import tempfile
+import time
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from fastapi.testclient import TestClient
+
+from app import main
+from app.config import Settings
+from app.operations import OperationsStore
+from app.state_store import SQLiteStateStore
+
+SECRET = "unit-test-access-secret-long-enough"
+HEADERS = {"x-cron-secret": SECRET}
+
+
+class FakeGmail:
+    def __init__(self):
+        self.created = []
+        self.lookups = []
+        self.contexts = {}
+
+    def get_profile(self):
+        return {"emailAddress": "support@ikarao.com"}
+
+    def list_candidate_threads(self, max_results=5):
+        self.lookups.append(max_results)
+        return list(self.contexts)[:max_results]
+
+    def list_candidate_page(self, max_results=5, page_token=""):
+        return {"thread_ids": self.list_candidate_threads(max_results), "next_page_token": ""}
+
+    def fetch_thread_context(self, thread_id):
+        return self.contexts[thread_id]
+
+    def thread_has_draft_for_rfc_id(self, thread_id, rfc_id):
+        return any(row["thread_id"] == thread_id for row in self.created)
+
+    def create_thread_draft_and_label(self, **kwargs):
+        self.created.append(kwargs)
+        return "draft-" + str(len(self.created))
+
+    def list_all_candidate_threads(self):
+        return list(self.contexts)
+
+    def list_added_messages(self, history_id):
+        return [{"thread_id": "t1", "message_id": "m1"}]
+
+
+def context(thread_id):
+    return {"skip": False, "latest_message_id": "m-" + thread_id, "rfc_message_id": "<" + thread_id + "@example.com>",
+            "subject": "Help", "sender": "Alex <alex@example.com>", "order_id_hints": [], "attachments": [],
+            "turns": [{"role": "customer", "body": "Help"}]}
+
+
+def good_result():
+    return {"draft_reply": "Please follow the applicable steps.", "status_label": "AI-Draft-Ready", "detected_category": "general", "processing_error": False}
+
+
+class TestAPI(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        with patch.dict(os.environ, {}, clear=True):
+            self.settings = replace(Settings.from_env(), cron_shared_secret=SECRET, worker_enabled=False,
+                                    sqlite_db_path=str(Path(self.tmp.name) / "processed.db"),
+                                    operations_db_path=str(Path(self.tmp.name) / "ops.db"))
+        self.ops = OperationsStore("sqlite", self.settings.operations_db_path)
+        self.processed = SQLiteStateStore(self.settings.sqlite_db_path)
+        self.gmail = FakeGmail()
+        self.gmail.contexts = {"t1": context("t1")}
+        self.runner = MagicMock()
+        self.runner.process_ticket = AsyncMock(return_value=good_result())
+        self.patches = [patch.object(main, "_settings", self.settings), patch.object(main, "_operations", self.ops),
+                        patch.object(main, "_state_store", self.processed), patch.object(main, "_gmail_client", self.gmail),
+                        patch.object(main, "_agent_runner", self.runner), patch.object(main, "_last_checks", {})]
+        for item in self.patches:
+            item.start()
+        self.client = TestClient(main.app)
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.ops.close()
+        self.processed._conn.close()
+        self.tmp.cleanup()
+
+    def ready(self):
+        main._settings = replace(self.settings, llm_api_key="test-model", gmail_client_id="id", gmail_client_secret="secret",
+                                 gmail_refresh_token="refresh", worker_enabled=True)
+
+    def test_health_is_offline_and_explains_missing_configuration(self):
+        with patch.object(main, "get_agent_runner", side_effect=AssertionError("must not create provider")):
+            response = self.client.get("/healthz")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["components"]["llm"]["status"], "not_configured")
+        self.assertIn("LLM_API_KEY", response.json()["components"]["llm"]["missing"])
+
+    def test_configured_does_not_mean_connected(self):
+        self.ready()
+        data = self.client.get("/healthz").json()
+        self.assertTrue(data["llm_configured"])
+        self.assertEqual(data["components"]["llm"]["status"], "configured_unchecked")
+        self.assertIsNone(data["components"]["llm"]["last_check"])
+
+    def test_secret_is_fail_closed_for_missing_placeholder_and_wrong_value(self):
+        for secret in ("", "change_me_to_a_random_string", "short"):
+            main._settings = replace(self.settings, cron_shared_secret=secret)
+            self.assertEqual(self.client.post("/cron/scan-inbox").status_code, 503)
+        main._settings = self.settings
+        self.assertEqual(self.client.post("/connections/check").status_code, 401)
+        self.assertEqual(self.client.get("/jobs", headers={"x-cron-secret": "wrong"}).status_code, 401)
+
+    def test_connection_check_skips_unconfigured_and_remembers_result(self):
+        response = self.client.post("/connections/check", headers=HEADERS, json={"targets": ["llm"]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["checks"]["llm"]["status"], "not_configured")
+        self.assertIsNotNone(self.client.get("/healthz").json()["components"]["llm"]["last_check"])
+
+    def test_connection_failure_never_leaks_provider_body_or_secret(self):
+        self.ready()
+        with patch("app.diagnostics.build_llm_provider") as factory:
+            factory.return_value.ping = AsyncMock(side_effect=RuntimeError("token=SUPER-SECRET"))
+            response = self.client.post("/connections/check", headers=HEADERS, json={"targets": ["llm"]})
+        self.assertEqual(response.json()["checks"]["llm"]["status"], "connection_failed")
+        self.assertNotIn("SUPER-SECRET", response.text)
+        self.assertEqual(self.client.get("/healthz").json()["components"]["llm"]["status"], "connection_failed")
+
+    def test_mock_needs_no_credentials_or_mailbox(self):
+        response = self.client.post("/debug/simulate", json={"body": "Help me please"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["is_demo"])
+        self.assertIn("DEMO", response.json()["draft_reply"])
+        self.runner.process_ticket.assert_not_called()
+        self.assertEqual(self.gmail.created, [])
+
+    def test_mock_still_escalates_refund_and_uninspected_media(self):
+        response = self.client.post("/debug/simulate", json={"body": "I want a full refund"})
+        self.assertEqual(response.json()["status_label"], "AI-Escalation")
+        self.assertEqual(len(self.client.get("/debug/examples").json()["examples"]), 4)
+
+    def test_live_requires_access_and_model(self):
+        body = {"mode": "live", "body": "Help"}
+        self.assertEqual(self.client.post("/debug/simulate", json=body).status_code, 401)
+        self.assertEqual(self.client.post("/debug/simulate", json=body, headers=HEADERS).status_code, 503)
+
+    def test_live_receives_history_and_image_without_gmail_writes(self):
+        self.ready()
+        image = b"\x89PNG\r\n\x1a\n" + b"example"
+        body = {"mode": "live", "body": "It still fails", "history": [{"role": "support", "body": "Try slot swapping."}],
+                "attachments": [{"filename": "demo.png", "mime_type": "image/png", "data_base64": base64.b64encode(image).decode()}]}
+        response = self.client.post("/debug/simulate", json=body, headers=HEADERS)
+        self.assertEqual(response.status_code, 200)
+        ctx = self.runner.process_ticket.call_args.args[0]
+        self.assertEqual(len(ctx["turns"]), 2)
+        self.assertEqual(ctx["attachments"][0]["bytes"], image)
+        self.assertEqual(self.gmail.created, [])
+
+    def test_invalid_attachment_and_blank_body_rejected(self):
+        attachment = {"filename": "a.jpg", "mime_type": "image/jpeg", "data_base64": "not valid"}
+        self.assertEqual(self.client.post("/debug/simulate", json={"body": "Help", "attachments": [attachment]}).status_code, 422)
+        self.assertEqual(self.client.post("/debug/simulate", json={"body": "   "}).status_code, 422)
+
+    def test_technical_model_failure_returns_502(self):
+        self.ready()
+        self.runner.process_ticket.return_value = {**good_result(), "processing_error": True}
+        response = self.client.post("/debug/simulate", json={"mode": "live", "body": "Help"}, headers=HEADERS)
+        self.assertEqual(response.status_code, 502)
+
+    def test_scan_persists_safe_default_and_enforces_limit(self):
+        self.ready()
+        main._settings = replace(main._settings, max_scan_threads=2)
+        response = self.client.post("/cron/scan-inbox", json={"max_threads": 10}, headers=HEADERS)
+        self.assertEqual(response.status_code, 202)
+        job = self.ops.get("job:" + response.json()["id"])
+        self.assertTrue(job["payload"]["dry_run"])
+        self.assertEqual(job["payload"]["max_threads"], 2)
+        self.assertEqual(self.gmail.created, [])
+        self.assertEqual(self.client.post("/cron/scan-inbox", json={"max_threads": 101}, headers=HEADERS).status_code, 422)
+
+    def test_preview_worker_never_calls_model_or_marks_processed(self):
+        self.ready()
+        self.client.post("/cron/scan-inbox", headers=HEADERS)
+        asyncio.run(main.run_one_job())
+        self.assertEqual(self.ops.jobs()[0]["result"]["previewed"], 1)
+        self.runner.process_ticket.assert_not_called()
+        self.assertFalse(self.processed.is_processed("m-t1"))
+        self.assertEqual(self.gmail.created, [])
+
+    def test_live_duplicate_jobs_only_create_one_draft(self):
+        self.ready()
+        for _ in range(2):
+            self.client.post("/cron/scan-inbox", headers=HEADERS, json={"dry_run": False})
+            asyncio.run(main.run_one_job())
+        self.assertEqual(len(self.gmail.created), 1)
+        self.assertTrue(self.processed.is_processed("m-t1"))
+
+    def test_generation_failure_is_retriable_and_does_not_create_placeholder_draft(self):
+        self.ready()
+        self.runner.process_ticket.return_value = {**good_result(), "processing_error": True}
+        response = self.client.post("/cron/scan-inbox", headers=HEADERS, json={"dry_run": False})
+        asyncio.run(main.run_one_job())
+        job = self.client.get(response.json()["status_url"], headers=HEADERS).json()
+        self.assertEqual(job["status"], "completed_with_errors")
+        self.assertEqual(job["result"]["retry_thread_ids"], ["t1"])
+        self.assertFalse(self.processed.is_processed("m-t1"))
+        self.assertEqual(self.gmail.created, [])
+
+    def test_partial_retry_only_retries_failed_threads(self):
+        self.ready()
+        self.gmail.contexts["t2"] = context("t2")
+        self.runner.process_ticket.side_effect = [good_result(), {**good_result(), "processing_error": True}, good_result()]
+        response = self.client.post("/cron/scan-inbox", headers=HEADERS, json={"dry_run": False})
+        asyncio.run(main.run_one_job())
+        job_id = response.json()["id"]
+        self.assertEqual(self.client.post(f"/jobs/{job_id}/retry", headers=HEADERS).status_code, 202)
+        self.assertEqual(self.ops.get("job:" + job_id)["payload"]["thread_ids"], ["t2"])
+        asyncio.run(main.run_one_job())
+        self.assertEqual(len(self.gmail.created), 2)
+        self.assertEqual(self.ops.get("job:" + job_id)["status"], "completed")
+        self.assertEqual(self.client.post(f"/jobs/{job_id}/retry", headers=HEADERS).status_code, 409)
+
+    def test_new_reply_during_generation_prevents_stale_draft(self):
+        self.ready()
+        self.gmail.fetch_thread_context = MagicMock(side_effect=[context("t1"), {"skip": True, "reason": "support_replied"}])
+        result = asyncio.run(main.scan_unprocessed_inbox({"dry_run": False, "max_threads": 1}))
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(self.gmail.created, [])
+
+    def test_wrong_authorized_mailbox_prevents_any_processing(self):
+        self.ready()
+        self.gmail.get_profile = lambda: {"emailAddress": "other@example.com"}
+        with self.assertRaises(RuntimeError):
+            asyncio.run(main.scan_unprocessed_inbox({"dry_run": False}))
+        self.assertEqual(self.gmail.created, [])
+
+    def test_formal_scans_continue_to_next_page_and_preview_does_not_move_cursor(self):
+        self.ready()
+        self.gmail.list_candidate_page = MagicMock(return_value={"thread_ids": ["t1"], "next_page_token": "page-two"})
+        for _ in range(2):
+            self.client.post("/cron/scan-inbox", headers=HEADERS, json={"dry_run": False, "max_threads": 1})
+            asyncio.run(main.run_one_job())
+        self.assertEqual(self.gmail.list_candidate_page.call_args.kwargs["page_token"], "page-two")
+        self.gmail.list_candidate_page.return_value = {"thread_ids": [], "next_page_token": "preview-only"}
+        asyncio.run(main.scan_unprocessed_inbox({"dry_run": True, "max_threads": 1}))
+        self.assertEqual(self.ops.get("scan-page:support@ikarao.com")["token"], "page-two")
+
+    def test_scan_page_does_not_advance_if_result_cannot_be_saved(self):
+        self.ready()
+        self.gmail.list_candidate_page = MagicMock(return_value={"thread_ids": ["t1"], "next_page_token": "page-two"})
+        response = self.client.post("/cron/scan-inbox", headers=HEADERS, json={"dry_run": False})
+        with patch.object(self.ops, "finish", side_effect=OSError("disk full")):
+            asyncio.run(main.run_one_job())
+        self.assertIsNone(self.ops.get("scan-page:support@ikarao.com"))
+        self.assertEqual(self.ops.get("job:" + response.json()["id"])["status"], "queued")
+        self.assertEqual(len(self.gmail.created), 1)
+
+    def envelope(self, mailbox="support@ikarao.com", history="100", message_id="notice-1"):
+        data = base64.b64encode(json.dumps({"emailAddress": mailbox, "historyId": history}).encode()).decode()
+        return {"message": {"messageId": message_id, "data": data}, "subscription": "projects/p/subscriptions/s"}
+
+    def pubsub_ready(self):
+        self.ready()
+        main._settings = replace(main._settings, pubsub_audience="https://service.example", pubsub_service_account="push@p.iam.gserviceaccount.com",
+                                 pubsub_subscription="projects/p/subscriptions/s")
+
+    def token_patch(self):
+        return patch("google.oauth2.id_token.verify_oauth2_token", return_value={"email": "push@p.iam.gserviceaccount.com", "email_verified": True})
+
+    def test_webhook_disabled_then_requires_verified_oidc_identity(self):
+        self.assertEqual(self.client.post("/webhook/gmail-pubsub", json=self.envelope()).status_code, 503)
+        self.pubsub_ready()
+        self.assertEqual(self.client.post("/webhook/gmail-pubsub", json=self.envelope()).status_code, 401)
+        with patch("google.oauth2.id_token.verify_oauth2_token", return_value={"email": "attacker@example.com", "email_verified": True}):
+            self.assertEqual(self.client.post("/webhook/gmail-pubsub", json=self.envelope(), headers={"authorization": "Bearer test"}).status_code, 401)
+
+    def test_webhook_persists_before_ack_and_deduplicates(self):
+        self.pubsub_ready()
+        with self.token_patch():
+            for duplicate in (False, True):
+                response = self.client.post("/webhook/gmail-pubsub", json=self.envelope(), headers={"authorization": "Bearer test"})
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(response.json()["duplicate"], duplicate)
+                self.assertIsNotNone(self.ops.get("job:" + response.json()["job_id"]))
+        self.assertEqual(len(self.ops.jobs()), 1)
+        self.assertEqual(self.gmail.created, [])
+
+    def test_webhook_invalid_mailbox_or_payload_is_not_queued(self):
+        self.pubsub_ready()
+        with self.token_patch():
+            self.assertEqual(self.client.post("/webhook/gmail-pubsub", json=self.envelope(mailbox="other@example.com"), headers={"authorization": "Bearer test"}).status_code, 403)
+            self.assertEqual(self.client.post("/webhook/gmail-pubsub", json=self.envelope(history="invalid"), headers={"authorization": "Bearer test"}).status_code, 400)
+        self.assertEqual(self.ops.jobs(), [])
+
+    def test_queue_failure_never_acknowledges_notification(self):
+        self.pubsub_ready()
+        with self.token_patch(), patch.object(self.ops, "enqueue", side_effect=OSError("disk full")):
+            self.assertEqual(self.client.post("/webhook/gmail-pubsub", json=self.envelope(), headers={"authorization": "Bearer test"}).status_code, 503)
+
+    def test_cursor_moves_only_after_child_jobs_are_saved(self):
+        self.pubsub_ready()
+        with patch.object(self.ops, "enqueue", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                asyncio.run(main.process_notification({"history_id": "100"}))
+        self.assertEqual(self.ops.cursor("support@ikarao.com"), "")
+        result = asyncio.run(main.process_notification({"history_id": "100"}))
+        self.assertEqual(result["queued"], 1)
+        self.assertEqual(self.ops.cursor("support@ikarao.com"), "100")
+        self.assertEqual(self.gmail.created, [])
+
+    def test_incremental_cursor_ignores_out_of_order_notifications(self):
+        self.pubsub_ready()
+        self.ops.set_cursor("support@ikarao.com", "100")
+        self.assertEqual(asyncio.run(main.process_notification({"history_id": "90"}))["reason"], "stale_notification")
+        self.assertEqual(asyncio.run(main.process_notification({"history_id": "110"}))["recovery"], "incremental_history")
+        self.assertEqual(self.ops.cursor("support@ikarao.com"), "110")
+
+    def test_expired_history_recovers_unread_inbox(self):
+        self.pubsub_ready()
+        self.ops.set_cursor("support@ikarao.com", "10")
+        class Expired(Exception):
+            resp = type("Response", (), {"status": 404})()
+        self.gmail.list_added_messages = MagicMock(side_effect=Expired())
+        result = asyncio.run(main.process_notification({"history_id": "100"}))
+        self.assertEqual(result["recovery"], "unread_inbox_bootstrap")
+        self.assertEqual(result["queued"], 1)
+
+    def test_schema_has_chinese_groups_and_examples(self):
+        schema = self.client.get("/openapi.json").json()
+        self.assertIn("HealthResponse", schema["components"]["schemas"])
+        self.assertEqual(len(schema["paths"]["/debug/simulate"]["post"]["requestBody"]["content"]["application/json"]["examples"]), 4)
+        self.assertIn("authorization", [p["name"] for p in schema["paths"]["/webhook/gmail-pubsub"]["post"]["parameters"]])
+
+
+class TestDurability(unittest.TestCase):
+    def test_restart_recovers_job_and_duplicate_delivery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "ops.db")
+            first = OperationsStore("sqlite", path)
+            job, _ = first.enqueue("scan", {"dry_run": True}, "same-notification")
+            first.close()
+            second = OperationsStore("sqlite", path)
+            repeated, created = second.enqueue("scan", {}, "same-notification")
+            self.assertFalse(created)
+            self.assertEqual(job["id"], repeated["id"])
+            self.assertEqual(second.claim("worker", 3)["id"], job["id"])
+            second.close()
+
+    def test_two_connections_cannot_claim_same_job_or_mailbox(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "ops.db")
+            first, second = OperationsStore("sqlite", path), OperationsStore("sqlite", path)
+            first.enqueue("scan", {})
+            self.assertTrue(first.acquire("mailbox", "first"))
+            self.assertFalse(second.acquire("mailbox", "second"))
+            self.assertIsNotNone(first.claim("first", 3))
+            self.assertIsNone(second.claim("second", 3))
+            first.release("mailbox", "first")
+            self.assertTrue(second.acquire("mailbox", "second"))
+            first.close()
+            second.close()
+
+    def test_expired_claim_recovery_and_exhaustion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ops = OperationsStore("sqlite", str(Path(directory) / "ops.db"))
+            job, _ = ops.enqueue("scan", {})
+            self.assertIsNotNone(ops.claim("crashed", 2, ttl=-1))
+            self.assertIsNotNone(ops.claim("recovery", 2, ttl=-1))
+            self.assertIsNone(ops.claim("third", 2))
+            self.assertEqual(ops.get("job:" + job["id"])["status"], "failed")
+            ops.close()
+
+    def test_stale_worker_cannot_finish_new_owners_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ops = OperationsStore("sqlite", str(Path(directory) / "ops.db"))
+            job, _ = ops.enqueue("scan", {})
+            ops.claim("first", 3, ttl=-1)
+            ops.claim("second", 3)
+            ops.finish(job["id"], "first", {"fake": True})
+            self.assertEqual(ops.get("job:" + job["id"])["owner"], "second")
+            ops.finish(job["id"], "second", {"failed": 0})
+            self.assertEqual(ops.get("job:" + job["id"])["status"], "completed")
+            ops.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
