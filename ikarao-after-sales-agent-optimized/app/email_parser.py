@@ -1,0 +1,305 @@
+from __future__ import annotations
+
+import re
+from email.utils import parseaddr
+from html import unescape
+from html.parser import HTMLParser
+from typing import Any, Dict, List, Optional, Tuple
+
+AUTO_REPLY_HEADERS = ("auto-submitted", "x-autoreply", "x-autorespond")
+BULK_PRECEDENCE_VALUES = {"bulk", "junk", "list", "auto_reply"}
+IGNORED_SENDER_SUBSTRINGS = (
+    "noreply",
+    "no-reply",
+    "donotreply",
+    "do-not-reply",
+    "mailer-daemon",
+    "postmaster@",
+    "notifications@",
+    "mailsuite",
+    "mailtrack",
+)
+
+POWERFULFORM_SENDERS = ("powerfulform.com",)
+
+# Ikarao's own official links (must not be flagged as customer-uploaded fault media)
+OFFICIAL_IKARAO_DOC_IDS = (
+    "1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p",  # KaraFun activation video tutorial
+    "1qLfyVQU84D_vlVWdm2HUSqCyXhVEm09V",  # Ikarao Quick Start guide
+    "1TEOzDJIi6PgKrXmtPrJXJpCA7sJEVUQrLcioz5SVBd0",  # Video tutorial index
+)
+
+# Common reply quote headers across Gmail, Apple Mail, Outlook, etc.
+QUOTE_CUTOFF_PATTERNS = [
+    re.compile(r"(?im)^\s*on\s.+?wrote:\s*$"),
+    re.compile(r"(?im)^\s*-{2,}\s*original message\s*-{2,}\s*$"),
+    re.compile(r"(?im)^\s*-{2,}\s*forwarded message\s*-{2,}\s*$"),
+    re.compile(r"(?im)^\s*from:\s.+\n\s*(sent|date):\s.+"),
+    re.compile(r"(?im)^\s*发件人[:：]\s.+"),
+    re.compile(r"(?im)^\s*在\s*\d{4}年.+?写道[:：]\s*$"),
+]
+
+AMAZON_ORDER_RE = re.compile(r"\b\d{3}-\d{7}-\d{7}\b")
+STORE_ORDER_RE = re.compile(
+    r"(?:#|order\s*(?:id|no\.?|number)?\s*[:#]?\s*)#?([A-Z0-9-]{4,20})\b",
+    re.IGNORECASE,
+)
+IKA_ORDER_RE = re.compile(r"\b(IKA\d{3,10})\b", re.IGNORECASE)
+
+URL_RE = re.compile(r"https?://[^\s<>\"'\)\]]+", re.IGNORECASE)
+MEDIA_EXT_RE = re.compile(r"\.(?:jpg|jpeg|png|gif|webp|heic|mp4|mov|m4v|avi|webm)(?:[?#]|$)", re.IGNORECASE)
+
+
+class _HTMLTextExtractor(HTMLParser):
+    """Lightweight stdlib HTML-to-plain-text converter for HTML-only emails."""
+
+    _BLOCK_TAGS = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"}
+    _SKIP_TAGS = {"script", "style", "head", "title"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._parts: List[str] = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        tag_l = tag.lower()
+        if tag_l in self._SKIP_TAGS:
+            self._skip_depth += 1
+        elif self._skip_depth == 0 and tag_l in self._BLOCK_TAGS:
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_l = tag.lower()
+        if tag_l in self._SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif self._skip_depth == 0 and tag_l in self._BLOCK_TAGS:
+            self._parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0:
+            self._parts.append(data)
+
+    def get_text(self) -> str:
+        raw = unescape("".join(self._parts))
+        lines = [line.strip() for line in raw.splitlines()]
+        collapsed = "\n".join(line for line in lines if line)
+        return collapsed.strip()
+
+
+def html_to_plain_text(html_body: str) -> str:
+    if not html_body:
+        return ""
+    parser = _HTMLTextExtractor()
+    parser.feed(html_body)
+    parser.close()
+    return parser.get_text()
+
+
+def extract_email_address(header_value: str) -> str:
+    _, addr = parseaddr(header_value or "")
+    return addr.strip().lower()
+
+
+def is_website_support_form(headers: Dict[str, str]) -> bool:
+    """Detect Ikarao official website support form emails (e.g., PowerfulForm)."""
+    lowered = {k.lower(): (v or "").strip() for k, v in headers.items()}
+    sender_addr = extract_email_address(lowered.get("from", ""))
+    subject_l = lowered.get("subject", "").lower()
+
+    if any(domain in sender_addr for domain in POWERFULFORM_SENDERS):
+        return True
+    if "thanks for submitting" in subject_l or "amazon product support!" in subject_l:
+        return True
+    return False
+
+
+def should_skip_message(headers: Dict[str, str], support_email: str) -> Tuple[bool, str]:
+    """
+    Deterministic pre-filter that prevents bot-to-bot reply loops and skips
+    marketing/automated emails before consuming any LLM tokens.
+    Website support forms (e.g. no-reply@powerfulform.com) are allowed through.
+    """
+    lowered = {k.lower(): (v or "").strip() for k, v in headers.items()}
+    is_web_form = is_website_support_form(lowered)
+
+    # 1. Auto-reply / OOO headers
+    for hdr in AUTO_REPLY_HEADERS:
+        val = lowered.get(hdr, "").lower()
+        if val and val != "no":
+            return True, f"auto_reply_header:{hdr}"
+
+    precedence = lowered.get("precedence", "").lower()
+    if precedence in BULK_PRECEDENCE_VALUES:
+        return True, f"bulk_precedence:{precedence}"
+
+    if not is_web_form and ("list-unsubscribe" in lowered or "list-id" in lowered):
+        return True, "mailing_list_or_marketing"
+
+    # 2. Sender checks
+    sender_raw = lowered.get("from", "")
+    sender_addr = extract_email_address(sender_raw)
+    if not sender_addr:
+        return True, "missing_sender"
+
+    if support_email and sender_addr == support_email.lower():
+        return True, "latest_message_from_support_self"
+
+    if not is_web_form and any(token in sender_addr for token in IGNORED_SENDER_SUBSTRINGS):
+        return True, f"ignored_sender:{sender_addr}"
+
+    # 3. Subject auto-reply heuristics
+    subject_l = lowered.get("subject", "").lower()
+    if any(
+        phrase in subject_l
+        for phrase in ("automatic reply:", "auto-reply:", "out of office", "delivery status notification")
+    ):
+        return True, "auto_reply_subject"
+
+    return False, ""
+
+
+def strip_quoted_reply(text: str, max_chars: int = 4000) -> str:
+    """Remove trailing email reply quotes and excessive whitespace."""
+    if not text:
+        return ""
+
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    cutoff_idx = len(normalized)
+    for pattern in QUOTE_CUTOFF_PATTERNS:
+        match = pattern.search(normalized)
+        if match and match.start() < cutoff_idx:
+            cutoff_idx = match.start()
+
+    cleaned = normalized[:cutoff_idx]
+
+    # Drop '>' quoted lines while preserving inline content
+    kept_lines: List[str] = []
+    for line in cleaned.splitlines():
+        if line.lstrip().startswith(">"):
+            continue
+        kept_lines.append(line.rstrip())
+
+    result = "\n".join(kept_lines).strip()
+    result = re.sub(r"\n{3,}", "\n\n", result)
+
+    # Fallback if everything looked quoted
+    if not result:
+        result = re.sub(r"\n{3,}", "\n\n", normalized.strip())
+
+    return result[:max_chars]
+
+
+def extract_order_id_hints(text: str) -> List[str]:
+    """Extract likely Amazon or independent store order numbers as hints for the agent."""
+    if not text:
+        return []
+    found: List[str] = []
+    for m in AMAZON_ORDER_RE.findall(text):
+        if m not in found:
+            found.append(m)
+    for m in IKA_ORDER_RE.findall(text):
+        up = m.upper()
+        if up not in found:
+            found.append(up)
+    for m in STORE_ORDER_RE.findall(text):
+        cleaned = m.strip()
+        if cleaned and cleaned not in found and any(ch.isdigit() for ch in cleaned):
+            found.append(cleaned)
+    return found
+
+
+def parse_website_form_submission(body: str) -> Dict[str, Any]:
+    """
+    Parse structured fields from Ikarao website support form emails (PowerfulForm / Shopify).
+    Example fields:
+      - Name: ...
+      - Email: ...
+      - Country: ...
+      - Purchase Platform: ...
+      - Order Number : IKA5257
+      - Select Product Model: Ikarao Shell S1
+      - Description Of Problem: ...
+    """
+    if not body:
+        return {}
+
+    field_patterns = {
+        "customer_name": re.compile(r"(?im)^[\s*-]*name\s*:\s*(.+)$"),
+        "customer_email": re.compile(r"(?im)^[\s*-]*email\s*:\s*([^\s<>]+@[^\s<>]+)"),
+        "country": re.compile(r"(?im)^[\s*-]*country\s*:\s*(.+)$"),
+        "purchase_platform": re.compile(r"(?im)^[\s*-]*purchase\s+platform\s*:\s*(.+)$"),
+        "order_number": re.compile(r"(?im)^[\s*-]*order\s+number\s*:\s*(.+)$"),
+        "product_model": re.compile(r"(?im)^[\s*-]*select\s+product\s+model\s*:\s*(.+)$"),
+    }
+
+    extracted: Dict[str, Any] = {}
+    for key, pat in field_patterns.items():
+        m = pat.search(body)
+        if m:
+            val = m.group(1).strip()
+            if key == "customer_email":
+                val = val.lower()
+            if val:
+                extracted[key] = val
+
+    # Description Of Problem may span multiple lines until the next bullet/section
+    desc_match = re.search(
+        r"(?is)^[\s*-]*description\s+of\s+problem\s*:\s*(.+?)(?=\n\s*(?:-\s*(?:send\s+a\s+photo|after-sales|proof\s+of\s+purchase)|if\s+you\s+have\s+any\s+questions|click\s+here|$))",
+        body,
+        re.MULTILINE,
+    )
+    if desc_match:
+        desc = re.sub(r"\s+\n", "\n", desc_match.group(1)).strip()
+        if desc:
+            extracted["problem_description"] = desc
+
+    return extracted
+
+
+def extract_external_media_links(text: str) -> List[str]:
+    """
+    Extract customer-shared external photo/video links (Google Photos, Google Drive, Dropbox,
+    iCloud, YouTube, or PowerfulForm CDN uploads), excluding Ikarao's own official links
+    and unsubscribe/tracking links.
+    """
+    if not text:
+        return []
+
+    found: List[str] = []
+    lines = text.splitlines()
+    for idx, line in enumerate(lines):
+        for raw_url in URL_RE.findall(line):
+            url = raw_url.rstrip(".,;)>]}")
+            url_l = url.lower()
+
+            if any(doc_id.lower() in url_l for doc_id in OFFICIAL_IKARAO_DOC_IDS):
+                continue
+            if "unsubscribe" in url_l or "/tr/un/" in url_l or "opt-out" in url_l:
+                continue
+
+            is_known_media_host = any(
+                host in url_l
+                for host in (
+                    "photos.app.goo.gl/",
+                    "photos.google.com/",
+                    "drive.google.com/file/",
+                    "dropbox.com/",
+                    "icloud.com/",
+                    "youtu.be/",
+                    "youtube.com/watch",
+                    "globo.sfo2.cdn.digitaloceanspaces.com/",
+                )
+            )
+
+            # PowerfulForm wraps uploaded image/video links via sendibt3/awstrack with a filename on the line/next line
+            is_form_upload_redirect = False
+            if any(h in url_l for h in ("sendibt3.com/tr/cl/", "sendibt2.com/tr/cl/", "awstrack.me/")):
+                nearby = line + ("\n" + lines[idx + 1] if idx + 1 < len(lines) else "")
+                if MEDIA_EXT_RE.search(nearby):
+                    is_form_upload_redirect = True
+
+            if (is_known_media_host or is_form_upload_redirect) and url not in found:
+                found.append(url)
+
+    return found

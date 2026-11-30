@@ -1,0 +1,372 @@
+from __future__ import annotations
+
+import json
+import logging
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from app.config import Settings
+from app.lingxing_client import LingxingClient
+from app.lingxing_mcp_service import LingxingMCPService
+from app.llm_providers import BaseLLMProvider, ToolSpec, build_llm_provider
+from app.mcp_client import RemoteMCPClient
+
+logger = logging.getLogger("ikarao.agent_runner")
+
+VALID_STATUS_LABELS = {"AI-Draft-Ready", "AI-Need-Order-ID", "AI-Escalation"}
+
+# Secondary deterministic red-line keywords checked in Python after model inference
+SAFETY_ESCALATION_PATTERNS = [
+    re.compile(
+        r"\b(smoke|smoking|burning|burnt smell|overheat\w*|sparks?|swollen battery|electric shock|caught fire)\b",
+        re.I,
+    ),
+    re.compile(r"(冒烟|起火|烧焦|发烫|鼓包|漏电)"),
+]
+
+RISK_ESCALATION_PATTERNS = [
+    re.compile(
+        r"\b(chargeback|dispute with (my )?bank|lawsuit|lawyer|attorney|legal action|bbb|better business bureau|1[- ]?star|one[- ]?star)\b",
+        re.I,
+    ),
+    re.compile(r"\b(full refund|money back|return label|replacement unit)\b", re.I),
+]
+
+AFTER_SALES_TOOLS: List[ToolSpec] = [
+    ToolSpec(
+        name="query_order_by_id_or_email",
+        description="Query Ikarao Amazon or independent web store (Shopify) order details in Lingxing ERP by platform order ID or buyer email.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "order_id": {
+                    "type": "string",
+                    "description": "Amazon order ID (e.g. 114-1508017-9057041) or independent store order number.",
+                },
+                "buyer_email": {
+                    "type": "string",
+                    "description": "Customer email address used for purchase.",
+                },
+            },
+        },
+    ),
+    ToolSpec(
+        name="query_logistics_tracking",
+        description="Query live carrier tracking milestones in Lingxing ERP using a tracking number or platform order ID.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "tracking_number": {
+                    "type": "string",
+                    "description": "Carrier tracking number (if known).",
+                },
+                "order_id": {
+                    "type": "string",
+                    "description": "Platform order ID (used when tracking number is not yet known).",
+                },
+            },
+        },
+    ),
+    ToolSpec(
+        name="query_after_sales_work_orders",
+        description="Check whether an after-sales work order (return, replacement, refund) already exists in Lingxing ERP for a given platform order ID.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "order_id": {
+                    "type": "string",
+                    "description": "Platform order ID (Amazon or independent store).",
+                },
+            },
+            "required": ["order_id"],
+        },
+    ),
+    ToolSpec(
+        name="search_after_sales_kb",
+        description="Search local Ikarao after-sales SOPs and rules by keyword.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "topic": {
+                    "type": "string",
+                    "description": "Keyword or issue category to search.",
+                },
+            },
+            "required": ["topic"],
+        },
+    ),
+]
+
+
+def load_rules_and_skills(rules_dir: Path, skills_dir: Path) -> str:
+    """Dynamically assemble system prompt from Markdown files under rules/ and skills/."""
+    sections: List[str] = []
+
+    if rules_dir.exists():
+        for md in sorted(rules_dir.rglob("*.md")):
+            sections.append(f"<!-- RULE: {md.name} -->\n{md.read_text(encoding='utf-8').strip()}")
+
+    if skills_dir.exists():
+        for md in sorted(skills_dir.rglob("SKILL.md")):
+            skill_name = md.parent.name
+            sections.append(f"<!-- SKILL: {skill_name} -->\n{md.read_text(encoding='utf-8').strip()}")
+
+    output_contract = """
+## Output Format Requirement (Strict JSON Only)
+After calling any required tools, return ONLY a valid JSON object (no markdown fences) with these exact keys:
+{
+  "status_label": "AI-Draft-Ready" | "AI-Need-Order-ID" | "AI-Escalation",
+  "detected_category": "short category name (e.g., app-6month-activation, shipping, mic-pairing, refund)",
+  "internal_summary": "1-2 sentence Chinese summary for the human support specialist describing order/logistics findings, attachment observations, and recommended action.",
+  "draft_reply": "Complete, polite email reply in the customer's language (default English), ready for human review."
+}
+""".strip()
+    sections.append(output_contract)
+    return "\n\n---\n\n".join(sections)
+
+
+def parse_agent_json(raw_text: str) -> Dict[str, str]:
+    """Extract and parse JSON even if the model wraps it in markdown code fences."""
+    text = (raw_text or "").strip()
+    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    if fence_match:
+        text = fence_match.group(1)
+    else:
+        brace_start = text.find("{")
+        brace_end = text.rfind("}")
+        if brace_start != -1 and brace_end > brace_start:
+            text = text[brace_start : brace_end + 1]
+
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("Model response JSON must be an object.")
+    return {
+        "status_label": str(data.get("status_label") or "AI-Escalation").strip(),
+        "detected_category": str(data.get("detected_category") or "general").strip(),
+        "internal_summary": str(data.get("internal_summary") or "").strip(),
+        "draft_reply": str(data.get("draft_reply") or "").strip(),
+    }
+
+
+def apply_safety_guardrails(
+    parsed: Dict[str, str],
+    latest_customer_text: str,
+    uninspected_attachments: Optional[List[str]] = None,
+    external_media_links: Optional[List[str]] = None,
+) -> Dict[str, str]:
+    """
+    Deterministic Python post-check enforcing Ikarao red lines regardless of LLM provider.
+    Also guarantees human escalation if visual attachments or external photo/video links
+    could not be inspected by the model.
+    """
+    status = parsed.get("status_label", "AI-Escalation")
+    if status not in VALID_STATUS_LABELS:
+        status = "AI-Escalation"
+
+    summary = parsed.get("internal_summary", "").strip()
+    reply = parsed.get("draft_reply", "").strip()
+    category = parsed.get("detected_category", "general").strip()
+
+    forced_reasons: List[str] = []
+    for pat in SAFETY_ESCALATION_PATTERNS:
+        if pat.search(latest_customer_text or ""):
+            forced_reasons.append("触发安全异常关键词（请优先核查并建议停止使用设备）")
+            break
+
+    for pat in RISK_ESCALATION_PATTERNS:
+        if pat.search(latest_customer_text or ""):
+            forced_reasons.append("触发退换货/退款/高风险客诉红线，需人工审批")
+            break
+
+    if uninspected_attachments:
+        files_str = "、".join(uninspected_attachments)
+        forced_reasons.append(f"当前纯文本模型未查看附件（{files_str}），请人工核查附件后再发送")
+
+    if external_media_links:
+        links_str = ", ".join(external_media_links[:4])
+        forced_reasons.append(f"客户附带外部照片/视频链接，请人工点开核查：{links_str}")
+
+    if forced_reasons:
+        reason_note = "；".join(forced_reasons)
+        if status != "AI-Escalation":
+            status = "AI-Escalation"
+        summary = f"{summary}（规则层提示：{reason_note}）" if summary else reason_note
+
+    if not reply:
+        status = "AI-Escalation"
+        reply = (
+            "Hi there,\n\n"
+            "Thank you for contacting Ikarao Support. We have received your message and our team is "
+            "reviewing the details right now. We will follow up with you as soon as possible.\n\n"
+            "Best regards,\nIkarao Customer Support"
+        )
+        if not summary:
+            summary = "模型未生成有效草稿正文，已自动转为人工复核并提供基础安抚模板。"
+
+    if status == "AI-Escalation":
+        note_header = f"[INTERNAL NOTE: {summary or '需人工重点复核此工单'}]"
+        if not reply.lstrip().startswith("[INTERNAL NOTE"):
+            reply = f"{note_header}\n\n---\n\n{reply}"
+
+    return {
+        "status_label": status,
+        "detected_category": category,
+        "internal_summary": summary,
+        "draft_reply": reply,
+    }
+
+
+class AfterSalesAgentRunner:
+    """
+    Provider-agnostic after-sales ticket processor.
+    - LLM: DeepSeek / OpenAI-compatible or Gemini (`LLM_PROVIDER`).
+    - Lingxing ERP: Strictly read-only `LingxingMCPService` (`LINGXING_MCP_URL`, preferred)
+      with fallback to OpenAPI (`LINGXING_APP_ID` / `LINGXING_APP_SECRET`).
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        lingxing: Optional[LingxingClient] = None,
+        mcp_service: Optional[LingxingMCPService] = None,
+        provider: Optional[BaseLLMProvider] = None,
+    ) -> None:
+        self.settings = settings
+        self.lingxing = lingxing or LingxingClient(
+            app_id=settings.lingxing_app_id,
+            app_secret=settings.lingxing_app_secret,
+            base_url=settings.lingxing_base_url,
+            rules_dir=settings.rules_dir,
+            skills_dir=settings.skills_dir,
+        )
+        self.mcp_service: Optional[LingxingMCPService] = mcp_service
+        if self.mcp_service is None and settings.lingxing_mode == "mcp":
+            mcp_client = RemoteMCPClient(
+                url=settings.lingxing_mcp_url,
+                api_key=settings.lingxing_mcp_key,
+                auth_header=settings.lingxing_mcp_auth_header,
+                readonly_guard=False,  # Read-only enforcement happens at business toolId level inside LingxingMCPService
+            )
+            self.mcp_service = LingxingMCPService(mcp_client)
+        self.provider = provider or build_llm_provider(settings)
+
+    async def _execute_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            if name == "search_after_sales_kb":
+                return self.lingxing.search_after_sales_kb(topic=str(args.get("topic") or ""))
+
+            if name == "query_order_by_id_or_email":
+                order_id = str(args.get("order_id") or "")
+                buyer_email = str(args.get("buyer_email") or "")
+                if self.mcp_service is not None:
+                    return await self.mcp_service.query_order_by_id_or_email(
+                        order_id=order_id, buyer_email=buyer_email
+                    )
+                return await self.lingxing.query_order_by_id_or_email(
+                    order_id=order_id, buyer_email=buyer_email
+                )
+
+            if name == "query_logistics_tracking":
+                tracking_number = str(args.get("tracking_number") or "")
+                order_id = str(args.get("order_id") or "")
+                if self.mcp_service is not None:
+                    return await self.mcp_service.query_logistics_tracking(
+                        tracking_number=tracking_number, order_id=order_id
+                    )
+                return await self.lingxing.query_logistics_tracking(tracking_number=tracking_number)
+
+            if name == "query_after_sales_work_orders":
+                order_id = str(args.get("order_id") or "")
+                if self.mcp_service is not None:
+                    return await self.mcp_service.query_after_sales_work_orders(order_id=order_id)
+                return {
+                    "status": "not_configured",
+                    "message": "Lingxing MCP is not configured; cannot query after-sales work orders.",
+                }
+
+            return {"status": "error", "message": f"Unknown tool: {name}"}
+        except Exception as exc:
+            return {"status": "tool_error", "message": str(exc)}
+
+    async def process_ticket(self, thread_ctx: Dict[str, Any]) -> Dict[str, Any]:
+        """Run tool-calling + reasoning via active LLM provider and apply deterministic guardrails."""
+        system_instruction = load_rules_and_skills(self.settings.rules_dir, self.settings.skills_dir)
+        turns = thread_ctx.get("turns") or []
+        attachments = thread_ctx.get("attachments") or []
+        website_form = thread_ctx.get("website_form") or {}
+        external_media_links = thread_ctx.get("external_media_links") or []
+        latest_customer_text = turns[-1].get("body", "") if turns else ""
+
+        prompt_text = (
+            "Please process the following Ikarao customer support email thread.\n"
+            f"- Sender: {thread_ctx.get('sender', '')}\n"
+            f"- Sender Email: {thread_ctx.get('sender_email', '')}\n"
+            f"- Subject: {thread_ctx.get('subject', '')}\n"
+            f"- Extracted Order ID Hints: {json.dumps(thread_ctx.get('order_id_hints') or [], ensure_ascii=False)}\n"
+            f"- Parsed Website Support Form: {json.dumps(website_form, ensure_ascii=False)}\n"
+            f"- External Photo/Video Links Shared by Customer: {json.dumps(external_media_links, ensure_ascii=False)}\n"
+            f"- Attachments Count: {len(attachments)}\n"
+            f"- Lingxing ERP Mode: {self.settings.lingxing_mode}\n"
+            "- Conversation History (Oldest to Latest):\n"
+            f"{json.dumps(turns, ensure_ascii=False, indent=2)}\n\n"
+            "Instructions:\n"
+            "1. Inspect any attached screenshots/videos carefully (if supported by your model).\n"
+            "2. Call Lingxing ERP tools to verify order, work-order, and logistics status whenever an Order ID, tracking number, or buyer email can help.\n"
+            "3. Follow the matching Ikarao SOP and core guardrails strictly.\n"
+            "4. Return ONLY the strict JSON response object."
+        )
+
+        uninspected: List[str] = []
+        tool_calls_made: List[Dict[str, Any]] = []
+        evidence: List[Dict[str, Any]] = []
+        processing_error = False
+
+        async def execute_with_evidence(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+            result = await self._execute_tool(name, args)
+            facts = []
+            for row in (result.get("orders") or [])[:5]:
+                if isinstance(row, dict):
+                    facts.append({key: row[key] for key in ("platform", "order_id", "order_status", "purchase_time", "tracking_number") if key in row})
+            evidence.append({"source": name, "status": result.get("status", "unknown"), "order_facts": facts,
+                             "references": [row.get("source", "") for row in (result.get("matches") or [])[:5] if isinstance(row, dict)]})
+            return result
+
+        try:
+            gen_result = await self.provider.generate_with_tools(
+                system_instruction=system_instruction,
+                user_prompt=prompt_text,
+                attachments=attachments,
+                tools=AFTER_SALES_TOOLS,
+                tool_executor=execute_with_evidence,
+            )
+            uninspected = gen_result.uninspected_attachments
+            tool_calls_made = gen_result.tool_calls_made
+            parsed = parse_agent_json(gen_result.raw_text)
+        except Exception as exc:
+            processing_error = True
+            parsed = {
+                "status_label": "AI-Escalation",
+                "detected_category": "system-error",
+                "internal_summary": f"AI 处理异常（{type(exc).__name__}），请检查模型配置或网络后重试。",
+                "draft_reply": (
+                    "Hi there,\n\n"
+                    "Thank you for reaching out to Ikarao Support. We have received your message and "
+                    "a specialist is currently reviewing your case. We will get back to you shortly.\n\n"
+                    "Best regards,\nIkarao Customer Support"
+                ),
+            }
+
+        guarded = apply_safety_guardrails(
+            parsed,
+            latest_customer_text=latest_customer_text,
+            uninspected_attachments=uninspected,
+            external_media_links=external_media_links,
+        )
+        guarded["llm_provider"] = self.provider.provider_name
+        guarded["llm_model"] = self.settings.llm_model
+        guarded["lingxing_mode"] = self.settings.lingxing_mode
+        guarded["tool_calls"] = tool_calls_made
+        guarded["evidence"] = evidence
+        guarded["processing_error"] = processing_error
+        return guarded
