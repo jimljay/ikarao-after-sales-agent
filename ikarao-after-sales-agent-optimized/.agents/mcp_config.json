@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "lingxing-erp": {
+      "command": "python3",
+      "args": ["mcp_servers/lingxing_mcp.py"],
+      "env": {
+        "LINGXING_APP_ID": "${LINGXING_APP_ID}",
+        "LINGXING_APP_SECRET": "${LINGXING_APP_SECRET}"
+      }
+    }
+  }
+}
