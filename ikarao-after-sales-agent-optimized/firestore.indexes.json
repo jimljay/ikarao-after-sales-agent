@@ -1,0 +1,8 @@
+{
+  "indexes": [
+    {"collectionGroup":"ikarao_operations_v2","queryScope":"COLLECTION","fields":[{"fieldPath":"status","order":"ASCENDING"},{"fieldPath":"available_at","order":"ASCENDING"}]},
+    {"collectionGroup":"ikarao_operations_v2","queryScope":"COLLECTION","fields":[{"fieldPath":"status","order":"ASCENDING"},{"fieldPath":"lease_until","order":"ASCENDING"}]},
+    {"collectionGroup":"ikarao_operations_v2","queryScope":"COLLECTION","fields":[{"fieldPath":"kind","order":"ASCENDING"},{"fieldPath":"created_at","order":"DESCENDING"}]}
+  ],
+  "fieldOverrides": []
+}

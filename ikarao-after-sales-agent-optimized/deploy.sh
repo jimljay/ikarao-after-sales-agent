@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd "$(dirname "$0")"
 PROJECT_ID="${PROJECT_ID:?Please set PROJECT_ID}"
 REGION="${REGION:-asia-east1}"
 SERVICE_NAME="${SERVICE_NAME:-ikarao-after-sales-agent}"
 # Durable workers require Firestore and CPU outside request handling.
 # A minimum instance has ongoing cost; this script is never run automatically.
+"${PYTHON:-python3}" scripts/check_firestore_indexes.py --project "${PROJECT_ID}"
 gcloud run deploy "${SERVICE_NAME}" \
   --project "${PROJECT_ID}" --region "${REGION}" --source . \
   --no-allow-unauthenticated --no-cpu-throttling \
