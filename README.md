@@ -19,9 +19,9 @@ bash start.command
 
 ## 多人协作
 
-1. 每次开始先更新 `main`，为本次修改新建分支。
-2. 修改代码或 SOP，完成本地测试。
-3. 推送分支并创建 Pull Request，由另一位成员审核后合并。
+1. 成员有写入权限后，每次开始先拉取最新 `main`。
+2. 修改代码或 SOP，完成本地测试并提交。
+3. 直接推送到 `main`，无需 Pull Request 或他人审核。
 
 详细操作见 [CONTRIBUTING.md](CONTRIBUTING.md)。自动测试会在推送和 Pull Request 时运行；自动部署需另行配置。
 

@@ -1,18 +1,28 @@
 # 团队协作说明
 
-## 分支与审核
+## 成员直接更新 main
 
-仓库管理员通过 GitHub 仓库的 Settings → Collaborators 邀请团队成员。建议为 `main` 配置规则：必须通过 Pull Request 合并、至少一人批准、要求 `Offline tests` 检查通过，并限制强制推送和删除。能否启用这些规则取决于账号方案与仓库可见性；本文中的规则尚未在 GitHub 启用。
+仓库管理员在 GitHub 的 Settings → Collaborators 邀请成员，并授予写入权限。成员可直接提交和推送到 `main`，不要求 Pull Request 或他人审核。
 
-开始修改前，在仓库根目录执行：
+自动测试继续运行，用于发现问题，不作为必须经他人批准的流程。若仓库已启用“必须通过 Pull Request”或“必须批准”的分支保护 / Ruleset，请管理员在 GitHub Settings → Rules → Rulesets 或 Branches 检查并关闭对应要求。本文不会自动更改远程仓库权限。
+
+## 开始修改
+
+首次在自己的电脑克隆仓库：
+
+```bash
+git clone https://github.com/jimljay/ikarao-after-sales-agent.git
+cd ikarao-after-sales-agent
+```
+
+已经克隆的成员，每次修改前先确认工作目录没有待处理改动，再更新：
 
 ```bash
 git switch main
-git pull --ff-only
-git switch -c codex/describe-your-change
+git pull --ff-only origin main
 ```
 
-`describe-your-change` 替换为本次修改的简短英文说明。每个分支尽量只处理一个问题，避免多人同时修改同一份 SOP。
+如本地还有未提交的改动，先提交自己的改动，或另行保存后再拉取，不要执行强制重置。拉取失败或提示分叉时先处理冲突，不要强制推送覆盖同事的提交。
 
 ## 安装和验证
 
@@ -27,11 +37,11 @@ python scripts/init_local.py
 python -m unittest discover -s tests -v
 ```
 
-自动测试使用离线替身，无需真实 Gmail、领星或模型凭证。真实连接验证需单独安排，不应在 CI 中配置生产邮箱或运行实际扫描。
+自动测试使用离线替身，无需真实 Gmail、领星或模型凭证。不要在 CI 中配置生产邮箱或运行真实扫描。
 
-## 提交修改
+## 修改后直接更新 GitHub
 
-在仓库根目录检查改动和待提交文件：
+在仓库根目录检查并提交本次实际修改的文件：
 
 ```bash
 git status --short
@@ -39,12 +49,14 @@ git diff
 git add README.md
 git diff --cached
 git commit -m "docs: clarify setup instructions"
-git push -u origin HEAD
+git push origin main
 ```
 
-上面的文件名和提交说明仅为示例，请替换为本次实际修改的内容。首次提交前，每位成员需要设置自己的 Git 作者姓名和邮箱；可使用 GitHub 提供的隐私邮箱。
+文件名和提交说明仅为示例，请替换为本次实际修改。`git push` 成功后，GitHub 的 `main` 即更新，无需再导入文件或申请审核。若同事先推送导致拒绝，先拉取并处理冲突、验证后再推送，不要使用 `--force`。
 
-随后在 GitHub 创建 Pull Request，说明修改目的、验证方式和业务影响。审核通过后合并，再更新本地 `main`。
+每位成员首次提交前需设置自己的 Git 作者姓名和邮箱；可使用 GitHub 隐私邮箱。推送时还需登录自己的 GitHub 账号并有仓库写权限。不会 Git 命令的成员可以使用 GitHub Desktop，同步流程为 Pull → 修改 → Commit to main → Push origin。
+
+GitHub 更新不等于已经运行新版：各自电脑仍需拉取最新代码，按变更安装依赖并重启 Agent；服务器部署需另行执行。
 
 ## 维护位置
 
@@ -57,7 +69,7 @@ git push -u origin HEAD
 | 测试与评测案例 | `tests/`、`evals/` |
 | 环境配置模板 | `.env.example` |
 
-禁止自动发送邮件、编造订单依据或扩大领星写入权限。修改 SOP 时，核对已有评测案例，涉及新行为时补充相应验证。
+禁止自动发送邮件、编造订单依据或扩大领星写入权限。修改SOP时核对已有评测案例，涉及新行为时补充相应验证。
 
 ## 本机文件
 
