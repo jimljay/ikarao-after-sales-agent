@@ -29,7 +29,7 @@ class FakeGmail:
         self.contexts = {}
 
     def get_profile(self):
-        return {"emailAddress": "support@ikarao.com"}
+        return {"emailAddress": "support@ikarao.com", "historyId": "100"}
 
     def list_candidate_threads(self, max_results=5):
         self.lookups.append(max_results)
@@ -40,6 +40,9 @@ class FakeGmail:
 
     def fetch_thread_context(self, thread_id):
         return self.contexts[thread_id]
+
+    def get_latest_message_id(self, thread_id):
+        return self.contexts[thread_id]["latest_message_id"]
 
     def thread_has_draft_for_rfc_id(self, thread_id, rfc_id):
         return any(row["thread_id"] == thread_id for row in self.created)
@@ -229,7 +232,7 @@ class TestAPI(unittest.TestCase):
 
     def test_new_reply_during_generation_prevents_stale_draft(self):
         self.ready()
-        self.gmail.fetch_thread_context = MagicMock(side_effect=[context("t1"), {"skip": True, "reason": "support_replied"}])
+        self.gmail.get_latest_message_id = MagicMock(return_value="a-new-support-reply")
         result = asyncio.run(main.scan_unprocessed_inbox({"dry_run": False, "max_threads": 1}))
         self.assertEqual(result["failed"], 1)
         self.assertEqual(self.gmail.created, [])
@@ -306,10 +309,11 @@ class TestAPI(unittest.TestCase):
 
     def test_cursor_moves_only_after_child_jobs_are_saved(self):
         self.pubsub_ready()
+        self.ops.set_cursor("support@ikarao.com", "90")
         with patch.object(self.ops, "enqueue", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 asyncio.run(main.process_notification({"history_id": "100"}))
-        self.assertEqual(self.ops.cursor("support@ikarao.com"), "")
+        self.assertEqual(self.ops.cursor("support@ikarao.com"), "90")
         result = asyncio.run(main.process_notification({"history_id": "100"}))
         self.assertEqual(result["queued"], 1)
         self.assertEqual(self.ops.cursor("support@ikarao.com"), "100")
@@ -322,15 +326,16 @@ class TestAPI(unittest.TestCase):
         self.assertEqual(asyncio.run(main.process_notification({"history_id": "110"}))["recovery"], "incremental_history")
         self.assertEqual(self.ops.cursor("support@ikarao.com"), "110")
 
-    def test_expired_history_recovers_unread_inbox(self):
+    def test_expired_history_never_backfills_unread_inbox(self):
         self.pubsub_ready()
         self.ops.set_cursor("support@ikarao.com", "10")
         class Expired(Exception):
             resp = type("Response", (), {"status": 404})()
         self.gmail.list_added_messages = MagicMock(side_effect=Expired())
         result = asyncio.run(main.process_notification({"history_id": "100"}))
-        self.assertEqual(result["recovery"], "unread_inbox_bootstrap")
-        self.assertEqual(result["queued"], 1)
+        self.assertEqual(result["recovery"], "history_expired_no_backfill")
+        self.assertEqual(result["queued"], 0)
+        self.assertTrue(result["manual_review_required"])
 
     def test_schema_has_chinese_groups_and_examples(self):
         schema = self.client.get("/openapi.json").json()

@@ -40,16 +40,16 @@ class TestGmailPagination(unittest.TestCase):
         self.assertEqual(self.gmail.list_all_candidate_threads(), ["t1", "t2"])
         self.assertEqual(call.call_args.kwargs["pageToken"], "next")
 
-    def test_existing_draft_on_second_page_is_found(self):
+    def test_existing_draft_is_found_in_thread_metadata_without_listing_draft_box(self):
         drafts = self.gmail.service.users.return_value.drafts.return_value
-        drafts.list.return_value.execute.side_effect = [
-            {"drafts": [{"id": "other", "message": {"threadId": "other"}}], "nextPageToken": "next"},
-            {"drafts": [{"id": "match", "message": {"threadId": "target"}}]},
-        ]
-        drafts.get.return_value.execute.return_value = {"message": {"payload": {"headers": [{"name": "In-Reply-To", "value": "<original@example.com>"}]}}}
+        threads = self.gmail.service.users.return_value.threads.return_value
+        threads.get.return_value.execute.return_value = {"messages": [
+            {"id": "draft-msg", "labelIds": ["DRAFT"], "payload": {"headers": [
+                {"name": "In-Reply-To", "value": "<original@example.com>"}]}}]}
         self.assertTrue(self.gmail.thread_has_draft_for_rfc_id("target", "<original@example.com>"))
-        self.assertEqual(drafts.list.call_count, 2)
-        self.assertEqual(drafts.get.call_args.kwargs["format"], "full")
+        drafts.list.assert_not_called()
+        drafts.get.assert_not_called()
+        self.assertEqual(threads.get.call_args.kwargs["format"], "metadata")
 
 
 class TestLocalSetupAndQueue(unittest.TestCase):
@@ -95,7 +95,7 @@ class TestLocalSetupAndQueue(unittest.TestCase):
     def test_local_mcp_server_still_exposes_readonly_tools(self):
         from mcp_servers.lingxing_mcp import mcp
         tools = asyncio.run(mcp.list_tools())
-        self.assertEqual({tool.name for tool in tools}, {"query_order_by_id_or_email", "query_logistics_tracking", "search_after_sales_kb"})
+        self.assertEqual({tool.name for tool in tools}, {"query_order_by_id_or_email", "query_logistics_tracking", "query_after_sales_work_orders", "search_after_sales_kb"})
         self.assertTrue(asyncio.run(mcp.call_tool("search_after_sales_kb", {"topic": "activation"})))
 
 
