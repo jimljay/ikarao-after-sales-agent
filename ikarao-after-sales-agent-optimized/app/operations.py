@@ -30,6 +30,8 @@ class OperationsStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=FULL")
             self._conn.execute("CREATE TABLE IF NOT EXISTS operations (key TEXT PRIMARY KEY, kind TEXT, data TEXT NOT NULL)")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS job_status_available ON operations(kind, json_extract(data, '$.status'), json_extract(data, '$.available_at'))")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS job_created ON operations(kind, json_extract(data, '$.created_at') DESC)")
             self._conn.commit()
 
     def close(self) -> None:
@@ -70,7 +72,46 @@ class OperationsStore:
                 raise
 
     def get(self, key: str) -> dict | None:
-        return self._atomic(key, lambda old: (None, old))
+        if self.backend == "firestore":
+            snapshot = self._collection.document(key).get()
+            return snapshot.to_dict() if snapshot.exists else None
+        with self._lock:
+            row = self._conn.execute("SELECT data FROM operations WHERE key=?", (key,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def auto_scan(self, mailbox: str) -> dict:
+        return self.get("auto-scan:" + mailbox) or {
+            "enabled": False, "interval_seconds": 300, "max_threads": 5,
+            "received_after_ms": None, "generation": "", "next_run_at": None,
+            "last_job_id": None, "page_token": "",
+        }
+
+    def configure_auto_scan(self, mailbox: str, enabled: bool, interval: int, limit: int) -> dict:
+        def update(old):
+            now = time.time()
+            old = old or {}
+            starting = enabled and not old.get("enabled")
+            value = {**old, "kind": "auto_scan", "enabled": enabled,
+                     "interval_seconds": interval, "max_threads": limit,
+                     "updated_at": now}
+            if starting:
+                # Resume starts a new window; paused backlog is never imported.
+                value.update(received_after_ms=int(now * 1000), generation=uuid.uuid4().hex,
+                             next_run_at=now + interval, page_token="", last_job_id=None)
+            elif enabled:
+                value["next_run_at"] = now + interval
+            else:
+                value["next_run_at"] = None
+            return value, value
+        return self._atomic("auto-scan:" + mailbox, update)
+
+    def update_auto_scan(self, mailbox: str, generation: str, values: dict) -> bool:
+        def update(old):
+            if not old or not old.get("enabled") or old.get("generation") != generation:
+                return None, False
+            old.update(values)
+            return old, True
+        return self._atomic("auto-scan:" + mailbox, update)
 
     def acquire(self, key: str, owner: str, ttl: int = 120) -> bool:
         def update(old):
@@ -90,6 +131,9 @@ class OperationsStore:
     def cursor(self, mailbox: str) -> str:
         return (self.get("cursor:" + mailbox) or {}).get("value", "")
 
+    def set_notification_state(self, mailbox: str, details: dict) -> None:
+        self._atomic("notification-state:" + mailbox, lambda old: ({"kind": "notification_state", **details}, None))
+
     def set_scan_page(self, mailbox: str, token: str) -> None:
         self._atomic("scan-page:" + mailbox, lambda old: ({"kind": "scan_page", "token": token}, None))
 
@@ -108,22 +152,37 @@ class OperationsStore:
         return self._atomic("job:" + job_id, lambda old: (record if old is None else None, (old or record, old is None)))
 
     def jobs(self, limit: int = 100) -> list[dict]:
+        limit = max(1, min(100, limit))
         if self.backend == "firestore":
-            # Single equality query; avoids composite-index deployment requirements.
-            records = [doc.to_dict() for doc in self._collection.where("kind", "==", "job").stream()]
-        else:
-            with self._lock:
-                records = [json.loads(row[0]) for row in self._conn.execute("SELECT data FROM operations WHERE kind='job'")]
-        return sorted(records, key=lambda x: x["created_at"], reverse=True)[:limit]
-
-    def claim(self, owner: str, max_attempts: int, ttl: int = 120) -> dict | None:
-        # Only pending records are read; completed history cannot hide work.
-        if self.backend == "firestore":
-            records = [doc.to_dict() for doc in self._collection.where("status", "in", ["queued", "running"]).stream()]
+            records = [doc.to_dict() for doc in self._collection.where("kind", "==", "job")
+                       .order_by("created_at", direction="DESCENDING").limit(limit).stream()]
         else:
             with self._lock:
                 records = [json.loads(row[0]) for row in self._conn.execute(
-                    "SELECT data FROM operations WHERE kind='job' AND json_extract(data, '$.status') IN ('queued', 'running')")]
+                    "SELECT data FROM operations WHERE kind='job' ORDER BY json_extract(data, '$.created_at') DESC LIMIT ?", (limit,))]
+        return sorted(records, key=lambda x: x["created_at"], reverse=True)[:limit]
+
+    def _due_jobs(self, limit: int = 100) -> list[dict]:
+        now = time.time()
+        if self.backend == "firestore":
+            records = []
+            for status, deadline in (("queued", "available_at"), ("running", "lease_until")):
+                query = self._collection.where("status", "==", status).where(deadline, "<=", now)
+                records.extend(doc.to_dict() for doc in query.order_by(deadline).limit(limit).stream())
+            return sorted(records, key=lambda row: row["created_at"])[:limit]
+        with self._lock:
+            return [json.loads(row[0]) for row in self._conn.execute(
+                """SELECT data FROM operations WHERE kind='job' AND (
+                (json_extract(data,'$.status')='queued' AND json_extract(data,'$.available_at')<=?) OR
+                (json_extract(data,'$.status')='running' AND json_extract(data,'$.lease_until')<=?))
+                ORDER BY json_extract(data,'$.created_at') LIMIT ?""", (now, now, limit))]
+
+    def has_due_jobs(self) -> bool:
+        """Read-only preflight: idle workers never acquire/write a mailbox lease."""
+        return bool(self._due_jobs(limit=1))
+
+    def claim(self, owner: str, max_attempts: int, ttl: int = 120) -> dict | None:
+        records = self._due_jobs()
         for job in sorted(records, key=lambda row: row["created_at"]):
             def update(old):
                 now = time.time()
@@ -181,7 +240,9 @@ class OperationsStore:
                 if not failed_ids:
                     return None, None
                 old["payload"]["thread_ids"] = failed_ids
-                old["type"] = "scan"
+                # Preserve automatic-scan cutoff/pause checks on retries.
+                if old["type"] != "auto_scan":
+                    old["type"] = "scan"
             old.update(status="queued", attempts=0, available_at=time.time(), updated_at=time.time(), error=None)
             return old, old
         return self._atomic("job:" + job_id, update)

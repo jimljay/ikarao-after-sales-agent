@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Literal
@@ -30,6 +31,7 @@ _gmail_client = None
 _state_store = None
 _agent_runner = None
 _operations = None
+_mailbox_operations = None
 _gmail_lock = asyncio.Lock()
 _wake_worker = asyncio.Event()
 _last_checks: dict = {}
@@ -48,6 +50,18 @@ def get_operations() -> OperationsStore:
         s = get_settings()
         _operations = OperationsStore(s.state_backend, s.operations_db_path)
     return _operations
+
+
+def get_mailbox_operations() -> OperationsStore:
+    """Optional shared writer lease when local versions use separate queues."""
+    global _mailbox_operations
+    s = get_settings()
+    path = os.getenv("MAILBOX_LEASE_DB_PATH", "").strip()
+    if not path or s.state_backend != "sqlite" or path == s.operations_db_path:
+        return get_operations()
+    if _mailbox_operations is None:
+        _mailbox_operations = OperationsStore("sqlite", path)
+    return _mailbox_operations
 
 
 def get_state_store():
@@ -76,6 +90,8 @@ def get_gmail_client():
             refresh_token=s.gmail_refresh_token, support_email=s.support_email,
             min_attachment_bytes=s.min_attachment_bytes, label_map=s.label_map,
             processed_label=s.label_processed,
+            download_images=s.llm_supports_vision or s.llm_provider == "gemini",
+            download_videos=s.llm_provider == "gemini",
         )
     return _gmail_client
 
@@ -112,21 +128,38 @@ def require_llm() -> None:
         raise HTTPException(503, detail={"code": "llm_not_configured", "message": "填写 LLM_API_KEY，或使用 mock 模式。"})
 
 
-async def verify_mailbox() -> None:
+async def verify_mailbox() -> dict:
     profile = await gmail_call("get_profile")
     if str(profile.get("emailAddress", "")).lower() != get_settings().support_email:
         raise RuntimeError("mailbox_mismatch")
+    return profile
 
 
-async def handle_thread(thread_id: str, dry_run: bool = False) -> dict:
+def automatic_scan_active(payload: dict) -> bool:
+    state = get_operations().auto_scan(get_settings().support_email)
+    return bool(state.get("enabled") and state.get("generation") == payload.get("auto_generation")
+                and state.get("received_after_ms") == payload.get("received_after_ms"))
+
+
+async def handle_thread(thread_id: str, dry_run: bool = False, auto_payload: dict | None = None) -> dict:
     ctx = await gmail_call("fetch_thread_context", thread_id)
     if ctx.get("skip"):
         return {"thread_id": thread_id, "action": "skipped", "reason": ctx.get("reason")}
+    if auto_payload:
+        if not automatic_scan_active(auto_payload):
+            return {"thread_id": thread_id, "action": "skipped", "reason": "automatic_scan_paused"}
+        if int(ctx.get("latest_received_ms", 0)) <= auto_payload["received_after_ms"]:
+            return {"thread_id": thread_id, "action": "skipped", "reason": "before_automatic_scan_start"}
     message_id = ctx["latest_message_id"]
     if dry_run:
         return {"thread_id": thread_id, "message_id": message_id, "action": "preview",
                 "subject": ctx["subject"], "sender": ctx["sender"],
+                "manual_review_reason": ctx.get("manual_review_reason", ""),
                 "attachment_count": len(ctx.get("attachments", [])), "order_id_hints": ctx.get("order_id_hints", [])}
+    if ctx.get("manual_review_reason"):
+        await gmail_call("label_thread_for_review", thread_id)
+        return {"thread_id": thread_id, "message_id": message_id, "action": "needs_manual",
+                "reason": ctx["manual_review_reason"], "status_label": "AI-Escalation"}
     store = get_state_store()
     if await asyncio.to_thread(store.is_processed, message_id):
         return {"thread_id": thread_id, "action": "skipped", "reason": "already_processed"}
@@ -140,9 +173,11 @@ async def handle_thread(thread_id: str, dry_run: bool = False) -> dict:
     if result.get("processing_error"):
         raise RuntimeError("model_generation_failed")
     # Do not attach an outdated reply after a customer/support reply arrives.
-    fresh = await gmail_call("fetch_thread_context", thread_id)
-    if fresh.get("skip") or fresh.get("latest_message_id") != message_id:
+    fresh_id = await gmail_call("get_latest_message_id", thread_id)
+    if fresh_id != message_id:
         raise RuntimeError("conversation_changed")
+    if auto_payload and not automatic_scan_active(auto_payload):
+        return {"thread_id": thread_id, "action": "skipped", "reason": "automatic_scan_paused"}
     draft_id = await gmail_call(
         "create_thread_draft_and_label", thread_id=thread_id, to_email=ctx["sender"],
         subject=ctx["subject"], rfc_message_id=rfc_id,
@@ -156,26 +191,35 @@ async def handle_thread(thread_id: str, dry_run: bool = False) -> dict:
 
 async def scan_unprocessed_inbox(payload: dict | None = None) -> dict:
     payload = payload or {"dry_run": True, "max_threads": 5}
+    automatic = bool(payload.get("auto_generation"))
+    if automatic and not automatic_scan_active(payload):
+        return {"scanned": 0, "failed": 0, "succeeded": 0, "skipped": 0,
+                "reason": "automatic_scan_paused", "results": []}
     await verify_mailbox()
     thread_ids = payload.get("thread_ids")
     next_page = ""
     if thread_ids is None:
         token = payload.get("page_token")
-        if token is None and not payload.get("dry_run", True):
+        if token is None and not payload.get("dry_run", True) and not automatic:
             saved = await asyncio.to_thread(get_operations().get, "scan-page:" + get_settings().support_email)
             token = (saved or {}).get("token", "")
+        page_args = {"max_results": payload.get("max_threads", 5), "page_token": token or ""}
+        if automatic:
+            page_args["received_after_ms"] = payload["received_after_ms"]
         try:
-            page = await gmail_call("list_candidate_page", max_results=payload.get("max_threads", 5), page_token=token or "")
+            page = await gmail_call("list_candidate_page", **page_args)
         except Exception as exc:
             if token and getattr(getattr(exc, "resp", None), "status", None) in (400, 404):
-                page = await gmail_call("list_candidate_page", max_results=payload.get("max_threads", 5), page_token="")
+                page_args["page_token"] = ""
+                page = await gmail_call("list_candidate_page", **page_args)
             else:
                 raise
         thread_ids, next_page = page["thread_ids"], page["next_page_token"]
     results = []
     for thread_id in dict.fromkeys(thread_ids):
         try:
-            results.append(await handle_thread(thread_id, dry_run=payload.get("dry_run", True)))
+            results.append(await handle_thread(thread_id, dry_run=payload.get("dry_run", True),
+                                               auto_payload=payload if automatic else None))
         except Exception as exc:
             # Log exception class only; provider bodies can contain credentials/PII.
             logger.warning("Thread processing failed (%s)", type(exc).__name__)
@@ -185,31 +229,45 @@ async def scan_unprocessed_inbox(payload: dict | None = None) -> dict:
             "succeeded": sum(row["action"] == "draft_created" for row in results),
             "previewed": sum(row["action"] == "preview" for row in results),
             "skipped": sum(row["action"] == "skipped" for row in results),
+            "manual_review": sum(row["action"] == "needs_manual" for row in results),
             "failed": len(failed_ids), "retry_thread_ids": failed_ids, "results": results,
             "next_page_token": next_page, "has_more": bool(next_page)}
 
 
 async def process_notification(payload: dict) -> dict:
     """Caller holds mailbox lease. Save child jobs before moving the cursor."""
-    await verify_mailbox()
+    profile = await verify_mailbox()
     ops = get_operations()
     mailbox = get_settings().support_email
     previous = await asyncio.to_thread(ops.cursor, mailbox)
     history_id = payload["history_id"]
     if previous and int(history_id) <= int(previous):
         return {"queued": 0, "reason": "stale_notification"}
-    bootstrap = not previous
     messages = []
+    recovery = "incremental_history"
+    reset_cursor = not previous
     if previous:
         try:
             messages = await gmail_call("list_added_messages", previous)
         except Exception as exc:
             if getattr(getattr(exc, "resp", None), "status", None) != 404:
                 raise
-            bootstrap = True  # History expired: full unread-inbox recovery.
-    if bootstrap:
-        threads = await gmail_call("list_all_candidate_threads")
-        messages = [{"thread_id": thread_id, "message_id": f"bootstrap:{history_id}:{thread_id}"} for thread_id in threads]
+            reset_cursor = True
+            recovery = "history_expired_no_backfill"
+    if reset_cursor:
+        current = str(profile.get("historyId", ""))
+        if not current.isascii() or not current.isdecimal():
+            raise RuntimeError("missing_profile_history_id")
+        reason = recovery if previous else "initialized_from_current_history"
+        # Never turn an old unread backlog into live LLM jobs automatically.
+        details = {"recovery": reason, "previous_history_id": previous,
+                   "current_history_id": current, "updated_at": time.time(),
+                   "manual_review_required": bool(previous)}
+        await asyncio.to_thread(ops.set_notification_state, mailbox, details)
+        await asyncio.to_thread(ops.set_cursor, mailbox, current)
+        return {"queued": 0, "recovery": reason, "history_id": current,
+                "manual_review_required": bool(previous),
+                "note": "未回扫历史未读邮件。历史游标过期时，间隔内邮件需人工检查或明确指定范围补处理。"}
     child_ids = []
     for message in messages:
         job, _ = await asyncio.to_thread(
@@ -219,7 +277,7 @@ async def process_notification(payload: dict) -> dict:
         child_ids.append(job["id"])
     await asyncio.to_thread(ops.set_cursor, mailbox, history_id)
     return {"queued": len(child_ids), "child_job_ids": child_ids[:100], "child_ids_truncated": len(child_ids) > 100,
-            "recovery": "unread_inbox_bootstrap" if bootstrap else "incremental_history"}
+            "recovery": recovery}
 
 
 async def execute_job(job: dict) -> dict:
@@ -230,9 +288,12 @@ async def execute_job(job: dict) -> dict:
 
 async def run_one_job() -> bool:
     ops = get_operations()
+    if not await asyncio.to_thread(ops.has_due_jobs):
+        return False
+    mailbox_ops = get_mailbox_operations()
     owner = uuid.uuid4().hex
     # One mailbox writer across processes/replicas, including scan/push/retry.
-    if not await asyncio.to_thread(ops.acquire, "mailbox-work", owner, 900):
+    if not await asyncio.to_thread(mailbox_ops.acquire, "mailbox-work", owner, 900):
         return False
     job = None
     heartbeat = None
@@ -245,7 +306,7 @@ async def run_one_job() -> bool:
         async def renew():
             while True:
                 await asyncio.sleep(30)
-                ok = await asyncio.to_thread(ops.acquire, "mailbox-work", owner, 900)
+                ok = await asyncio.to_thread(mailbox_ops.acquire, "mailbox-work", owner, 900)
                 renewed = await asyncio.to_thread(ops.renew, job["id"], owner, 900)
                 if not ok or not renewed:
                     raise RuntimeError("worker_lease_lost")
@@ -258,6 +319,9 @@ async def run_one_job() -> bool:
         result = await execution
         saved = await asyncio.to_thread(ops.finish, job["id"], owner, result)
         payload = job["payload"]
+        if saved and job["type"] == "auto_scan" and payload.get("thread_ids") is None:
+            await asyncio.to_thread(ops.update_auto_scan, get_settings().support_email,
+                                    payload["auto_generation"], {"page_token": result.get("next_page_token", "")})
         if saved and job["type"] == "scan" and payload.get("thread_ids") is None and not payload.get("dry_run", True):
             # Save error/retry details before advancing. A crash here repeats a
             # page safely instead of losing the failed-thread list.
@@ -275,22 +339,70 @@ async def run_one_job() -> bool:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
-        await asyncio.to_thread(ops.release, "mailbox-work", owner)
+        await asyncio.to_thread(mailbox_ops.release, "mailbox-work", owner)
     return job is not None
 
 
 async def worker_loop():
+    idle_delay = 3
     while True:
         _wake_worker.clear()
         try:
             if await run_one_job():
+                idle_delay = 3
                 continue
         except Exception as exc:
             logger.warning("Queue unavailable (%s)", type(exc).__name__)
         try:
-            await asyncio.wait_for(_wake_worker.wait(), timeout=3)
+            await asyncio.wait_for(_wake_worker.wait(), timeout=idle_delay)
+            idle_delay = 3
         except asyncio.TimeoutError:
-            pass
+            idle_delay = min(30, idle_delay * 2)
+
+
+async def automatic_scan_tick() -> dict | None:
+    s = get_settings()
+    if not s.worker_enabled:
+        return None
+    ops = get_operations()
+    # Check before the scheduler lease as well: disabled/not-yet-due timers
+    # must not cause two writes on every wakeup.
+    preview = await asyncio.to_thread(ops.auto_scan, s.support_email)
+    if not preview.get("enabled") or time.time() < (preview.get("next_run_at") or 0):
+        return None
+    owner = uuid.uuid4().hex
+    if not await asyncio.to_thread(ops.acquire, "auto-scan-scheduler:" + s.support_email, owner, 30):
+        return None
+    try:
+        state = await asyncio.to_thread(ops.auto_scan, s.support_email)
+        if not state.get("enabled") or time.time() < (state.get("next_run_at") or 0):
+            return None
+        last_id = state.get("last_job_id")
+        last = await asyncio.to_thread(ops.get, "job:" + last_id) if last_id else None
+        if last and last.get("status") in ("queued", "running"):
+            return None  # No unbounded accumulation if processing is slow.
+        require_gmail()
+        require_llm()
+        payload = {"dry_run": False, "max_threads": min(state["max_threads"], s.max_scan_threads),
+                   "auto_generation": state["generation"], "received_after_ms": state["received_after_ms"],
+                   "page_token": state.get("page_token", "")}
+        dedupe = f"auto:{s.support_email}:{state['generation']}:{state['next_run_at']}"
+        job, _ = await asyncio.to_thread(ops.enqueue, "auto_scan", payload, dedupe)
+        await asyncio.to_thread(ops.update_auto_scan, s.support_email, state["generation"],
+                                {"last_job_id": job["id"], "next_run_at": time.time() + state["interval_seconds"]})
+        _wake_worker.set()
+        return job
+    finally:
+        await asyncio.to_thread(ops.release, "auto-scan-scheduler:" + s.support_email, owner)
+
+
+async def automatic_scan_loop():
+    while True:
+        try:
+            await automatic_scan_tick()
+        except Exception as exc:
+            logger.warning("Automatic scan scheduling failed (%s)", type(exc).__name__)
+        await asyncio.sleep(5)
 
 
 @asynccontextmanager
@@ -301,7 +413,12 @@ async def lifespan(app):
     if os.getenv("K_SERVICE") and s.state_backend != "firestore":
         raise RuntimeError("Cloud Run requires Firestore for durable jobs; use requirements-cloud.txt")
     worker = asyncio.create_task(worker_loop()) if s.worker_enabled else None
+    scheduler = asyncio.create_task(automatic_scan_loop()) if s.worker_enabled else None
     yield
+    if scheduler:
+        scheduler.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await scheduler
     if worker:
         worker.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -309,10 +426,11 @@ async def lifespan(app):
 
 
 app = FastAPI(
-    title="Ikarao 售后草稿 Agent", version="1.1.0", lifespan=lifespan,
+    title="Ikarao 售后草稿 Agent", version="1.1.2", lifespan=lifespan,
     description="先检查状态，再模拟邮件，最后预览/处理真实邮箱。仅创建草稿，发送由人工完成。私有接口需填写 x-cron-secret。",
     openapi_tags=[{"name": "1 · 服务状态"}, {"name": "2 · 模拟邮件"},
-                  {"name": "3 · 邮箱扫描与任务"}, {"name": "4 · 自动邮件通知"}],
+                  {"name": "3 · 邮箱扫描与任务"}, {"name": "4 · 自动邮件通知"},
+                  {"name": "5 · 定时自动扫描"}],
 )
 
 
@@ -386,7 +504,7 @@ async def healthz():
         components[name]["last_check"] = check
         if not components[name]["missing"]:
             components[name]["status"] = check["status"]
-    return {"status": "ok", "version": "1.1.0", "support_email": s.support_email,
+    return {"status": "ok", "version": "1.1.2", "support_email": s.support_email,
             "llm_provider": s.llm_provider, "llm_model": s.llm_model,
             "llm_configured": not components["llm"]["missing"],
             "supports_images": s.llm_supports_vision or s.llm_provider == "gemini",
@@ -398,6 +516,73 @@ async def healthz():
 
 class CheckRequest(BaseModel):
     targets: list[Literal["llm", "lingxing", "gmail"]] = Field(default_factory=lambda: ["llm", "lingxing", "gmail"], min_length=1, max_length=3)
+
+
+class AutoScanRequest(BaseModel):
+    enabled: bool = Field(description="true 开启、false 暂停。开启后将新客户邮件及相关上下文交给已配置的模型处理，仅保存 Gmail 草稿。")
+    interval_seconds: int = Field(default=300, ge=60, le=3600, description="扫描间隔，默认5分钟。")
+    max_threads: int = Field(default=5, ge=1, le=100, description="每轮处理上限，还受 MAX_SCAN_THREADS 限制。")
+
+
+@app.post("/notifications/initialize", tags=["4 · 自动邮件通知"], dependencies=[Depends(require_secret)],
+          summary="启用 Pub/Sub 前初始化当前游标，不回扫旧未读邮件")
+async def initialize_notifications():
+    require_gmail()
+    profile = await verify_mailbox()
+    mailbox = get_settings().support_email
+    existing = await asyncio.to_thread(get_operations().cursor, mailbox)
+    if existing:
+        return {"initialized": False, "history_id": existing, "note": "已有游标，保持不变。"}
+    current = str(profile.get("historyId", ""))
+    if not current.isascii() or not current.isdecimal():
+        raise HTTPException(502, detail="Gmail未返回有效的historyId。")
+    await asyncio.to_thread(get_operations().set_cursor, mailbox, current)
+    return {"initialized": True, "history_id": current, "note": "仅从当前时间点监听，不处理历史未读积压。"}
+
+
+@app.get("/notifications/status", tags=["4 · 自动邮件通知"], dependencies=[Depends(require_secret)],
+         summary="查看 Pub/Sub 游标及历史过期提示")
+async def notification_status():
+    mailbox = get_settings().support_email
+    return {"history_id": await asyncio.to_thread(get_operations().cursor, mailbox),
+            "last_recovery": await asyncio.to_thread(get_operations().get, "notification-state:" + mailbox)}
+
+
+@app.get("/automation/inbox", tags=["5 · 定时自动扫描"], dependencies=[Depends(require_secret)],
+         summary="查看自动扫描状态、下次执行时间和最近任务")
+async def automatic_scan_status():
+    s = get_settings()
+    state = await asyncio.to_thread(get_operations().auto_scan, s.support_email)
+    job_id = state.get("last_job_id")
+    job = await asyncio.to_thread(get_operations().get, "job:" + job_id) if job_id else None
+    from urllib.parse import urlsplit
+    from datetime import datetime, timezone
+    def iso(value):
+        return datetime.fromtimestamp(value, timezone.utc).isoformat() if value else None
+    return {**{k: v for k, v in state.items() if k not in ("kind", "generation", "page_token")},
+            "enabled_since": iso(state.get("received_after_ms", 0) / 1000 if state.get("received_after_ms") else None),
+            "next_scan_at": iso(state.get("next_run_at")),
+            "worker_enabled": s.worker_enabled, "model_provider": s.llm_provider,
+            "model_api_host": urlsplit(s.llm_base_url).hostname,
+            "last_job": public_job(job) if job else None,
+            "note": "只处理本次启用后收到的未读收件箱邮件。每次暂停后重新开启会重设起点；电脑休眠或服务停止时暂停执行。仅创建草稿，不发送。"}
+
+
+@app.put("/automation/inbox", tags=["5 · 定时自动扫描"], dependencies=[Depends(require_secret)],
+         summary="开启或暂停定时扫描（默认每5分钟、每轮5个线程）")
+async def configure_automatic_scan(payload: AutoScanRequest = Body(openapi_examples={
+    "start": {"summary": "每5分钟扫描新邮件", "value": {"enabled": True, "interval_seconds": 300, "max_threads": 5}},
+    "pause": {"summary": "暂停自动扫描", "value": {"enabled": False}},
+})):
+    s = get_settings()
+    if payload.enabled:
+        if not s.worker_enabled:
+            raise HTTPException(503, detail="请先启用 WORKER_ENABLED。")
+        require_gmail()
+        require_llm()
+    await asyncio.to_thread(get_operations().configure_auto_scan, s.support_email, payload.enabled,
+                            payload.interval_seconds, min(payload.max_threads, max(1, s.max_scan_threads)))
+    return await automatic_scan_status()
 
 
 @app.post("/connections/check", tags=["1 · 服务状态"], dependencies=[Depends(require_secret)], summary="手动检测真实连接（模型检测可能产生少量费用）")

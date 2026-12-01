@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+import re
 from email.message import EmailMessage
+from email.utils import formataddr
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.email_parser import (
@@ -13,9 +15,11 @@ from app.email_parser import (
     parse_website_form_submission,
     should_skip_message,
     strip_quoted_reply,
+    valid_customer_email,
 )
 
-# Strictly NO gmail.send scope — physically prevents automated sending in Phase 1.
+# These OAuth scopes can include sending capabilities. Draft-only is enforced
+# by this application's API calls, not by the absence of gmail.send alone.
 DRAFT_ONLY_SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/gmail.compose",
@@ -38,6 +42,10 @@ class GmailServiceClient:
         min_attachment_bytes: int = 10240,
         label_map: Optional[Dict[str, str]] = None,
         processed_label: str = PROCESSED_LABEL,
+        download_images: bool = False,
+        download_videos: bool = False,
+        max_attachment_bytes: int = 15 * 1024 * 1024,
+        max_total_attachment_bytes: int = 20 * 1024 * 1024,
     ) -> None:
         from google.oauth2.credentials import Credentials  # type: ignore
         from googleapiclient.discovery import build  # type: ignore
@@ -63,6 +71,10 @@ class GmailServiceClient:
         }
         self.processed_label = processed_label or PROCESSED_LABEL
         self._label_cache: Dict[str, str] = {}
+        self.download_images = download_images
+        self.download_videos = download_videos
+        self.max_attachment_bytes = max_attachment_bytes
+        self.max_total_attachment_bytes = max_total_attachment_bytes
 
     def get_or_create_label(self, label_name: str) -> str:
         if label_name in self._label_cache:
@@ -109,9 +121,12 @@ class GmailServiceClient:
     def get_profile(self) -> Dict[str, Any]:
         return self.service.users().getProfile(userId="me").execute()
 
-    def list_candidate_page(self, max_results: int, page_token: str = "") -> Dict[str, Any]:
+    def list_candidate_page(self, max_results: int, page_token: str = "", received_after_ms: int | None = None) -> Dict[str, Any]:
+        query = "in:inbox is:unread -category:promotions -category:social"
+        if received_after_ms is not None:
+            query += f" after:{int(received_after_ms) // 1000}"
         response = self.service.users().threads().list(
-            userId="me", q="in:inbox is:unread -category:promotions -category:social",
+            userId="me", q=query,
             maxResults=max_results, pageToken=page_token or None,
         ).execute()
         return {"thread_ids": [item["id"] for item in response.get("threads", [])],
@@ -157,20 +172,30 @@ class GmailServiceClient:
         """Secondary stateless safeguard against duplicate drafts after Cloud Run cold restarts."""
         if not rfc_message_id:
             return False
-        page = None
-        while True:
-            drafts_resp = self.service.users().drafts().list(userId="me", maxResults=500, pageToken=page).execute()
-            for item in drafts_resp.get("drafts", []):
-                msg = item.get("message") or {}
-                if msg.get("threadId") != thread_id:
-                    continue
-                detail = self.service.users().drafts().get(userId="me", id=item["id"], format="full").execute()
-                headers = {h["name"].lower(): h["value"] for h in (detail.get("message", {}).get("payload", {}).get("headers") or [])}
-                if rfc_message_id in headers.get("in-reply-to", "") or rfc_message_id in headers.get("references", ""):
-                    return True
-            page = drafts_resp.get("nextPageToken")
-            if not page:
-                return False
+        thread = self.service.users().threads().get(
+            userId="me", id=thread_id, format="metadata", metadataHeaders=["In-Reply-To", "References"],
+            fields="messages(id,labelIds,payload(headers))",
+        ).execute()
+        for msg in thread.get("messages", []):
+            if "DRAFT" not in msg.get("labelIds", []):
+                continue
+            headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
+            references = (headers.get("in-reply-to", "") + " " + headers.get("references", "")).split()
+            if rfc_message_id in references:
+                return True
+        return False
+
+    def get_latest_message_id(self, thread_id: str) -> str:
+        thread = self.service.users().threads().get(
+            userId="me", id=thread_id, format="minimal", fields="messages(id,labelIds)",
+        ).execute()
+        messages = [m for m in thread.get("messages", []) if "DRAFT" not in m.get("labelIds", [])]
+        return messages[-1]["id"] if messages else ""
+
+    def label_thread_for_review(self, thread_id: str) -> None:
+        label_id = self.get_or_create_label(self.label_map["AI-Escalation"])
+        self.service.users().threads().modify(userId="me", id=thread_id,
+                                            body={"addLabelIds": [label_id]}).execute()
 
     def fetch_thread_context(self, thread_id: str) -> Dict[str, Any]:
         """Fetch full thread history, run anti-loop pre-filters, clean bodies, and extract images/videos."""
@@ -213,7 +238,7 @@ class GmailServiceClient:
                 if link not in external_media_links:
                     external_media_links.append(link)
 
-            if is_website_support_form(msg_headers) or "description of problem:" in body_text.lower():
+            if is_website_support_form(msg_headers):
                 parsed_form = parse_website_form_submission(body_text)
                 if parsed_form:
                     website_form.update(parsed_form)
@@ -241,19 +266,28 @@ class GmailServiceClient:
         raw_sender_email = extract_email_address(raw_sender)
         reply_to_email = raw_sender
         customer_email = raw_sender_email
-        if is_website_support_form(latest_headers) and website_form.get("customer_email"):
-            customer_email = website_form["customer_email"]
-            cname = website_form.get("customer_name")
-            reply_to_email = f"{cname} <{customer_email}>" if cname else customer_email
+        manual_reason = ""
+        if is_website_support_form(latest_headers):
+            # Only the latest trusted gateway message may override To. Old
+            # form fields must never override a customer's subsequent reply.
+            latest_form = parse_website_form_submission(body_text)
+            customer_email = valid_customer_email(latest_form.get("customer_email", ""), self.support_email)
+            if customer_email:
+                reply_to_email = formataddr((latest_form.get("customer_name", ""), customer_email))
+            else:
+                manual_reason = "website_form_missing_customer_email"
+                reply_to_email = ""
 
         return {
             "skip": False,
             "thread_id": thread_id,
             "latest_message_id": latest_msg["id"],
+            "latest_received_ms": int(latest_msg.get("internalDate") or 0),
             "rfc_message_id": latest_headers.get("message-id", ""),
             "subject": subject,
             "sender": reply_to_email,
             "sender_email": customer_email,
+            "manual_review_reason": manual_reason,
             "order_id_hints": sorted(order_hints),
             "website_form": website_form,
             "external_media_links": external_media_links,
@@ -268,7 +302,11 @@ class GmailServiceClient:
         html_texts: List[str] = []
         files: List[Dict[str, Any]] = []
 
+        downloaded = 0
+        downloaded_count = 0
+
         def walk(part: Dict[str, Any]) -> None:
+            nonlocal downloaded, downloaded_count
             mime = (part.get("mimeType") or "").lower()
             filename = part.get("filename") or ""
             body = part.get("body") or {}
@@ -282,7 +320,17 @@ class GmailServiceClient:
             elif collect_media and filename and (mime.startswith("image/") or mime.startswith("video/")):
                 att_id = body.get("attachmentId")
                 size = int(body.get("size") or 0)
-                if att_id and size >= self.min_attachment_bytes:
+                record = {"filename": filename, "mime_type": mime, "size": size}
+                supported = (mime.startswith("image/") and getattr(self, "download_images", False)) or (mime.startswith("video/") and getattr(self, "download_videos", False))
+                maximum = getattr(self, "max_attachment_bytes", 15 * 1024 * 1024)
+                total = getattr(self, "max_total_attachment_bytes", 20 * 1024 * 1024)
+                if not supported:
+                    record["download_status"] = "model_cannot_inspect"
+                elif size > maximum or downloaded + size > total or downloaded_count >= 3:
+                    record["download_status"] = "size_limit"
+                elif size < self.min_attachment_bytes:
+                    record["download_status"] = "below_minimum"
+                elif att_id:
                     att = (
                         self.service.users()
                         .messages()
@@ -290,15 +338,21 @@ class GmailServiceClient:
                         .get(userId="me", messageId=message_id, id=att_id)
                         .execute()
                     )
-                    raw_bytes = base64.urlsafe_b64decode(att["data"])
-                    files.append(
-                        {
-                            "filename": filename,
-                            "mime_type": mime,
-                            "size": len(raw_bytes),
-                            "bytes": raw_bytes,
-                        }
-                    )
+                    data = att.get("data", "")
+                    remaining = min(maximum, total - downloaded)
+                    if len(data) > (remaining + 2) // 3 * 4 + 8:
+                        record["download_status"] = "size_limit"
+                    else:
+                        raw_bytes = base64.urlsafe_b64decode(data)
+                        if len(raw_bytes) <= remaining:
+                            record.update(bytes=raw_bytes, size=len(raw_bytes), download_status="downloaded")
+                            downloaded += len(raw_bytes)
+                            downloaded_count += 1
+                        else:
+                            record["download_status"] = "size_limit"
+                else:
+                    record["download_status"] = "no_attachment_id"
+                files.append(record)
 
             for sub in part.get("parts") or []:
                 walk(sub)
@@ -325,7 +379,12 @@ class GmailServiceClient:
         if rfc_message_id:
             msg["In-Reply-To"] = rfc_message_id
             msg["References"] = rfc_message_id
-        msg.set_content(reply_body)
+        # Internal summaries belong in the Agent result, not customer-facing
+        # reply content. Refuse malformed notes rather than leaking them.
+        customer_body = re.sub(r"^\s*\[INTERNAL NOTE:.*?\]\s*\n\s*---\s*\n", "", reply_body, count=1, flags=re.S)
+        if customer_body.lstrip().startswith("[INTERNAL NOTE") or not customer_body.strip():
+            raise RuntimeError("unsafe_or_empty_customer_draft")
+        msg.set_content(customer_body)
 
         encoded_msg = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
         draft = (

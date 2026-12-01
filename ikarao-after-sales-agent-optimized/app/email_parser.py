@@ -104,13 +104,18 @@ def is_website_support_form(headers: Dict[str, str]) -> bool:
     """Detect Ikarao official website support form emails (e.g., PowerfulForm)."""
     lowered = {k.lower(): (v or "").strip() for k, v in headers.items()}
     sender_addr = extract_email_address(lowered.get("from", ""))
-    subject_l = lowered.get("subject", "").lower()
+    # A reply subject never proves that the current sender is the form gateway.
+    domain = sender_addr.rpartition("@")[2]
+    return any(domain == trusted or domain.endswith("." + trusted) for trusted in POWERFULFORM_SENDERS)
 
-    if any(domain in sender_addr for domain in POWERFULFORM_SENDERS):
-        return True
-    if "thanks for submitting" in subject_l or "amazon product support!" in subject_l:
-        return True
-    return False
+
+def valid_customer_email(value: str, support_email: str = "") -> str:
+    address = extract_email_address(value)
+    if not re.fullmatch(r"[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+", address):
+        return ""
+    if address == support_email.lower() or any(token in address for token in IGNORED_SENDER_SUBSTRINGS):
+        return ""
+    return address
 
 
 def should_skip_message(headers: Dict[str, str], support_email: str) -> Tuple[bool, str]:
@@ -125,11 +130,11 @@ def should_skip_message(headers: Dict[str, str], support_email: str) -> Tuple[bo
     # 1. Auto-reply / OOO headers
     for hdr in AUTO_REPLY_HEADERS:
         val = lowered.get(hdr, "").lower()
-        if val and val != "no":
+        if val and val != "no" and not (is_web_form and hdr == "auto-submitted" and val == "auto-generated"):
             return True, f"auto_reply_header:{hdr}"
 
     precedence = lowered.get("precedence", "").lower()
-    if precedence in BULK_PRECEDENCE_VALUES:
+    if precedence in BULK_PRECEDENCE_VALUES and not (is_web_form and precedence == "bulk"):
         return True, f"bulk_precedence:{precedence}"
 
     if not is_web_form and ("list-unsubscribe" in lowered or "list-id" in lowered):

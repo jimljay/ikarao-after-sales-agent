@@ -127,6 +127,10 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        # Respect process/--env-file values; direct uvicorn and the IDE wrapper
+        # can also read the project's local .env without exposing credentials.
+        from dotenv import load_dotenv
+        load_dotenv(PROJECT_ROOT / ".env", override=False)
         provider = os.getenv("LLM_PROVIDER", "").strip().lower()
         if not provider:
             if _clean_secret(os.getenv("DEEPSEEK_API_KEY", "")):

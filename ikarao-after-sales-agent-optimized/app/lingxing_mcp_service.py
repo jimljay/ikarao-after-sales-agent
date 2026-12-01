@@ -142,6 +142,7 @@ class LingxingMCPService:
             (today - dt.timedelta(days=360), today),
             (today - dt.timedelta(days=720), today - dt.timedelta(days=361)),
         ]
+        failed = False
         for start_d, end_d in windows:
             res = await self._call_readonly_action(
                 "amazon_sales_order_list",
@@ -156,16 +157,20 @@ class LingxingMCPService:
                 },
             )
             if not res.get("ok"):
+                failed = True
                 continue
             payload = res.get("payload") or {}
             rows = payload.get("data") or []
             if rows:
                 return [sanitize_amazon_order(r) for r in rows if isinstance(r, dict)]
+        if failed:
+            raise RuntimeError("Lingxing Amazon lookup failed; cannot conclude order not found")
         return []
 
     async def _query_multiplatform_order(self, order_id: str = "", buyer_email: str = "") -> List[Dict[str, Any]]:
         """Query Shopify / independent store & multi-platform orders in Lingxing Order Management."""
         attempts: List[tuple[str, List[str]]] = []
+        failed = False
         if order_id:
             clean_id = order_id.strip()
             candidates = [clean_id]
@@ -188,11 +193,14 @@ class LingxingMCPService:
                 },
             )
             if not res.get("ok"):
+                failed = True
                 continue
             payload = res.get("payload") or {}
             rows = payload.get("list") or []
             if rows:
                 return [sanitize_multiplatform_order(r) for r in rows if isinstance(r, dict)]
+        if failed:
+            raise RuntimeError("Lingxing multi-platform lookup failed; cannot conclude order not found")
         return []
 
     async def query_order_by_id_or_email(

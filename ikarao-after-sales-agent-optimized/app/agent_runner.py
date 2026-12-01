@@ -27,10 +27,11 @@ SAFETY_ESCALATION_PATTERNS = [
 
 RISK_ESCALATION_PATTERNS = [
     re.compile(
-        r"\b(chargeback|dispute with (my )?bank|lawsuit|lawyer|attorney|legal action|bbb|better business bureau|1[- ]?star|one[- ]?star)\b",
+        r"\b(chargebacks?|dispute with (?:my )?(?:bank|credit card (?:company|issuer))|lawsuit|lawyer|attorney|legal action|bbb|better business bureau|1[- ]?star|one[- ]?star|worst reviews?|negative reviews?)\b",
         re.I,
     ),
-    re.compile(r"\b(full refund|money back|return label|replacement unit)\b", re.I),
+    re.compile(r"\b(full refund|money back|return label)\b", re.I),
+    re.compile(r"\b(?:need|want|request|would like|send|provide|arrange|asking for)\b[^.!?\n]{0,70}\breplacement(?: unit)?\b", re.I),
 ]
 
 AFTER_SALES_TOOLS: List[ToolSpec] = [
@@ -114,6 +115,10 @@ def load_rules_and_skills(rules_dir: Path, skills_dir: Path) -> str:
 
     output_contract = """
 ## Output Format Requirement (Strict JSON Only)
+The system only drafts replies. Do not claim that a request has been forwarded,
+an order changed, a refund approved or any other external action completed.
+Describe any required human action as pending review. A tool error means the
+lookup failed, not that an order does not exist.
 After calling any required tools, return ONLY a valid JSON object (no markdown fences) with these exact keys:
 {
   "status_label": "AI-Draft-Ready" | "AI-Need-Order-ID" | "AI-Escalation",
@@ -154,6 +159,7 @@ def apply_safety_guardrails(
     latest_customer_text: str,
     uninspected_attachments: Optional[List[str]] = None,
     external_media_links: Optional[List[str]] = None,
+    customer_history_text: str = "",
 ) -> Dict[str, str]:
     """
     Deterministic Python post-check enforcing Ikarao red lines regardless of LLM provider.
@@ -169,13 +175,18 @@ def apply_safety_guardrails(
     category = parsed.get("detected_category", "general").strip()
 
     forced_reasons: List[str] = []
+    risk_text = customer_history_text or latest_customer_text or ""
     for pat in SAFETY_ESCALATION_PATTERNS:
-        if pat.search(latest_customer_text or ""):
+        if pat.search(risk_text):
             forced_reasons.append("触发安全异常关键词（请优先核查并建议停止使用设备）")
             break
 
-    for pat in RISK_ESCALATION_PATTERNS:
-        if pat.search(latest_customer_text or ""):
+    for index, pat in enumerate(RISK_ESCALATION_PATTERNS):
+        # A clear successful-resolution message is not a fresh replacement
+        # request. Earlier safety/legal threats remain visible regardless.
+        resolved = re.search(r"\b(?:works? (?:beautifully|perfectly|great|well)|problem (?:is )?(?:fixed|solved)|issue (?:is )?resolved)\b", latest_customer_text or "", re.I)
+        text = latest_customer_text if resolved and index > 0 else risk_text
+        if pat.search(text or ""):
             forced_reasons.append("触发退换货/退款/高风险客诉红线，需人工审批")
             break
 
@@ -287,7 +298,7 @@ class AfterSalesAgentRunner:
 
             return {"status": "error", "message": f"Unknown tool: {name}"}
         except Exception as exc:
-            return {"status": "tool_error", "message": str(exc)}
+            return {"status": "tool_error", "message": f"Read-only lookup failed ({type(exc).__name__}); human verification is required."}
 
     async def process_ticket(self, thread_ctx: Dict[str, Any]) -> Dict[str, Any]:
         """Run tool-calling + reasoning via active LLM provider and apply deterministic guardrails."""
@@ -327,7 +338,14 @@ class AfterSalesAgentRunner:
             facts = []
             for row in (result.get("orders") or [])[:5]:
                 if isinstance(row, dict):
-                    facts.append({key: row[key] for key in ("platform", "order_id", "order_status", "purchase_time", "tracking_number") if key in row})
+                    fact = {key: row[key] for key in ("platform", "order_id", "platform_order_no", "order_status", "purchase_time", "tracking_number", "tracking_numbers") if key in row}
+                    if "order_id" not in fact and row.get("platform_order_no"):
+                        fact["order_id"] = row["platform_order_no"]
+                    if "tracking_numbers" not in fact and row.get("tracking_number"):
+                        fact["tracking_numbers"] = [row["tracking_number"]]
+                    if "tracking_number" not in fact and row.get("tracking_numbers"):
+                        fact["tracking_number"] = row["tracking_numbers"][0]
+                    facts.append(fact)
             evidence.append({"source": name, "status": result.get("status", "unknown"), "order_facts": facts,
                              "references": [row.get("source", "") for row in (result.get("matches") or [])[:5] if isinstance(row, dict)]})
             return result
@@ -362,6 +380,7 @@ class AfterSalesAgentRunner:
             latest_customer_text=latest_customer_text,
             uninspected_attachments=uninspected,
             external_media_links=external_media_links,
+            customer_history_text="\n\n".join(t.get("body", "") for t in turns if t.get("role") == "customer"),
         )
         guarded["llm_provider"] = self.provider.provider_name
         guarded["llm_model"] = self.settings.llm_model

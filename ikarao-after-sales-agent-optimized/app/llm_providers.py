@@ -191,12 +191,13 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         is_reasoner = "reasoner" in self.model.lower()
 
         final_text = ""
-        for _round in range(max_tool_rounds):
+        for _round in range(max_tool_rounds + 1):
+            final_round = _round == max_tool_rounds
             payload: Dict[str, Any] = {
                 "model": self.model,
                 "messages": messages,
             }
-            if openai_tools:
+            if openai_tools and not final_round:
                 payload["tools"] = openai_tools
                 payload["tool_choice"] = "auto"
             if not is_reasoner:
@@ -209,6 +210,9 @@ class OpenAICompatibleProvider(BaseLLMProvider):
 
             assistant_msg = choices[0].get("message") or {}
             tcalls = assistant_msg.get("tool_calls") or []
+
+            if final_round and tcalls:
+                raise RuntimeError("Model ignored final answer requirement after tool budget")
 
             if not tcalls:
                 final_text = str(assistant_msg.get("content") or "")
@@ -235,6 +239,8 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                     }
                 )
 
+        if not final_text.strip():
+            raise RuntimeError("Model returned no final answer")
         return LLMGenerationResult(
             raw_text=final_text,
             provider=self.provider_name,
@@ -327,6 +333,7 @@ class GeminiProvider(BaseLLMProvider):
             raw_bytes = att.get("bytes")
             filename = att.get("filename") or "attachment"
             if not raw_bytes:
+                uninspected.append(f"{filename} ({mime}, media not downloaded)")
                 continue
 
             if mime.startswith("image/"):
@@ -385,18 +392,22 @@ class GeminiProvider(BaseLLMProvider):
 
         final_text = ""
         try:
-            for _round in range(max_tool_rounds):
+            for _round in range(max_tool_rounds + 1):
+                final_round = _round == max_tool_rounds
                 response = await asyncio.to_thread(
                     genai_client.models.generate_content,
                     model=self.model,
                     contents=contents,
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
-                        tools=gemini_tools,
+                        tools=gemini_tools if not final_round else None,
+                        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
                         temperature=0.2,
                     ),
                 )
                 function_calls = getattr(response, "function_calls", None) or []
+                if final_round and function_calls:
+                    raise RuntimeError("Model exceeded tool budget")
                 if not function_calls:
                     final_text = response.text or ""
                     break
@@ -425,6 +436,8 @@ class GeminiProvider(BaseLLMProvider):
                 except Exception:
                     pass
 
+        if not final_text.strip():
+            raise RuntimeError("Model returned no final answer")
         return LLMGenerationResult(
             raw_text=final_text,
             provider=self.provider_name,
