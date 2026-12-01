@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   offline-tests:
-    name: Offline tests
+    name: Offline tests (${{ matrix.requirements }})
+    strategy:
+      matrix:
+        requirements: [requirements.txt, requirements-cloud.txt]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -24,11 +27,77 @@ jobs:
           cache: pip
           cache-dependency-path: |
             ikarao-after-sales-agent-optimized/requirements.txt
+            ikarao-after-sales-agent-optimized/requirements-cloud.txt
             ikarao-after-sales-agent-optimized/constraints-tested.txt
       - name: Install dependencies
         run: |
-          python -m pip install --only-binary=:all: -r requirements.txt -c constraints-tested.txt
+          python -m pip install --only-binary=:all: -r ${{ matrix.requirements }} -c constraints-tested.txt
       - name: Check dependency compatibility
         run: python -m pip check
       - name: Run offline tests
         run: python -m unittest discover -s tests -v
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build actual deployment image
+        uses: docker/build-push-action@v6
+        with:
+          context: ikarao-after-sales-agent-optimized
+          platforms: ${{ matrix.platform }}
+          load: true
+          push: false
+          tags: ikarao-agent:ci
+      - name: Verify cloud dependencies and run image health check
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} ikarao-agent:ci python -c "from google.cloud import firestore; import app.main"
+          docker run -d --name agent-ci --platform ${{ matrix.platform }} -p 8080:8080 ikarao-agent:ci
+          trap 'docker logs agent-ci; docker rm -f agent-ci' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8080/healthz; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+
+  firestore-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ikarao-after-sales-agent-optimized
+    env:
+      FIRESTORE_EMULATOR_HOST: 127.0.0.1:8085
+      GOOGLE_CLOUD_PROJECT: ikarao-ci-emulator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: cloud-firestore-emulator
+      - name: Install cloud dependencies
+        run: python -m pip install --only-binary=:all: -r requirements-cloud.txt -c constraints-tested.txt
+      - name: Start emulator and test actual transactions
+        run: |
+          gcloud emulators firestore start --host-port="$FIRESTORE_EMULATOR_HOST" --project="$GOOGLE_CLOUD_PROJECT" --quiet > /tmp/firestore-emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" || true; cat /tmp/firestore-emulator.log' EXIT
+          ready=false
+          for attempt in $(seq 1 30); do
+            if curl --silent --output /dev/null http://127.0.0.1:8085; then ready=true; break; fi
+            sleep 2
+          done
+          test "$ready" = true
+          python -m unittest discover -s tests -v
