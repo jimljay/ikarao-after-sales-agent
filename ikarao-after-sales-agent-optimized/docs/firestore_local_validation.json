@@ -1,0 +1,15 @@
+{
+  "test_total": 110,
+  "passed": 110,
+  "skipped": 0,
+  "firestore_emulator_tests_passed": 4,
+  "firestore_emulator_version": "1.22.0",
+  "java_version": "Temurin 21.0.13.1+2",
+  "official_download_checksums_verified": true,
+  "loopback_only": true,
+  "emulator_stopped_after_tests": true,
+  "production_database_accessed": false,
+  "github_updated": false,
+  "cloud_deployed": false,
+  "docker_build_executed": false
+}
