@@ -25,7 +25,7 @@ def included(path: Path) -> bool:
         return True
     if name in ("Dockerfile", ".gitignore", ".dockerignore", ".gcloudignore"):
         return True
-    return path.suffix in {".py", ".md", ".json", ".txt", ".sh", ".command"}
+    return path.suffix in {".py", ".md", ".json", ".txt", ".sh", ".command", ".html", ".css", ".js"}
 
 
 def build(output: Path | None = None) -> Path:

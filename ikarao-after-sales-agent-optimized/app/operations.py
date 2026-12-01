@@ -246,3 +246,52 @@ class OperationsStore:
             old.update(status="queued", attempts=0, available_at=time.time(), updated_at=time.time(), error=None)
             return old, old
         return self._atomic("job:" + job_id, update)
+
+    def prepare_human_send(self, mailbox: str, draft_id: str, revision: str, thread_revision: str) -> dict | None:
+        """A single pending approval per draft; an uncertain send is never retried automatically."""
+        key = 'human-send:' + hashlib.sha256((mailbox + ':' + draft_id).encode()).hexdigest()
+        def update(old):
+            if old and old.get('state') in ('sending', 'unknown', 'sent'):
+                return None, None
+            value = {'kind': 'human_send', 'state': 'ready', 'token': uuid.uuid4().hex,
+                     'draft_id': draft_id, 'revision': revision, 'thread_revision': thread_revision,
+                     'expires_at': time.time() + 300, 'updated_at': time.time()}
+            return value, value
+        return self._atomic(key, update)
+
+    def claim_human_send(self, mailbox: str, draft_id: str, token: str) -> dict | None:
+        key = 'human-send:' + hashlib.sha256((mailbox + ':' + draft_id).encode()).hexdigest()
+        def update(old):
+            if not old or old.get('token') != token:
+                return None, None
+            if old['state'] == 'sent':
+                return None, old
+            if old['state'] != 'ready' or old['expires_at'] < time.time():
+                return None, None
+            old.update(state='sending', updated_at=time.time())
+            return old, old
+        return self._atomic(key, update)
+
+    def finish_human_send(self, mailbox: str, draft_id: str, token: str, state: str, receipt: dict | None = None) -> None:
+        key = 'human-send:' + hashlib.sha256((mailbox + ':' + draft_id).encode()).hexdigest()
+        def update(old):
+            if not old or old.get('token') != token or old.get('state') != 'sending':
+                return None, None
+            old.update(state=state, receipt=receipt, updated_at=time.time())
+            return old, None
+        self._atomic(key, update)
+
+    def create_review_login(self) -> str:
+        token = uuid.uuid4().hex + uuid.uuid4().hex
+        key = 'review-login:' + hashlib.sha256(token.encode()).hexdigest()
+        self._atomic(key, lambda old: ({'kind': 'review_login', 'expires_at': time.time()+120, 'used': False}, None))
+        return token
+
+    def consume_review_login(self, token: str) -> bool:
+        key = 'review-login:' + hashlib.sha256(token.encode()).hexdigest()
+        def update(old):
+            if not old or old.get('used') or old['expires_at'] < time.time():
+                return None, False
+            old['used'] = True
+            return old, True
+        return self._atomic(key, update)

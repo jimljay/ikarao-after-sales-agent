@@ -183,6 +183,9 @@ async def handle_thread(thread_id: str, dry_run: bool = False, auto_payload: dic
         subject=ctx["subject"], rfc_message_id=rfc_id,
         reply_body=result["draft_reply"], status_label=result["status_label"],
     )
+    if get_settings().state_backend == "sqlite":
+        from app.review_routes import archive
+        await asyncio.to_thread(archive().save_generated, {**ctx, "thread_id": thread_id}, result, draft_id)
     await asyncio.to_thread(store.mark_processed, message_id, thread_id, result["status_label"])
     return {"thread_id": thread_id, "message_id": message_id, "action": "draft_created",
             "draft_id": draft_id, "status_label": result["status_label"],
@@ -426,7 +429,7 @@ async def lifespan(app):
 
 
 app = FastAPI(
-    title="Ikarao 售后草稿 Agent", version="1.1.2", lifespan=lifespan,
+    title="Ikarao 售后草稿 Agent", version="1.2.2-local", lifespan=lifespan,
     description="先检查状态，再模拟邮件，最后预览/处理真实邮箱。仅创建草稿，发送由人工完成。私有接口需填写 x-cron-secret。",
     openapi_tags=[{"name": "1 · 服务状态"}, {"name": "2 · 模拟邮件"},
                   {"name": "3 · 邮箱扫描与任务"}, {"name": "4 · 自动邮件通知"},
@@ -488,12 +491,13 @@ class HealthResponse(BaseModel):
     lingxing_configured: bool
     gmail_configured: bool
     worker_enabled: bool
+    workbench_enabled: bool = True
     components: dict[str, ComponentStatus]
 
 
 @app.get("/", include_in_schema=False)
 async def home():
-    return RedirectResponse("/docs")
+    return RedirectResponse("/workbench")
 
 
 @app.get("/healthz", tags=["1 · 服务状态"], response_model=HealthResponse, summary="检查服务和配置（不调用外部服务）")
@@ -504,7 +508,7 @@ async def healthz():
         components[name]["last_check"] = check
         if not components[name]["missing"]:
             components[name]["status"] = check["status"]
-    return {"status": "ok", "version": "1.1.2", "support_email": s.support_email,
+    return {"status": "ok", "version": "1.2.2-local", "support_email": s.support_email,
             "llm_provider": s.llm_provider, "llm_model": s.llm_model,
             "llm_configured": not components["llm"]["missing"],
             "supports_images": s.llm_supports_vision or s.llm_provider == "gemini",
@@ -772,3 +776,8 @@ async def gmail_pubsub_webhook(payload: PubSubEnvelope):
     require_llm()
     job, created = await enqueue_job("notification", {"history_id": history_id}, f"pubsub:{payload.subscription}:{payload.message.messageId}")
     return {"status": "accepted", "job_id": job["id"], "duplicate": not created, "status_url": f"/jobs/{job['id']}"}
+
+
+# Human review endpoints are separate from all automatic model tools/jobs.
+from app.review_routes import router as review_router
+app.include_router(review_router)

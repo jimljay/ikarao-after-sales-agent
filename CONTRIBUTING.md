@@ -35,6 +35,8 @@ source .venv/bin/activate
 python -m pip install --only-binary=:all: -r requirements.txt -c constraints-tested.txt
 python scripts/init_local.py
 python -m unittest discover -s tests -v
+# 如安装了 Node.js，再执行前端合成检查：
+node tests/workbench_ui_checks.js
 ```
 
 自动测试使用离线替身，无需真实 Gmail、领星或模型凭证。不要在 CI 中配置生产邮箱或运行真实扫描。
@@ -69,7 +71,7 @@ GitHub 更新不等于已经运行新版：各自电脑仍需拉取最新代码�
 | 测试与评测案例 | `tests/`、`evals/` |
 | 环境配置模板 | `.env.example` |
 
-禁止自动发送邮件、编造订单依据或扩大领星写入权限。修改SOP时核对已有评测案例，涉及新行为时补充相应验证。
+自动 Agent 禁止发送邮件、编造订单依据或扩大领星写入权限。人工工作台的显式确认发送按 AGENTS.md 中的例外边界维护。修改SOP时核对已有评测案例，涉及新行为时补充相应验证。
 
 ## 本机文件
 

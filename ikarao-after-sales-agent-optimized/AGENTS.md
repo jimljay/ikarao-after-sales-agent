@@ -10,3 +10,12 @@ This repository implements the **Ikarao After-Sales AI Email Agent** for `suppor
    - Top 1 SOP (Built-in App 6-month free activation): `skills/app-6month-activation/SKILL.md`
    - Top 8 General After-Sales SOP: `skills/general-after-sales/SKILL.md`
 4. **Updating Policies**: Edit the Markdown files under `rules/` and `skills/`; the runtime loads them dynamically without requiring code changes.
+
+## Human review workbench (explicit user-requested extension)
+The automatic pipeline remains draft-only. A human may edit and send an existing
+Gmail draft from `/workbench`, after an authenticated preview and an explicit
+confirmation. Only the human review endpoint may invoke `users.drafts.send`.
+Do not expose sending as a model tool or a scheduled job; do not send real mail
+while developing or testing. Existing compose/modify scopes are reused.
+Local conversation snapshots, edit versions and send receipts are private runtime
+data in `review-history.db`; never commit or package the database or session tokens.

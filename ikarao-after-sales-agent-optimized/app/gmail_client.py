@@ -250,6 +250,7 @@ class GmailServiceClient:
             role = "support" if sender_addr == self.support_email else "customer"
             turns.append(
                 {
+                    "id": msg["id"],
                     "role": role,
                     "from": msg_headers.get("from", ""),
                     "date": msg_headers.get("date", ""),
@@ -410,3 +411,32 @@ class GmailServiceClient:
         ).execute()
 
         return draft["id"]
+
+    # Human review actions. The automatic Agent has no tool for sending mail.
+    def list_review_drafts(self, page_token: str = '') -> dict:
+        from app.review_mail import list_drafts
+        return list_drafts(self, page_token)
+
+    def read_review_draft(self, draft_id: str) -> dict:
+        from app.review_mail import read_draft
+        return read_draft(self, draft_id)
+
+    def update_review_draft(self, draft_id: str, revision: str, body: str) -> dict:
+        from app.review_mail import update_draft
+        return update_draft(self, draft_id, revision, body)
+
+    def prepare_review_send(self, draft_id: str, revision: str, thread_revision: str) -> dict:
+        from app.review_mail import validate_send
+        return validate_send(self, draft_id, revision, thread_revision)
+
+    def send_review_draft(self, draft_id: str, revision: str, thread_revision: str) -> dict:
+        from app.review_mail import send_draft
+        return send_draft(self, draft_id, revision, thread_revision)
+
+    def search_review_threads(self, query: str = '', page_token: str = '') -> dict:
+        from app.review_mail import search_threads
+        return search_threads(self, query, page_token)
+
+    def read_review_thread(self, thread_id: str) -> dict:
+        from app.review_mail import read_thread
+        return read_thread(self, thread_id)

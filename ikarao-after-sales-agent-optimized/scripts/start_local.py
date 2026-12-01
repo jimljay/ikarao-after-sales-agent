@@ -58,6 +58,10 @@ def main():
         subprocess.check_call([str(env_python), "-m", "pip", "check"])
         marker.write_text(digest)
     subprocess.check_call([str(env_python), str(ROOT / "scripts/init_local.py")])
+    if "--workbench" in sys.argv:
+        os.execv(str(env_python), [str(env_python), "-B", str(ROOT / "scripts/start_workbench.py"),
+                                  "--config-dir", str(ROOT)])
+        return
     port = int(os.environ.get("PORT", "8081"))
     with socket.socket() as probe:
         try:
