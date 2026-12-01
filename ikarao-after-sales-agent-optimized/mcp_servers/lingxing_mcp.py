@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import os
 import sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict
 
@@ -12,35 +12,38 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from mcp.server.fastmcp import FastMCP  # type: ignore
 
-from app.lingxing_client import LingxingClient
+from app.agent_runner import AfterSalesAgentRunner
+from app.config import Settings
 
 mcp = FastMCP("Ikarao-Lingxing-ERP")
 
-_client = LingxingClient(
-    app_id=os.getenv("LINGXING_APP_ID", ""),
-    app_secret=os.getenv("LINGXING_APP_SECRET", ""),
-    base_url=os.getenv("LINGXING_BASE_URL", "https://openapi.lingxing.com"),
-    rules_dir=PROJECT_ROOT / "rules",
-    skills_dir=PROJECT_ROOT / "skills",
-)
+@lru_cache(maxsize=1)
+def get_runner() -> AfterSalesAgentRunner:
+    return AfterSalesAgentRunner(Settings.from_env())
 
 
 @mcp.tool()
 async def query_order_by_id_or_email(order_id: str = "", buyer_email: str = "") -> Dict[str, Any]:
     """Query Ikarao Amazon or independent store order details in Lingxing ERP by order ID or buyer email."""
-    return await _client.query_order_by_id_or_email(order_id=order_id, buyer_email=buyer_email)
+    return await get_runner()._execute_tool("query_order_by_id_or_email", {"order_id": order_id, "buyer_email": buyer_email})
 
 
 @mcp.tool()
-async def query_logistics_tracking(tracking_number: str) -> Dict[str, Any]:
+async def query_logistics_tracking(tracking_number: str = "", order_id: str = "") -> Dict[str, Any]:
     """Query real-time parcel tracking milestones by tracking number via Lingxing ERP."""
-    return await _client.query_logistics_tracking(tracking_number=tracking_number)
+    return await get_runner()._execute_tool("query_logistics_tracking", {"tracking_number": tracking_number, "order_id": order_id})
+
+
+@mcp.tool()
+async def query_after_sales_work_orders(order_id: str) -> Dict[str, Any]:
+    """Read existing after-sales work orders; never creates/refunds/replaces orders."""
+    return await get_runner()._execute_tool("query_after_sales_work_orders", {"order_id": order_id})
 
 
 @mcp.tool()
 def search_after_sales_kb(topic: str) -> Dict[str, Any]:
     """Search Ikarao local after-sales SOPs and brand guardrail policies."""
-    return _client.search_after_sales_kb(topic=topic)
+    return get_runner().lingxing.search_after_sales_kb(topic=topic)
 
 
 if __name__ == "__main__":
