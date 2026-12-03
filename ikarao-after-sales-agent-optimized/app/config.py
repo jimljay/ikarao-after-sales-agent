@@ -100,6 +100,7 @@ class Settings:
     pubsub_subscription: str = ""
     worker_enabled: bool = True
     job_max_attempts: int = 3
+    llm_escalation_model: str = ""
 
     @property
     def label_map(self) -> dict[str, str]:
@@ -158,6 +159,12 @@ class Settings:
             else:
                 model = DEFAULT_MODELS.get(provider, "deepseek-chat")
 
+        escalation_model = os.getenv("LLM_ESCALATION_MODEL", "").strip()
+        if escalation_model.lower() in {"none", "off", "false"}:
+            escalation_model = ""
+        elif not escalation_model and provider == "deepseek" and model == "deepseek-chat":
+            escalation_model = "deepseek-reasoner"
+
         base_url = os.getenv("LLM_BASE_URL", "").strip() or DEFAULT_BASE_URLS.get(provider, "")
         supports_vision = _parse_bool(os.getenv("LLM_SUPPORTS_VISION", ""), default=(provider == "gemini"))
 
@@ -199,4 +206,5 @@ class Settings:
             pubsub_subscription=os.getenv("PUBSUB_SUBSCRIPTION", "").strip(),
             worker_enabled=_parse_bool(os.getenv("WORKER_ENABLED", "true"), True),
             job_max_attempts=max(1, min(5, int(os.getenv("JOB_MAX_ATTEMPTS", "3")))),
+            llm_escalation_model=escalation_model,
         )

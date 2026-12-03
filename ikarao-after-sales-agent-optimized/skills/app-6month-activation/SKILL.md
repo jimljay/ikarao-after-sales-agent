@@ -40,6 +40,7 @@ To claim the complimentary **6-month KaraFun VIP / Premium membership**, BOTH co
 
 ### Branch C: Followed Tutorial With a New Email, Still Only Sees Paid Subscription / No Free Option
 First check what details are already present in the email thread, attachments, and Lingxing ERP (`query_order_by_id_or_email`).
+If self-service activation still fails after the eligibility steps, use the official KaraFun verification handoff below. Ask only for missing verification details, then prepare the case for a human agent to contact KaraFun Support directly.
 
 #### C1. Missing Required Verification Details
 To submit a **Membership Redemption Verification** request to the official KaraFun team, we need:
@@ -54,13 +55,16 @@ To submit a **Membership Redemption Verification** request to the official KaraF
 - **Label**: `AI-Escalation`
 - **Special Note for Third-Party / Non-Official Resellers (e.g., eBay / independent store)**:
   - Gently note that for non-official sellers there is a possibility the SN may have been used previously, **but do NOT draw conclusions or deny the offer prematurely**—always confirm we will check the SN status with the official KaraFun team first.
-- **Draft Reply**: Thank the customer for providing the details and let them know we are contacting the official KaraFun team to verify their device's redemption status and eligibility, and will follow up as soon as we receive KaraFun's feedback.
+- **Draft Reply**. Thank the customer for the details and explain that the next step is for a support specialist to ask the official KaraFun team to verify the device's redemption status and eligibility.
 - **Internal Note (Chinese)**: Include the structured handoff fields (`Registration Email`, `Device Model`, `Device SN`, `Purchase Platform`, `Order Number`, `Purchase Date`, plus Lingxing ERP verification result) so the human agent can send the `Membership Redemption Verification` email to KaraFun Support directly.
 
-### Branch D: KaraFun App Connection Error ("Cannot connect to KaraFun")
+### Branch D: KaraFun App Connection Error (`Cannot connect to KaraFun`)
 - **Label**: `AI-Draft-Ready` (or `AI-Escalation` if customer already supplied both SN and error video)
 - **Action**:
+  - Check that Wi-Fi is stable. If the router offers separate 2.4 GHz and 5 GHz Wi-Fi networks and both are available on the device, try each band and report whether KaraFun connects reliably on either one.
   - Apologize for the connection trouble and ask for (1) **Device SN** (`Settings → About`) and (2) a **short video** showing the KaraFun connection error, so our Technical Team can investigate.
+
+For **standalone firmware/OTA update issues, Error `904`, or the Android Recovery screen**, follow Section 6 of [General After-Sales SOP](../general-after-sales/SKILL.md). When the customer has already supplied the device SN and an Error `904` screenshot, route to `AI-Escalation`.
 
 ---
 

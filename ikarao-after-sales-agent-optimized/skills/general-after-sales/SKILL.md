@@ -55,6 +55,7 @@ description: Production-grade Ikarao general after-sales SOP covering all Top 8 
   4. Scroll down to locate the **Microphone RX Version** and send a clear photo or screenshot.
 - **Model & Accessory Compatibility Rules**:
   - **MICBOX PRO + Break X1**: Confirmed compatible — up to **6 microphones simultaneously** (connect up to 2 separate MICBOX PRO receivers to the two rear microphone input ports on Break X1 + use the 2 built-in wireless mics).
+  - **Break X1 built-in wireless microphones**. Confirm whether the existing setup uses version `a` or `b` before suggesting a spare microphone or pairing reset. If the version or compatibility is unclear, ask for the device SN and a photo of the microphone's version marking for Technical Team confirmation.
   - Do **NOT** blindly give model-specific button-combo pairing steps (e.g., Micbox Pro) to a different speaker model without verifying compatibility.
 - **Replacement / Lost Microphone Inquiries**:
   - Collect: (1) Device SN, (2) Order Number, (3) Purchase Platform (Amazon / official website / other retailer).
@@ -63,6 +64,7 @@ description: Production-grade Ikarao general after-sales SOP covering all Top 8 
 ---
 
 ## 4. Microphone Charging Issues
+- **Step 0 — Charging contacts and power**. Check for transparent factory insulating film covering the microphone's charging contacts or port and remove it if present. If the microphone has a Type-C charging port, test with a standard Type-C cable and a 5 V power source before the slot-swap test.
 - **Verified Step 1 — Slot-Swap Isolation Test** (`AI-Draft-Ready` on first touch):
   1. **Swap the two microphones** into each other's charging slots on the machine and check whether the same microphone still fails to charge (determines whether the fault is the microphone or the charging slot).
   2. Provide the **Device Serial Number (SN)** (under `Settings > About`, or on the back panel label near the ports).
@@ -148,6 +150,7 @@ Thank you for reaching out! We're sorry to hear that your microphone isn't charg
 
 To help us determine whether the issue is with the microphone or the charging slot, could you please try the following?
 
+0. Check the microphone's charging contacts and port for transparent protective film and remove it if present. If your microphone has a Type-C charging port, test it with a standard Type-C cable and a 5 V power source.
 1. Switch the Microphones: Swap the positions of the two microphones in their charging slots and check whether the same microphone still fails to charge.
 2. Machine Serial Number (SN): Please share your device SN (found under Settings > About, or on the label on the back panel near the ports).
 
