@@ -71,7 +71,7 @@ def main():
     parser.add_argument('--image',required=True)
     parser.add_argument('--domain',required=True)
     parser.add_argument('--backup-dir',type=Path,required=True)
-    parser.add_argument('--version',default='1.6.11')
+    parser.add_argument('--version',default='1.6.12')
     parser.add_argument('--product-source',type=Path)
     parser.add_argument('--product-sha256')
     parser.add_argument('--repair-customer-records',action='store_true')

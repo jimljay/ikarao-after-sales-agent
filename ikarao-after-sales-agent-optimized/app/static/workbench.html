@@ -227,7 +227,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 <nav class="mobile-tabs" aria-label="工作区"><button class="active" data-tab="drafts">未回复</button><button data-tab="mail">已回复</button><button data-tab="archive">历史邮件</button></nav><div class="hidden" aria-hidden="true"><span id="page-title"></span><span id="page-description"></span><span id="last-refresh"></span></div>
 <section class="board" id="board"><aside class="list"><div class="list-top"><div class="list-title hidden"><span id="list-title">待审核草稿</span> <span class="count" id="draft-count">0</span></div><label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" placeholder="搜索邮件…" aria-label="搜索草稿"></label><div class="filters"><button class="filter active" data-filter="all">全部</button><button class="filter" data-filter="ready">有草稿</button><button class="filter" data-filter="attention">待起草</button></div><div class="filters hidden" id="history-filters" aria-label="历史邮件范围"><button class="filter active" data-archive="all">全部</button><button class="filter" data-archive="no_reply">不回复</button><button class="filter" data-archive="notice">系统通知</button></div></div><div id="history-export-bar" class="history-export-bar hidden">
 <span id="history-export-count" role="status"></span><button type="button" id="choose-export" title="选择要导出的邮件" aria-label="选择要导出的邮件">选择邮件</button>
-<details id="history-export-menu"><summary aria-label="历史邮件导出选项">导出<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class="history-export-options"><button type="button" id="export-excel">导出 Excel<small>导出全部匹配邮件</small></button><button type="button" id="export-threads">按对话导出<small id="export-thread-count">已配对的来信与回复</small></button></div></details>
+<details id="history-export-menu"><summary aria-label="历史邮件导出选项">导出<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class="history-export-options"><button type="button" id="export-excel">逐封导出 TXT<small>导出全部匹配邮件</small></button><button type="button" id="export-threads">按对话导出 TXT<small id="export-thread-count">已配对的来信与回复</small></button></div></details>
 </div><div class="list-state" id="list-state" role="status"></div><div id="draft-list" class="draft-list"></div><div class="list-bottom"><span id="list-note" class="hidden"></span><button class="button hidden" id="load-more">加载更多</button></div></aside>
 <section class="original"><div class="panel-top"><div class="panel-name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3h10l4 4v14H5Z"/><path d="M14 3v5h5M8 12h8M8 16h6"/></svg><span id="conversation-label">客户对话</span></div><div class="business-tools"><button class="button subtle" id="show-details" aria-expanded="false">处理详情</button></div><button class="mobile-back">返回草稿</button></div><section id="customer-profile-panel" class="customer-inline product-compact" aria-labelledby="customer-heading" aria-busy="false">
 <div class="customer-heading"><h2 id="customer-heading">咨询设备</h2><div id="consultation-models" aria-live="polite"></div><span id="inquiry-pending" class="muted hidden" role="status">正在识别咨询设备…</span><div class="customer-actions"><button class="button subtle hidden" id="customer-retry">重新载入</button><button class="button subtle hidden" id="customer-edit">编辑</button><button class="button subtle hidden" id="customer-edit-cancel">取消</button><button class="button primary hidden" id="customer-profile-save">保存</button></div></div>
@@ -237,7 +237,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 </section></main></div>
 
 <dialog id="export-picker" aria-labelledby="export-picker-title">
-<div class="panel-nav"><button type="button" class="panel-icon" id="close-export-picker" title="返回历史邮件" aria-label="返回历史邮件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.5 5.5-6.5 6.5 6.5 6.5M4.5 12H20"/></svg></button><h2 id="export-picker-title">选择导出邮件</h2></div>
+<div class="panel-nav"><button type="button" class="panel-icon" id="close-export-picker" title="返回历史邮件" aria-label="返回历史邮件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.5 5.5-6.5 6.5 6.5 6.5M4.5 12H20"/></svg></button><h2 id="export-picker-title">选择导出邮件（TXT）</h2></div>
 <div class="picker-scope"><span id="picker-range"></span><label>导出方式<select id="picker-mode"><option value="messages">逐封邮件</option><option value="conversations">按对话</option></select></label></div>
 <div class="picker-head"><label><input type="checkbox" id="picker-all">全选匹配邮件（含未载入页）</label><button type="button" class="button subtle" id="picker-clear">清空选择</button></div>
 <div id="picker-messages" class="picker-messages" aria-label="可选邮件"></div>
@@ -498,7 +498,7 @@ function renderPickerControls(){
   $('picker-mode').disabled=range.downloading;$('picker-prev').disabled=blocked||picker.page===0;
   $('picker-next').disabled=blocked||picker.next==null;
   $('picker-page').textContent=picker.total===0?'无匹配邮件':'第 '+(picker.page+1)+' 页';
-  $('picker-status').textContent=range.downloading?'正在生成 Excel…':picker.total===null?(picker.loading?'正在读取邮件…':'封数待核对'):
+  $('picker-status').textContent=range.downloading?'正在生成 TXT…':picker.total===null?(picker.loading?'正在读取邮件…':'封数待核对'):
     (picker.all&&count===picker.total?'已全选 · ':'')+'共 '+picker.total.toLocaleString()+' 封';
   for(const box of $('picker-messages').querySelectorAll('input[data-picker-row]')){
     const item=picker.items[Number(box.dataset.pickerRow)];
@@ -640,7 +640,7 @@ function renderArchiveExport(range){
   $('choose-export').disabled=range.downloading;
   if(range.picker)renderPickerControls();
   const {messages,conversations}=range.counts;
-  $('history-export-count').textContent=range.downloading?'正在准备 Excel…':messages?.status==='ready'?
+  $('history-export-count').textContent=range.downloading?'正在准备 TXT…':messages?.status==='ready'?
     '可导出 '+messages.messages.toLocaleString()+' 封邮件':messages?.status==='failed'?'封数暂不可用':'正在统计可导出邮件…';
   $('export-thread-count').textContent=conversations?.status==='ready'?conversations.threads.toLocaleString()+' 个对话 · '+conversations.messages.toLocaleString()+' 封邮件':'已配对的来信与回复';
   $('export-excel').disabled=range.downloading||messages?.messages===0;
@@ -683,7 +683,7 @@ async function downloadArchive(mode,picker=null){
   if(range.query.q!==$('search').value||range.query.state!==archiveFilter)return;
   range.downloading=true;$('history-export-menu').open=false;renderArchiveExport(range);
   try{
-    const payload={...range.query,mode};
+    const payload={...range.query,mode,format:'txt'};
     if(picker){
       const ids=[...picker.exceptions];
       payload.snapshot=picker.snapshot;
@@ -700,12 +700,13 @@ async function downloadArchive(mode,picker=null){
     }
     if(range!==archiveRange)return;
     if(job.status!=='ready'||!job.download_url)throw pickerJobError(job);
+    if(job.format!=='txt')throw Error('未收到 TXT 文件，请重新导出。');
     if(picker&&job.messages!==pickerCount(picker))throw apiError(409,'导出封数已变化，请刷新选择列表。');
     const download=new URL(job.download_url,location.href);
     if(download.origin!==location.origin||!download.pathname.startsWith('/review/mailbox/export-jobs/'))throw Error('未收到有效的下载地址。');
-    const link=document.createElement('a');link.href=download.href;link.download=mode==='conversations'?'历史邮件-按对话.xlsx':'历史邮件-逐封.xlsx';
+    const link=document.createElement('a');link.href=download.href;link.download=mode==='conversations'?'历史邮件-按对话.txt':'历史邮件-逐封.txt';
     document.body.appendChild(link);link.click();link.remove();
-    let receipt='Excel 已就绪';
+    let receipt='TXT 已就绪';
     if(Number.isInteger(job.messages))receipt+=' · '+job.messages+' 封邮件';
     if(mode==='conversations'&&Number.isInteger(job.threads))receipt+=' · '+job.threads+' 个对话';
     notify(receipt);

@@ -771,6 +771,7 @@ class AllMatchingMessages(BaseModel):
 
 class HistoryExport(BaseModel):
     model_config={'extra':'forbid'}
+    format: Literal['txt','xlsx']='xlsx'  # Pre-format clients expect Excel.
     state: Literal['all','notice','no_reply']='all'
     mode: Literal['messages','conversations']='messages'
     scope: Literal['archive','recent']='archive'
@@ -802,7 +803,7 @@ async def export_messages(response: Response, state: Literal['all','notice','no_
 async def export_mailbox(payload:HistoryExport):
     from app.mail_export import export_response
     from app.mail_sync import store
-    return await asyncio.to_thread(export_response,store(),*payload.filters())
+    return await asyncio.to_thread(export_response,store(),*payload.filters(),file_format=payload.format)
 
 
 @api.get('/mailbox/export-count')
@@ -825,7 +826,7 @@ async def start_export(payload:HistoryExport,request:Request):
     from app import mail_export_jobs as jobs
     from app.mail_sync import store
     archive=store();owner=request.state.actor['id']
-    key=await asyncio.to_thread(jobs.start,archive,owner,payload.filters())
+    key=await asyncio.to_thread(jobs.start,archive,owner,payload.filters(),file_format=payload.format)
     return jobs.status(key,owner,archive.mailbox)
 
 

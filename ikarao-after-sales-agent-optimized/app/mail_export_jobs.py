@@ -10,7 +10,7 @@ import uuid
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
-from app.mail_export import (ALL_MESSAGES, STALE_SELECTION, matching_groups, selected_rows, snapshot_version,
+from app.mail_export import (ALL_MESSAGES, EXPORT_MEDIA, STALE_SELECTION, matching_groups, selected_rows, snapshot_version,
                              thread_rows, write_export)
 
 _workers=ThreadPoolExecutor(max_workers=2,thread_name_prefix='mail-export')
@@ -63,7 +63,7 @@ def expire(key):
     if job and job['folder']:job['folder'].cleanup()
 
 
-def start(archive,owner,filters,*,count=False):
+def start(archive,owner,filters,*,count=False,file_format='xlsx'):
     state, q, scope, mode, *options = filters
     selection, expected = options or (ALL_MESSAGES, None)
     filters = (state, q, scope, mode, selection, expected)
@@ -74,7 +74,7 @@ def start(archive,owner,filters,*,count=False):
     # 100,000 caller-provided IDs in every completed job for its entire TTL.
     members = hashlib.sha256(json.dumps(sorted(selection.ids), separators=(',', ':')).encode()).digest()
     identity = (archive.path, archive.mailbox, owner, count, state, q, scope, mode,
-                selection.kind, members, expected, marker)
+                selection.kind, members, expected, None if count else file_format, marker)
     with _lock:
         for key,job in _jobs.items():
             if (job['identity']==identity and job['status']!='failed') or (
@@ -91,12 +91,12 @@ def start(archive,owner,filters,*,count=False):
         key=uuid.uuid4().hex
         folder=None if count else tempfile.TemporaryDirectory(prefix='ikarao-export-')
         job={'identity':identity,'owner':owner,'mailbox':archive.mailbox,'folder':folder,
-             'status':'preparing','count':count,'mode':mode,'created':time.time()}
+             'status':'preparing','count':count,'mode':mode,'format':file_format,'created':time.time()}
         _jobs[key]=job
     def run():
         try:
             if count:threads,messages=count_snapshot(archive,*filters)
-            else:threads,messages=write_export(archive,Path(folder.name)/'mail.xlsx',*filters)
+            else:threads,messages=write_export(archive,Path(folder.name)/('mail.'+file_format),*filters,file_format=file_format)
             with _lock:job.update(status='ready',threads=threads,messages=messages)
         except HTTPException as exc:
             if folder:folder.cleanup()
@@ -121,15 +121,17 @@ def status(key,owner,mailbox,*,download=False):
             if state=='failed':result['detail']=STALE_SELECTION if job.get('stale') else '服务器生成失败，请重试。'
             if state=='ready':
                 result.update(messages=job['messages'],threads=job['threads'])
-                if not job['count']:result['download_url']=f'/review/mailbox/export-jobs/{key}/download'
+                if not job['count']:
+                    result.update(download_url=f'/review/mailbox/export-jobs/{key}/download', format=job['format'])
             return JSONResponse(result,status_code=202 if state=='preparing' else 200,headers={'Cache-Control':'no-store'})
         if state!='ready' or job['count']:raise HTTPException(409,detail='导出文件尚不可下载。')
-        file=(Path(job['folder'].name)/'mail.xlsx').open('rb')
-        headers={'Cache-Control':'no-store','Content-Disposition':'attachment; filename="ikarao-'+job['mode']+'.xlsx"',
+        file_format = job['format']
+        file=(Path(job['folder'].name)/('mail.'+file_format)).open('rb')
+        headers={'Cache-Control':'no-store','Content-Disposition':'attachment; filename="ikarao-'+job['mode']+'.'+file_format+'"',
                  'X-Export-Messages':str(job['messages']),'X-Export-Threads':str(job['threads'])}
     async def chunks():
         import asyncio
         try:
             while block:=await asyncio.to_thread(file.read,256*1024):yield block
         finally:file.close()
-    return StreamingResponse(chunks(),headers=headers,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return StreamingResponse(chunks(),headers=headers,media_type=EXPORT_MEDIA[file_format])

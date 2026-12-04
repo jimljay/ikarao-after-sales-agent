@@ -1,8 +1,9 @@
-"""Write a snapshot of the authorized mailbox to a transient, bounded-memory XLSX."""
+"""Write a snapshot of the authorized mailbox to a transient, bounded-memory text or Excel file."""
 from dataclasses import dataclass
 import hashlib
 from datetime import datetime, timezone, timedelta
 from email.utils import getaddresses
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,8 @@ from app.email_parser import (extract_email_address, form_recipient, is_website_
                               parse_website_form_submission, should_skip_message)
 
 COLUMNS=('北京时间','方向','发件人','收件人','抄送','密送','主题','正文','线程 ID','消息 ID','关联客户来信 ID','正文分段','原邮件日期','资料状态')
+EXPORT_MEDIA = {'txt': 'text/plain; charset=utf-8',
+                'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}
 ROW_LIMIT=1048576
 LOCAL=timezone(timedelta(hours=8))
 ILLEGAL=re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
@@ -110,7 +113,12 @@ def snapshot_rows(archive,db,state,q,scope,*,keys=False):
 def messages(view,raw,mailbox):
     inbound={}
     last=None
-    for turn in view.get('turns',[]):
+    turns = view.get('turns', [])
+    def timestamp(turn):
+        return int(turn.get('received_ms') or raw.get(turn.get('id'), {}).get('internalDate') or 0)
+    if all(timestamp(turn) for turn in turns):
+        turns = sorted(turns, key=timestamp)
+    for turn in turns:
         mid=turn.get('id')
         if not mid:continue
         message=raw.get(mid,{})
@@ -167,7 +175,7 @@ def messages(view,raw,mailbox):
                 status.append('外置正文片段未保存在镜像');break
             stack.extend(part.get('parts',[]))
         yield [date,direction,sender,h.get('to',turn.get('to','')),h.get('cc',''),h.get('bcc',''),h['subject'],body,
-               view['thread_id'],mid,parent,'',h.get('date',turn.get('date','')),'；'.join(status)]
+               view['thread_id'],mid,parent,'',h.get('date',turn.get('date','')),'；'.join(status),int(ms or 0)]
 
 
 def decode_rows(archive,tid,snapshot,raw):
@@ -185,7 +193,7 @@ def selected_rows(rows,selected,mode,tid):
         return [r for r in rows if r[9] in included and (not selected or r[9]==selected)]
     if not selected:return rows
     return [r for r in rows if r[9]==selected] or [
-        ['','来信（处置记录）','','','','','','',tid,selected,'','','','标记仍在，镜像缺消息正文及元数据']]
+        ['','来信（处置记录）','','','','','','',tid,selected,'','','','标记仍在，镜像缺消息正文及元数据',0]]
 
 
 # Counts, selection pages and small exports share mailbox-scoped membership only.
@@ -262,30 +270,63 @@ def private_workbook():
                     writer.cleanup()
 
 
-def write_export(archive,path,state,q,scope,mode,selection=ALL_MESSAGES,snapshot=None):
+def export_rows(archive, state, q, scope, mode, selection, snapshot):
+    seen = set()
+    with archive.connection() as db:
+        db.execute('BEGIN')
+        snapshot_version(archive, db, state, q, scope, snapshot)
+        for _, rows, included in export_groups(archive, db, state, q, scope, mode, selection):
+            for row in rows:
+                mid = row[9]
+                if mid in seen or mid not in included:
+                    continue
+                seen.add(mid)
+                if row[10] not in included:
+                    row[10] = ''
+                yield row
+
+
+def write_text(path, rows, mode):
+    threads = messages_written = 0
+    with open(path, 'w', encoding='utf-8', errors='backslashreplace', newline='') as out:
+        for tid, group in groupby(rows, key=lambda row: row[8]):
+            threads += 1
+            if mode == 'conversations':
+                out.write(f'【对话】 {tid}\n')
+                # Sort only the selected messages of this conversation. The final
+                # internal column carries Gmail's millisecond timestamp, when known.
+                group = sorted(group, key=lambda row: (not row[-1], row[-1]))
+            for row in group:
+                date = row[0] + '（北京时间）' if row[0] else row[12]
+                out.write('────────────────────────────────\n')
+                for label, value in [('日期', date), ('方向', row[1]), ('发件人', row[2]),
+                                     ('收件人', row[3]), ('抄送', row[4]), ('密送', row[5]),
+                                     ('主题', row[6]), ('线程 ID', tid), ('消息 ID', row[9]),
+                                     ('资料状态', row[13])]:
+                    if value or label in ('日期','方向','发件人','收件人','主题'):
+                        out.write(f'{label}：{value or ""}\n')
+                out.write('\n')
+                out.write(row[7] or '')
+                out.write('\n\n')
+                messages_written += 1
+        if not messages_written:
+            out.write('当前导出范围内没有邮件。\n')
+    return threads, messages_written
+
+
+def write_export(archive,path,state,q,scope,mode,selection=ALL_MESSAGES,snapshot=None,*,file_format='xlsx'):
+    rows = export_rows(archive, state, q, scope, mode, selection, snapshot)
+    if file_format == 'txt':
+        return write_text(path, rows, mode)
     with private_workbook() as book:
         summary=book.create_sheet('导出说明')
         sheet=MessageSheet(book)
         thread_count=message_count=0
-        previous_tid=None
-        seen = set()
-        with archive.connection() as db:
-            db.execute('BEGIN')
-            snapshot_version(archive, db, state, q, scope, snapshot)
-            for tid, eligible, included in export_groups(archive, db, state, q, scope, mode, selection):
-                rows = []
-                for row in eligible:
-                    mid = row[9]
-                    if mid not in included or mid in seen:
-                        continue
-                    if row[10] not in included:
-                        row[10] = ''
-                    seen.add(mid)
-                    rows.append(row)
-                if rows and previous_tid!=tid:
-                    thread_count+=1;previous_tid=tid
-                for row in rows:
-                    sheet.write(row);message_count+=1
+        for _, group in groupby(rows, key=lambda row: row[8]):
+            thread_count += 1
+            for row in group:
+                sheet.write(row[:len(COLUMNS)])
+                message_count += 1
         for label,val in [('范围','当前授权邮箱的服务器镜像，按线程搜索。旧邮件按镜像已存范围导出。'),
                           ('筛选',state),('搜索词',q),('消息选择','指定消息' if selection.kind=='explicit' else '完整筛选（扣除排除项）'),('时间范围',scope),('模式',mode),
                           ('线程数',str(thread_count)),('消息数',str(message_count)),
@@ -303,11 +344,11 @@ class Download(FileResponse):
         finally:Path(self.path).unlink(missing_ok=True)
 
 
-def export_response(archive,state,q,scope,mode,selection=ALL_MESSAGES,snapshot=None):
-    fd,path=tempfile.mkstemp(prefix='ikarao-mail-',suffix='.xlsx');os.close(fd)
+def export_response(archive,state,q,scope,mode,selection=ALL_MESSAGES,snapshot=None,*,file_format='xlsx'):
+    fd,path=tempfile.mkstemp(prefix='ikarao-mail-',suffix='.'+file_format);os.close(fd)
     try:
-        threads,count=write_export(archive,path,state,q,scope,mode,selection,snapshot)
-        return Download(path,filename=f'ikarao-{mode}.xlsx',media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        threads,count=write_export(archive,path,state,q,scope,mode,selection,snapshot,file_format=file_format)
+        return Download(path,filename=f'ikarao-{mode}.{file_format}',media_type=EXPORT_MEDIA[file_format],
                         headers={'Cache-Control':'no-store','X-Export-Messages':str(count),'X-Export-Threads':str(threads)})
     except BaseException:
         Path(path).unlink(missing_ok=True)

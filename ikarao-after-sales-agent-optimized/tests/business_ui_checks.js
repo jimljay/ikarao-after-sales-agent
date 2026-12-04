@@ -145,7 +145,7 @@ async function openDraft(extra={}){
   run("tab='archive';archiveFilter='notice';rows=[];document.getElementById('search').value='past';resetArchiveExport();displayArchiveExport('notice','past')");
   await tick();assert.equal(element('history-export-count').textContent,'可导出 213 封邮件');
   await element('export-threads').onclick();
-  assert.deepEqual(exportCalls,[{path:'/review/mailbox/export-jobs',body:{state:'notice',q:'past',scope:'archive',mode:'conversations'}}]);
+  assert.deepEqual(exportCalls,[{path:'/review/mailbox/export-jobs',body:{state:'notice',q:'past',scope:'archive',mode:'conversations',format:'txt'}}]);
   assert.equal(element('toast').textContent,'当前账号没有导出权限');
   run("document.getElementById('search').value='changed';resetArchiveExport();displayArchiveExport('notice','past')");
   assert.equal(element('export-excel').disabled,true);
@@ -165,6 +165,11 @@ async function openDraft(extra={}){
   const oldExport=element('export-excel').onclick();
   run("document.getElementById('search').value='latest';resetArchiveExport();displayArchiveExport('notice','latest')");
   finishOldExport();await oldExport;await tick();assert.equal(element('history-export-count').textContent,'可导出 4 封邮件');
+  // A mismatched job response must not be offered as a TXT download.
+  context.fetch=async()=>({ok:true,json:async()=>({id:'legacy',status:'ready',format:'xlsx',
+    messages:4,download_url:'/review/mailbox/export-jobs/legacy/download'})});
+  await element('export-excel').onclick();
+  assert.equal(element('toast').textContent,'未收到 TXT 文件，请重新导出。');
   // A picker job must always carry either explicit IDs or all minus exceptions, plus its verified snapshot.
   run("archiveRange.picker=newExportPicker();Object.assign(archiveRange.picker,{total:213,snapshot:'test-version'})");
   const selections=[];
@@ -180,12 +185,14 @@ async function openDraft(extra={}){
   await run("downloadArchive('messages',archiveRange.picker)");
   assert.deepEqual(selections[0].selection,{kind:'explicit',message_ids:['page-2-mail']});
   assert.equal(selections[0].snapshot,'test-version');
+  assert.equal(selections[0].format,'txt');
   assert.equal(element('picker-export').disabled,true,'stale selection cannot start another download');
   assert.equal(element('picker-retry').textContent,'刷新并重新选择');
   run("Object.assign(archiveRange.picker,{stale:false,all:true});renderPickerControls()");
   assert.equal(element('picker-export').textContent,'导出所选（212 封）');
   await run("downloadArchive('messages',archiveRange.picker)");
   assert.deepEqual(selections[1].selection,{kind:'all',excluded_message_ids:['page-2-mail']});
+  assert.equal(selections[1].format,'txt');
   run("resetArchiveExport()");
   assert.equal(run("archiveRange"),null);
   run("tab='archive';next='page2';rows=[{id:'1'}];mailSync={phase:'recent'};showListProgress(25712)");

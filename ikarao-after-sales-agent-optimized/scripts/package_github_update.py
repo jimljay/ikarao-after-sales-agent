@@ -30,7 +30,7 @@ def included(path: Path):
 
 def build(output: Path):
     manifest = []
-    prefix = 'GitHub更新文件-v1.6.11/'
+    prefix = 'GitHub更新文件-v1.6.12/'
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         for directory, dirs, files in os.walk(ROOT):
             dirs[:] = sorted(d for d in dirs if d not in BLOCKED and not d.startswith('.venv')
@@ -54,5 +54,5 @@ def build(output: Path):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--output', type=Path, default=ROOT.parent/'ikarao-github-update-v1.6.11.zip')
+    parser.add_argument('--output', type=Path, default=ROOT.parent/'ikarao-github-update-v1.6.12.zip')
     build(parser.parse_args().output)
