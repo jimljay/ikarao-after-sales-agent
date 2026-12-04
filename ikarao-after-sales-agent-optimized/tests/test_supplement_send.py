@@ -143,7 +143,7 @@ class TestSnapshotMime(unittest.TestCase):
         self.assertEqual(next(mime.iter_attachments()).get_filename(),'invoice.pdf')
         self.assertEqual(str(mime['In-Reply-To']),'<m1@example.com>')
 
-    def test_supplement_is_blank_and_bound_to_latest_support_message(self):
+    def test_supplement_has_editable_signature_and_is_bound_to_latest_support_message(self):
         view={'thread_id':'t1','subject':'Help','latest_rfc_id':'<m2@example.com>',
               'turns':[{'sender':'alex@example.com','body':'Question'},
                        {'sender':'support@ikarao.com','body':'Answer','is_support':True}]}
@@ -156,5 +156,6 @@ class TestSnapshotMime(unittest.TestCase):
         self.assertEqual(sent['message']['threadId'],'t1')
         self.assertEqual(str(mime['In-Reply-To']),'<m2@example.com>')
         self.assertEqual(str(mime['To']),'alex@example.com')
-        self.assertEqual(mime.get_content().strip(),'')
+        self.assertEqual(mime.get_content(),'\n\nIkarao Team')
+        self.assertEqual(mime['X-Ikarao-Editable-Body'],'v1')
         self.drafts.send.assert_not_called()

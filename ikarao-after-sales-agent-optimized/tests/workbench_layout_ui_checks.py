@@ -211,6 +211,7 @@ with sync_playwright() as p:
     assert 'Late save alpha' not in view.inner_text()
     passed('Late profile GET/PUT cannot render another customer or restore their product selection')
 
+    assert page.locator('#editor').input_value().endswith('\n\nIkarao Team')
     page.locator('#editor').fill('Unsaved body goes directly to human send preview.')
     writes=page.evaluate("fixture.calls.filter(c=>c.method==='PUT').length")
     page.locator('#send').click();page.locator('#confirmation').wait_for(state='visible')
@@ -243,10 +244,10 @@ with sync_playwright() as p:
     assert page.locator('#editor').input_value()=='Unsaved body goes directly to human send preview.'
     passed('Staff tracking, conflict, Escape and unsaved mail remain available with no editable signature settings')
     page.locator('#settings-close').click()
-    assert page.locator('#signature-summary').inner_text()=='Ikarao Team'
+    assert page.locator('#signature-summary,#outgoing-signature').count()==0
     page.locator('#send').click();page.locator('#confirmation').wait_for()
     final=page.locator('#confirm-body').inner_text()
-    assert final.endswith('Ikarao Team') and final.count('Ikarao Team')==1
+    assert final==page.locator('#editor').input_value() and 'Ikarao Team' not in final
     page.locator('#cancel').click()
     page.locator('#my-password').click();page.locator('#profile-dialog').wait_for(state='visible')
     assert 'demo.staff' not in page.locator('#profile-info').inner_text() and '共享邮箱' in page.locator('#profile-info').inner_text()

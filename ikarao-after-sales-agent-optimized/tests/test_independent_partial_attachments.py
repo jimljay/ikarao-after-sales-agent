@@ -87,9 +87,10 @@ class IndependentPartialAttachments(unittest.TestCase):
             {**context['attachments'][0], 'read_error': {'status': 'unsupported', 'error': 'Not inspected'}}])
         self.runner.process_ticket.return_value = {'draft_reply': 'Thank you for the attachment. Could you describe the issue?',
             'status_label': 'AI-Escalation', 'detected_category': 'manual-review', 'processing_error': False}
+        expected = self.runner.process_ticket.return_value['draft_reply'] + '\n\nIkarao Team'
         result = asyncio.run(main.handle_thread('t1'))
         self.assertEqual(result['action'], 'draft_created')
-        self.assertEqual(self.gmail.created[0]['reply_body'], self.runner.process_ticket.return_value['draft_reply'])
+        self.assertEqual(self.gmail.created[0]['reply_body'], expected)
 
     def test_retry_completion_does_not_overwrite_a_saved_manual_reply(self):
         context = self.gmail.contexts['t1']
@@ -109,7 +110,7 @@ class IndependentPartialAttachments(unittest.TestCase):
         self.assertEqual(self.gmail.update_review_draft.call_count, writes)
         from app.mail_display import with_display_fields
         self.assertEqual(with_display_fields(self.data)['reply_body'], 'HUMAN reply must remain unchanged.')
-        self.assertEqual(self.data['body'], 'HUMAN reply must remain unchanged.\n\nIkarao Team')
+        self.assertEqual(self.data['body'], 'HUMAN reply must remain unchanged.')
         self.assertEqual(asyncio.run(main.handle_thread('t1'))['action'], 'skipped')
         self.assertEqual(len(self.gmail.created), 1)
 

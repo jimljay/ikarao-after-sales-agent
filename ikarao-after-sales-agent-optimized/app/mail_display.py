@@ -49,10 +49,19 @@ def split_quoted_content(text: str) -> tuple[str, str]:
 def with_display_fields(view: dict) -> dict:
     result = dict(view)
     if 'body' in view:
-        result['reply_body'], result['quoted_body'] = split_quoted_content(view['body'])
+        body=view['body']
+        reply, quote=split_quoted_content(body)
+        # An editor's deliberate trailing newlines otherwise become part of the
+        # hidden quote on reopen. Keep the boundary stored with our own MIME.
+        size=view.get('quote_chars')
+        if size==0:
+            reply, quote=body, ''
+        elif isinstance(size,int) and 0<size<=len(body):
+            reply, quote=body[:-size], body[-size:]
+        result['reply_body'],result['quoted_body']=reply,quote
         footer=view.get('managed_footer','')
         if footer:
-            result['reply_body']=without_footer(result['reply_body'],footer)
+            result['reply_body']=without_managed_block(result['reply_body'],footer,editable=view.get('editable_body',False))
     if 'turns' in view:
         turns, seen = [], set()
         for turn in view.get('turns') or []:
@@ -91,37 +100,6 @@ _TRANSLATED_TEAM = re.compile(
     r'(?:(?:de |di |da )?(?:support|soporte|assistenza|atendimento) )?(?:de |di |da )?ikarao|'
     r'ikarao[ \t-]*(?:サポートチーム|チーム|고객 지원팀|팀|团队|團隊|客服|'
     r'kundendienst|kundenservice|supportteam|team))[ \t.。!！]*\Z', re.I)
-_MANUAL_SIGNOFF = re.compile(
-    r'\r?\n[ \t]*\r?\n(?:best regards|kind regards|warm regards|sincerely|cordialement|'
-    r'mit freundlichen grüßen|saludos cordiales)[ \t,，]*\r?\n'
-    r'(?P<name>[^\W\d_]+(?:[ \t-][^\W\d_]+){0,3})[ \t]*\Z', re.I)
-
-
-def without_named_signoff(body):
-    # Narrower than the model cleaner: in hand-authored mail preserve free
-    # prose, even when a name or team is mentioned on its last line.
-    match = _MANUAL_SIGNOFF.search(body.rstrip())
-    if match:
-        words = match['name'].replace('-', ' ').split()
-        if len(words)==1 or all(word[0].isupper() for word in words):
-            return body[:match.start()].rstrip()
-    return body
-
-
-def without_composer_signoff(body):
-    # Pasted drafts can contain several copies of the standard sign-off.
-    # Preserve the original authored bytes up to the first removed line.
-    lines = body.rstrip().splitlines(keepends=True)
-    end = len(lines)
-    while end and lines[end-1].strip().casefold() == REPLY_SIGNATURE.casefold():
-        end -= 1
-        if end and re.fullmatch(r'(?:'+_CLOSING+r')[ \t,，.。!！]*', lines[end-1].strip(), re.I):
-            end -= 1
-        while end and not lines[end-1].strip():
-            end -= 1
-    if end != len(lines):
-        body = ''.join(lines[:end]).rstrip()
-    return without_named_signoff(body)
 
 
 def split_generated_signature(body):
@@ -149,3 +127,42 @@ def without_footer(body,footer):
     if not signature:return body
     match=re.search(r'(?:^|\r?\n)'+signature+r'\s*\Z',body)
     return body[:match.start()].rstrip() if match else body
+
+
+def initial_reply_body(text):
+    """Place the default line in a new authored reply before any quoted history."""
+    authored, quote = split_quoted_content(text)
+    # Only remove duplicate default lines here. Human-authored text and names
+    # are not model output, and may have been intentionally retained.
+    lines = authored.rstrip().splitlines(keepends=True)
+    end = len(lines)
+    while end and lines[end-1].strip()==REPLY_SIGNATURE:
+        end -= 1
+        while end and not lines[end-1].strip():
+            end -= 1
+    return ''.join(lines[:end]).rstrip() + '\n\n' + REPLY_SIGNATURE + quote
+
+
+def with_attachment_links(body, links):
+    if not links:
+        return body
+    signature = re.search(r'(?m)^' + re.escape(REPLY_SIGNATURE) + r'[ \t]*(?:\r?\n)*\Z', body)
+    if signature:
+        return body[:signature.start()] + links + '\n\n' + body[signature.start():]
+    return body + '\n\n' + links
+
+
+def without_managed_block(body, block, *, editable=False):
+    """Remove only the composer-owned attachment block in its original position."""
+    if not block:
+        return body
+    signature = re.search(r'(?m)^' + re.escape(REPLY_SIGNATURE) + r'[ \t]*(?:\r?\n)*\Z', body)
+    if signature:
+        before = body[:signature.start()]
+        match = re.search(r'(?:^|(?<=\n))' + r'\r?\n'.join(re.escape(line) for line in block.splitlines())
+                          + r'\r?\n\r?\n\Z', before)
+        if match:
+            return before[:match.start()] + body[signature.start():]
+    if editable:
+        return body.removesuffix('\n\n' + block)
+    return without_footer(body, block)

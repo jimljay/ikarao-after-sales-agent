@@ -33,10 +33,11 @@ class TestBusinessStore(unittest.TestCase):
     def test_settings_revision_and_mailbox_isolation(self):
         self.s.put_settings('*',{'signature':'Company'},0)
         self.s.put_settings('a',{'signature':'Personal','use_personal':True},0)
-        self.assertEqual(self.s.signature('a'),'Ikarao Team');self.assertEqual(self.s.signature('b'),'Ikarao Team')
+        self.assertEqual(self.s.settings('a')['signature'],'Personal')
+        self.assertNotIn('signature',self.s.settings('b'))
         with self.assertRaises(FeatureConflict):self.s.put_settings('*',{},0)
-        other=FeatureStore(self.s.path,'other@example.com');self.assertNotEqual(other.signature('a'),'Personal')
-        reopened=FeatureStore(self.s.path,self.s.mailbox);self.assertEqual(reopened.signature('a'),'Ikarao Team')
+        other=FeatureStore(self.s.path,'other@example.com');self.assertNotIn('signature',other.settings('a'))
+        reopened=FeatureStore(self.s.path,self.s.mailbox);self.assertEqual(reopened.settings('a')['signature'],'Personal')
     def test_file_plan_direct_vs_link_and_identity_binding(self):
         identifier,token=self.file()
         self.assertEqual(self.s.upload_plan('r1',[identifier],'a','https://example.com')[0]['mode'],'attachment')
@@ -104,7 +105,7 @@ class TestBusinessMime(unittest.TestCase):
             body='Reply to the customer.\n\n'+footer+'\n\nOn Tuesday, Alex wrote:\n> Old text'
             view=update_draft(self.g,'r1',before['revision'],body,options)
             self.assertEqual(view['reply_body'],'Reply to the customer.')
-            self.assertEqual(view['saved_signature'],footer)
+            self.assertFalse(view['saved_signature'])
             self.assertTrue(view['tracking_enabled'])
             self.assertIn('Old text',view['quoted_body'])
             msg=self.parsed_message();self.assertEqual(len(list(msg.iter_attachments())),2)
@@ -162,7 +163,7 @@ class TestBusinessAPI(unittest.TestCase):
         self.assertEqual(plan[0]['mode'],'link')
     def test_explicit_save_adds_footer_without_duplicate_signature(self):
         def update(did,revision,body,options):
-            self.data.update(body=body,reply_body='Hi Alex, here is the answer.',managed_footer=options['footer'],revision='c'*64)
+            self.data.update(body=body,reply_body='Hi Alex, here is the answer.',managed_footer=options['footer'],editable_body=True,revision='c'*64)
             return dict(self.data)
         self.gmail.update_review_draft.side_effect=update
         response=self.client.put('/review/drafts/r1',headers=test_api.HEADERS,json={
@@ -170,7 +171,7 @@ class TestBusinessAPI(unittest.TestCase):
            'body_mode':'reply','upload_ids':[],'signature':'Best regards,\nIkarao Team','tracking':True})
         self.assertEqual(response.status_code,200,response.text)
         self.assertEqual(self.gmail.update_review_draft.call_args.args[2].count('Ikarao Team'),1)
-        self.assertEqual(response.json()['reply_body'],'Hi Alex, here is the answer.')
+        self.assertEqual(response.json()['reply_body'],'Hi Alex, here is the answer.\n\nBest regards,\nIkarao Team')
         self.assertEqual(feature_routes.store().tracking_status('r1')['active'],0)
         self.gmail.send_review_draft.assert_not_called()
     def test_staff_cannot_change_company_signature_but_can_change_own(self):
@@ -182,7 +183,7 @@ class TestBusinessAPI(unittest.TestCase):
         payload={'scope':'company','revision':0,'signature':'Company'}
         self.assertEqual(self.client.put('/review/settings',headers={'Origin':'http://testserver'},json=payload).status_code,403)
         response=self.client.put('/review/settings',headers={'Origin':'http://testserver'},json={**payload,'scope':'personal','signature':'Staff','use_personal':True})
-        self.assertEqual(response.status_code,200);self.assertEqual(response.json()['effective_signature'],'Ikarao Team')
+        self.assertEqual(response.status_code,200);self.assertNotIn('effective_signature',response.json())
         self.assertEqual(self.client.put('/review/settings',headers={'Origin':'https://wrong.example'},json={**payload,'scope':'personal'}).status_code,403)
     def test_settings_directory_preserves_inherited_tracking_and_separate_signature(self):
         def save(scope,section,revision,signature,tracking):
@@ -197,7 +198,7 @@ class TestBusinessAPI(unittest.TestCase):
         self.assertNotIn('signature',company.json()['company'])
         self.assertTrue(self.client.get('/review/drafts/r1/composer',headers=test_api.HEADERS).json()['tracking'])
         saved=save('personal','tracking',0,'must not be stored',False)
-        self.assertEqual(saved.json()['effective_signature'],'Ikarao Team')
+        self.assertNotIn('effective_signature',saved.json())
         self.assertFalse(saved.json()['personal']['tracking_default'])
         self.assertEqual(save('personal','signature',1,'stale',True).status_code,409)
         self.assertEqual(self.client.get('/review/settings',headers=test_api.HEADERS).json()['personal'],saved.json()['personal'])

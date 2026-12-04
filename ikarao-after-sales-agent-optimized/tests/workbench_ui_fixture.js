@@ -40,7 +40,7 @@ fx.profiles.beta.profile.product_summary_sources={
  order_number:{thread_id:'beta',method:'customer_mail',message_id:'demo-current'}
 };
 const draft=(id)=>({id:'draft-'+id,thread_id:id,to:fx.profiles[id].email,subject:id==='alpha'?'Comparing Break X2 and Shell S3':'Device setup · synthetic conversation',
- body:id==='alpha'?"Hi Alex,\n\nThanks for considering Break X2 and Shell S3 for your karaoke evenings. Do you have a particular feature or budget in mind? We can tailor the comparison to what matters most to you.":'Hi Blair'+',\n\nThank you for the details. Please share a short video of the indicator so our support team can review the next step.',revision:'a'.repeat(64),thread_revision:'b'.repeat(64),composer_saved:true,saved_signature:'',tracking_enabled:false,
+ body:id==='alpha'?"Hi Alex,\n\nThanks for considering Break X2 and Shell S3 for your karaoke evenings. Do you have a particular feature or budget in mind? We can tailor the comparison to what matters most to you.\n\nIkarao Team":'Hi Blair'+',\n\nThank you for the details. Please share a short video of the indicator so our support team can review the next step.\n\nIkarao Team',revision:'a'.repeat(64),thread_revision:'b'.repeat(64),composer_saved:true,saved_signature:'',tracking_enabled:false,
  turns:[{id:'demo-old',sender:fx.profiles[id].email,body:'An earlier synthetic question.',date:'2026-12-02',is_support:false},{id:'demo-current',sender:fx.profiles[id].email,body:id==='alpha'?'Hi Ikarao team,\n\nI am comparing Break X2 and Shell S3 for karaoke at home and small get-togethers. Could you help me understand the main differences before I decide?\n\nThank you,\nAlex':'Hello support,\n\nMy order is BETA-ONLY and my serial number is DEMO-B-SN.\n'+('My microphone will not charge. I already tried swapping the charging slots.\n'.repeat(24))+'\nPlease help. This is synthetic preview data.',date:'2026-12-03',is_support:false}],
  erp_status:'partial',erp_evidence:JSON.parse(JSON.stringify(fx.erp)),knowledge_status:'matched',knowledge_requires_version:true,knowledge_references:[{product:'Break X2 · V2',label:'<img src=x onerror="window.pwned=1">',value:'<script>window.pwned=1</script> & /',source_id:'demo-source',source:'Demo product specs.xlsx',location:'Spec!C34',version:2}]});
 fx.sources=[{id:'demo-source',filename:'Demo product specs.xlsx',version:2,revision:5,active:0,metadata:{fact_count:3,review_count:1,unknown_count:1,image_count:2,warnings:[{location:'Spec!C34',reason:'单元格疑似指令，已隔离；不会执行'},{location:'嵌入图片',reason:'2 张图片未识别；不可视为已完成参数读取'}]}}];
@@ -75,8 +75,8 @@ window.fetch=async(path,options={})=>{
    const d=draft(id),turns=fx.semanticTurns||d.turns;
    result=fx.pausedWithoutDraft===id?{status:'paused',thread:{thread_id:id,subject:d.subject,turns}}:{status:'ready',draft:{...d,turns}};
  }
- else if(pathname.endsWith('/composer'))result={uploads:[],signature:'Ikarao Team',tracking:false};
- else if(pathname.endsWith('/prepare-send'))result={token:'demo-preview-token',draft:{...draft(pathname.includes('alpha')?'alpha':'beta'),body:body.body+'\n\nIkarao Team'}};
+ else if(pathname.endsWith('/composer'))result={uploads:[],tracking:false};
+ else if(pathname.endsWith('/prepare-send'))result={token:'demo-preview-token',draft:{...draft(pathname.includes('alpha')?'alpha':'beta'),body:body.body}};
  else if(pathname.includes('/send-previews/'))result={};
  else if(pathname.endsWith('/send'))throw Error('The fixture forbids sending');
  else if(pathname==='/review/settings'){

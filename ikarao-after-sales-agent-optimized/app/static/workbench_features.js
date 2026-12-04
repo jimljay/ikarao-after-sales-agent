@@ -15,15 +15,13 @@ const originalShowThread=showThread;
 dirty=()=>selected&&!selected.preparing&&!!selected.revision&&editable()&&($('editor').value!==(selected.reply_body??selected.body)||featureDirty()||selected.saved===false&&selected.legacy_machine_placeholder===true);
 updateSend=()=>{
   originalUpdateSend();
-  const signature=composerState?.signature||'';
-  const lastLine=$('editor').value.trimEnd().split('\n').pop().trim();
-  $('outgoing-signature').classList.toggle('hidden',!signature||lastLine===signature);
   const waiting=uploading||composerLoading||dispositionBusy;
   const editableDraft=editable()&&selected?.revision&&!selected.preparing;
-  const local=!!selected?.localReply&&!!$('editor').value.trim();
-  $('save').disabled=busy||bindingDraft||!!savePromise||waiting||(!local&&!dirty());
-  $('send').disabled=busy||bindingDraft||!!savePromise||waiting||(!editableDraft&&!local)||!$('editor').value.trim()||selected?.stale||(!demo&&!status.send_enabled);
-  $('send').title='预览当前正文、附件和签名，确认后发送';
+  const hasBody=hasReplyContent($('editor').value);
+  const local=!!selected?.localReply&&hasBody;
+  $('save').disabled=busy||bindingDraft||!!savePromise||waiting||(!local&&!dirty())||!hasBody;
+  $('send').disabled=busy||bindingDraft||!!savePromise||waiting||(!editableDraft&&!local)||!hasReplyContent($('editor').value)||selected?.stale||(!demo&&!status.send_enabled);
+  $('send').title='预览当前正文和附件，确认后发送';
   $('rewrite').disabled=busy||waiting||rewritePending||!editableDraft;
   $('add-upload').disabled=busy||waiting||!editableDraft;
   $('track-mail').disabled=busy||waiting||!editableDraft;
@@ -40,7 +38,7 @@ cleanToLeave=async(waitForSave=true)=>{
   if($('opening-conflict').open)$('opening-conflict').close();
   ++previewVersion;rewriteSnapshot=null;rewriteResult=null;rewritePending=false;$('view-rewrite').classList.add('hidden');
   bindingDraft=false;composerState=null;composerBaseline='';composerLoading=false;
-  $('upload-list').innerHTML='';$('signature-summary').textContent='';
+  $('upload-list').innerHTML='';
   return result;
 };
 function emptyQueueSelection(){
@@ -109,7 +107,6 @@ function renderComposer(){
   const value=composerState;if(!value)return;
   $('track-mail').checked=value.tracking;
   $('upload-list').innerHTML=value.uploads.map(r=>'<span class="upload-chip"><button type="button" data-upload-preview="'+esc(r.id)+'" title="预览">'+esc(r.filename)+' · '+(r.size/1048576).toFixed(1)+' MB</button><button type="button" data-upload-remove="'+esc(r.id)+'" aria-label="移除 '+esc(r.filename)+'">×</button></span>').join('');
-  $('signature-summary').textContent=value.signature;
   document.querySelectorAll('[data-upload-remove]').forEach(b=>b.onclick=async()=>{if(busy||uploading)return;const id=b.dataset.uploadRemove;value.uploads=value.uploads.filter(r=>r.id!==id);renderComposer();markChanged();try{await api('/review/uploads/'+encodeURIComponent(id),'DELETE')}catch(e){notify(e.message)}});
   document.querySelectorAll('[data-upload-preview]').forEach(b=>b.onclick=()=>openAttachment('upload',b.dataset.uploadPreview,0,b));
   markChanged();
@@ -121,7 +118,7 @@ showDraft=function(view){
   document.querySelector('.rewrite-tools').classList.toggle('hidden',!!view.manual_supplement);
   if(view.localReply){
     composerTask=null;composerLoading=false;$('save-state').textContent=view.savedSnapshot?'已保存草稿 · 正在核对版本':'';
-    $('upload-list').innerHTML='';$('track-mail').checked=false;$('signature-summary').textContent='';
+    $('upload-list').innerHTML='';$('track-mail').checked=false;
     return;
   }
   if(demo)return;
@@ -129,10 +126,10 @@ showDraft=function(view){
   composerTask=api('/review/drafts/'+encodeURIComponent(id)+'/composer').then(value=>{
     if(selected!==view)return;
     const saved={ids:value.uploads.map(r=>r.id),tracking:!!view.tracking_enabled};
-    composerState={uploads:value.uploads,signature:value.signature,tracking:value.tracking};
+    composerState={uploads:value.uploads,tracking:value.tracking};
     composerBaseline=JSON.stringify(saved);
     renderComposer();
-  }).catch(e=>{if(selected===view){$('upload-status').textContent='附件与签名读取失败，请重新打开邮件。';notify(e.message)}})
+  }).catch(e=>{if(selected===view){$('upload-status').textContent='附件与追踪选项读取失败，请重新打开邮件。';notify(e.message)}})
     .finally(()=>{if(selected===view){composerLoading=false;updateSend()}});
 };
 $('track-mail').onchange=()=>{if(composerState){composerState.tracking=$('track-mail').checked;markChanged()}};
@@ -144,12 +141,12 @@ save=async function(){
   if(!dirty())return true;
   if(busy||uploading||composerLoading)return false;
   const current=selected,body=$('editor').value;
-  if(!body.trim()){notify('请先填写回复正文');return false}
+  if(!hasReplyContent(body)){notify('请先填写回复正文');return false}
   const snapshot={uploads:[...composerState.uploads],tracking:composerState.tracking};
   const savedFingerprint=fingerprint();
   savePromise=(async()=>{
     try{
-      $('save-state').textContent='正在保存正文、附件和签名…';
+      $('save-state').textContent='正在保存正文和附件…';
       const view=await api('/review/drafts/'+encodeURIComponent(current.id),'PUT',{
         revision:current.revision,body,body_mode:'reply',upload_ids:snapshot.uploads.map(r=>r.id),tracking:snapshot.tracking});
       if(selected!==current)return false;
@@ -176,7 +173,7 @@ modal=function(view){
 prepareSend=async function(){
   if(dispositionBusy)return;
   if(selected?.localReply)return bindLocalReply('preview');
-  if(!selected?.revision||busy||uploading||composerLoading||savePromise||!$('editor').value.trim())return;
+  if(!selected?.revision||busy||uploading||composerLoading||savePromise||!hasReplyContent($('editor').value))return;
   const current=selected;
   const snapshot={revision:current.revision,thread_revision:current.thread_revision,body:$('editor').value,body_mode:'reply'};
   if(composerState)Object.assign(snapshot,{upload_ids:composerState.uploads.map(r=>r.id),tracking:composerState.tracking});
@@ -196,7 +193,7 @@ function openDraftChoice(action=''){
 }
 async function useBoundDraft(draft,body,action){
   savedAlternative=null;$('compare-existing').classList.add('hidden');
-  const request=++opening;showDraft(draft);$('editor').value=body;markChanged();
+  const request=++opening;showDraft(draft);$('editor').value=body;seedHandwrittenSignature=false;markChanged();
   await composerTask;
   if(request!==opening||selected!==draft)return false;
   if(!composerState){$('save-state').textContent='回复选项尚未载入，请重新打开核对。';return false}
@@ -216,7 +213,7 @@ async function bindLocalReply(action){
     const result=await api('/review/threads/'+encodeURIComponent(thread)+'/manual-draft','POST',{confirmed:true,message_id:message});
     if(request!==opening||selected?.thread_id!==thread)return false;
     if(result.draft?.thread_id!==thread||(latestMessageId(result.draft)&&latestMessageId(result.draft)!==message))throw Error('草稿与选中的来信不一致，请重新载入');
-    if(result.existing&&(result.draft.reply_body??result.draft.body??'').trim()&&$('editor').value!==(result.draft.reply_body??result.draft.body)){
+    if(result.existing&&hasReplyContent(result.draft.reply_body??result.draft.body??'')&&$('editor').value!==(result.draft.reply_body??result.draft.body)){
       savedAlternative=result.draft;$('compare-existing').classList.remove('hidden');openDraftChoice(action);return false;
     }
     return await useBoundDraft(result.draft,$('editor').value,action);

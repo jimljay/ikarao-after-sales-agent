@@ -42,8 +42,6 @@ class SettingsEdit(BaseModel):
     revision:int=Field(ge=0)
     scope:str=Field(pattern='^(personal|company)$')
     section:Literal['signature','tracking'] | None = None
-    signature:str=Field(default="",max_length=2000)
-    use_personal:bool=False
     tracking_default:bool=True
 
 
@@ -52,8 +50,7 @@ async def settings(request:Request):
     s=store()
     def tracking_settings(uid):
         return {k:v for k,v in s.settings(uid).items() if k in ('revision','tracking_default')}
-    return {'personal':tracking_settings(actor(request)),'company':tracking_settings('*'),
-            'effective_signature':s.signature(actor(request)),'signature_fixed':True}
+    return {'personal':tracking_settings(actor(request)),'company':tracking_settings('*')}
 
 
 @router.delete('/send-previews/{token}')
@@ -184,9 +181,9 @@ async def composer(draft_id:str,request:Request):
     saved_ids=set(view.get('managed_upload_ids',[]))
     # Merely opening a draft never restores abandoned, unsaved uploads.
     rows=[r for r in s.uploads(draft_id,actor(request)) if r['id'] in saved_ids]
-    return {'uploads':rows,'signature':s.signature(actor(request)),
+    return {'uploads':rows,
             'tracking':view.get('tracking_enabled',False) if view.get('composer_saved') else prefs.get('tracking_default',s.settings('*').get('tracking_default',True)),
-            'footer':s.signature(actor(request)),'tracking_status':s.tracking_status(draft_id)}
+            'tracking_status':s.tracking_status(draft_id)}
 
 
 @router.post('/drafts/{draft_id}/uploads')
@@ -310,18 +307,14 @@ def compose_options(payload,request,previous):
     original_size=sum(int(r.get('size',0)) for r in previous.get('attachments',[]) if not r.get('managed_id'))
     ids = payload.upload_ids if payload.upload_ids is not None else previous.get('managed_upload_ids',[])
     rows=conflict(s.upload_plan,previous['id'],ids,actor(request),str(request.base_url),original_size)
-    signature=s.signature(actor(request))
-    parts=[]
     links=[r for r in rows if r['mode']=='link']
-    if links:
-        parts.append('Files (download links valid for 30 days):\n'+'\n'.join(r['filename']+': '+r['url'] for r in links))
-    footer='\n\n'.join([*parts,signature])
+    footer='Files (download links valid for 30 days):\n'+'\n'.join(r['filename']+': '+r['url'] for r in links) if links else ''
     pixel_url=''
     tracking = payload.tracking if payload.upload_ids is not None else previous.get('tracking_enabled',False)
     if tracking:
         token=s.track(previous['id'])['token']
         pixel_url=str(request.base_url).rstrip('/')+'/review/public/opens/'+token+'.gif'
-    return s,{'footer':footer,'signature':signature,'pixel':pixel_url,'uploads':[{**r,'path':str(s.folder/r['id'])} for r in rows]}
+    return s,{'footer':footer,'pixel':pixel_url,'uploads':[{**r,'path':str(s.folder/r['id'])} for r in rows]}
 
 
 async def customer_view(thread_id):

@@ -143,4 +143,4 @@ class TestWorkbenchAccounts(unittest.TestCase):
         self.assertEqual(first.status_code,200)
         second=self.client.put('/review/drafts/r1',headers=ORIGIN,json={'revision':test_workbench.REV,'body':'Stale other reply'})
         self.assertEqual(second.status_code,409)
-        self.assertEqual(self.data['body'],'First staff reply\n\nIkarao Team')
+        self.assertEqual(self.data['body'],'First staff reply')

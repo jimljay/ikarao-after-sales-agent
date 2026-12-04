@@ -390,6 +390,7 @@ class GmailServiceClient:
         """Create a Gmail reply draft in the original thread and apply triage status labels."""
         msg = EmailMessage()
         msg['X-Ikarao-Draft-Source'] = 'agent-v1'
+        msg['X-Ikarao-Editable-Body'] = 'v1'
         msg['X-Ikarao-Attachment-Processing'] = 'partial-v1' if partial_attachments else 'complete-v1'
         msg["To"] = to_email
         msg["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
@@ -401,7 +402,8 @@ class GmailServiceClient:
         customer_body = re.sub(r"^\s*\[INTERNAL NOTE:.*?\]\s*\n\s*---\s*\n", "", reply_body, count=1, flags=re.S)
         if customer_body.lstrip().startswith("[INTERNAL NOTE") or not customer_body.strip():
             raise RuntimeError("unsafe_or_empty_customer_draft")
-        msg.set_content(customer_body)
+        from app.review_mail import set_plain_body
+        set_plain_body(msg,customer_body)
 
         encoded_msg = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
         draft = (

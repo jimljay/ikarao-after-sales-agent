@@ -15,7 +15,7 @@ from email.utils import getaddresses
 
 from app.email_parser import html_to_plain_text, extract_email_address
 from app.reply_quality import review_quality
-from app.mail_display import with_display_fields
+from app.mail_display import REPLY_SIGNATURE, with_display_fields, without_managed_block
 
 
 class ReviewConflict(ValueError):
@@ -34,6 +34,13 @@ def _revision(draft: dict) -> str:
 
 def _parse(draft: dict):
     return BytesParser(policy=policy.default).parsebytes(_decode(draft['message']['raw']))
+
+
+def set_plain_body(part, body):
+    # The string content handler appends a newline, which would be a new
+    # editable character each time a draft without quoted history is reopened.
+    part.set_content(body.encode('utf-8'), maintype='text', subtype='plain', cte='base64',
+                     params={'charset':'utf-8'})
 
 
 def _text(message) -> str:
@@ -139,6 +146,7 @@ def read_draft(client, draft_id: str) -> dict:
     stale = bool(parent and conversation['latest_rfc_id'] != parent)
     view = {'id': draft_id, 'thread_id': draft['message']['threadId'], 'revision': _revision(draft),
             'created_by_agent': str(message.get('X-Ikarao-Draft-Source', '')) == 'agent-v1',
+            'editable_body': str(message.get('X-Ikarao-Editable-Body',''))=='v1',
             'manual_supplement':str(message.get('X-Ikarao-Draft-Source','')) in {'human-supplement-v1','human-reply-v1'},
             'attachments_processed':str(message.get('X-Ikarao-Attachment-Processing',''))=='complete-v1',
             'to': str(message.get('To', '')), 'cc': str(message.get('Cc', '')),
@@ -146,6 +154,10 @@ def read_draft(client, draft_id: str) -> dict:
             'body': _text(message), 'attachments': _attachments(message),
             'stale': stale, 'thread_revision': conversation['thread_revision'],
             'turns': conversation['turns']}
+    size=str(message.get('X-Ikarao-Quote-Length',''))
+    if (view['editable_body'] and re.fullmatch(r'[0-9]{1,6}',size) and
+            str(message.get('X-Ikarao-Body-Hash','')).strip()==hashlib.sha256(view['body'].encode()).hexdigest()):
+        view['quote_chars']=int(size)
     view = with_display_fields({**view, **review_quality(view)})
     # Managed footer is visible separately, never editable as a second signature.
     try:
@@ -153,8 +165,7 @@ def read_draft(client, draft_id: str) -> dict:
     except (ValueError, UnicodeError):
         footer = ''
     if footer:
-        from app.mail_display import without_footer
-        view['reply_body']=without_footer(view.get('reply_body',''),footer)
+        view['reply_body']=without_managed_block(view.get('reply_body',''),footer,editable=view['editable_body'])
     view['managed_footer'] = footer
     view['managed_upload_ids'] = str(message.get('X-Ikarao-Uploads','')).split(',') if message.get('X-Ikarao-Uploads') else []
     view['tracking_enabled'] = bool(message.get('X-Ikarao-Tracking'))
@@ -175,7 +186,7 @@ def render_draft(client, draft_id: str, revision: str, body: str, options: dict 
     if not message.is_multipart():
         if message.get_content_maintype() != 'text':
             raise ReviewConflict('此草稿正文格式不支持网页编辑。')
-        message.set_content(body)
+        set_plain_body(message,body)
     else:
         body_parts = []
         def collect(part):
@@ -193,7 +204,16 @@ def render_draft(client, draft_id: str, revision: str, body: str, options: dict 
             if part.get_content_subtype() == 'html':
                 part.set_content('<div>' + html.escape(body).replace('\n', '<br>') + '</div>', subtype='html')
             else:
-                part.set_content(body)
+                set_plain_body(part,body)
+        if not any(part.get_content_subtype()=='plain' for part in body_parts):
+            # A legacy multipart draft may have HTML and attachments but no
+            # plain alternative. Keep the editable text exactly recoverable.
+            from email.message import EmailMessage
+            html_part=body_parts[0]
+            html_part.make_alternative()
+            plain=EmailMessage()
+            set_plain_body(plain,body)
+            html_part.set_payload([plain,*html_part.iter_parts()])
     if options is not None:
         # Replace only workbench-managed uploads; retain every original attachment.
         def remove_managed(part):
@@ -201,11 +221,14 @@ def render_draft(client, draft_id: str, revision: str, body: str, options: dict 
                 part.set_payload([p for p in part.iter_parts() if not p.get('X-Ikarao-Upload-ID')])
                 for child in part.iter_parts(): remove_managed(child)
         remove_managed(message)
-        for name in ('X-Ikarao-Managed-Footer','X-Ikarao-Uploads','X-Ikarao-Tracking','X-Ikarao-Composer','X-Ikarao-Signature'):
+        for name in ('X-Ikarao-Body-Hash','X-Ikarao-Quote-Length','X-Ikarao-Editable-Body','X-Ikarao-Managed-Footer','X-Ikarao-Uploads','X-Ikarao-Tracking','X-Ikarao-Composer','X-Ikarao-Signature'):
             if name in message: del message[name]
         footer=options.get('footer','')
         message['X-Ikarao-Composer']='v1'
-        if options.get('signature'):message['X-Ikarao-Signature']=base64.urlsafe_b64encode(options['signature'].encode()).decode()
+        message['X-Ikarao-Editable-Body']='v1'
+        if 'quote_chars' in options:
+            message['X-Ikarao-Quote-Length']=str(options['quote_chars'])
+            message['X-Ikarao-Body-Hash']=hashlib.sha256(body.encode()).hexdigest()
         if footer:message['X-Ikarao-Managed-Footer']=base64.urlsafe_b64encode(footer.encode()).decode()
         uploads=options.get('uploads',[])
         if uploads:message['X-Ikarao-Uploads']=','.join(r['id'] for r in uploads)
@@ -278,7 +301,7 @@ def prepare_snapshot(client,draft_id,revision,thread_revision,body,options=None)
             {'filename':r['filename'],'mime_type':r['mime'],'size':r['size'],'managed_id':r['id']}
             for r in options.get('uploads',[]) if r['mode']=='attachment']
     preview=validate_view({**view,'body':body,'attachments':files})
-    if options is not None:preview.update(tracking_enabled=bool(options.get('pixel')),managed_footer=options.get('footer',''))
+    if options is not None:preview.update(editable_body=True,quote_chars=options.get('quote_chars'),tracking_enabled=bool(options.get('pixel')),managed_footer=options.get('footer',''))
     rendered=render_draft(client,draft_id,revision,body,options)
     return {'view':preview,'raw':rendered['raw']}
 
@@ -319,7 +342,8 @@ def prepare_supplement(client,thread_id,pending=False,expected_message_id=None):
     message['To']=recipient;message['Subject']=view.get('subject','') if view.get('subject','').lower().startswith('re:') else 'Re: '+view.get('subject','')
     message['Message-ID']=message_id;message['In-Reply-To']=parent;message['References']=parent
     message['X-Ikarao-Draft-Source']='human-reply-v1' if pending else 'human-supplement-v1'
-    message.set_content('')
+    message['X-Ikarao-Editable-Body']='v1'
+    set_plain_body(message,'\n\n'+REPLY_SIGNATURE)
     result=client.service.users().drafts().create(userId='me',body={'message':{
         'raw':base64.urlsafe_b64encode(message.as_bytes()).decode(),'threadId':thread_id}}).execute()
     return read_draft(client,result['id'])

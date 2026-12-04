@@ -69,7 +69,10 @@ class ReviewArchive:
             row=db.execute("SELECT action,data FROM review_events WHERE thread_id=? AND action IN ('edited','sent','generated') ORDER BY created_at DESC LIMIT 1",(thread_id,)).fetchone()
         if not row or row['action']!='edited':return None
         data=json.loads(row['data'])
-        if data.get('parent_message_id')==message_id:return data.get('reply_body')
+        if data.get('parent_message_id')==message_id:
+            from app.mail_display import initial_reply_body
+            body=data.get('reply_body')
+            return initial_reply_body(body) if body and not data.get('editable_body') else body
         return None
 
     def legacy_preview(self, view, language='auto'):

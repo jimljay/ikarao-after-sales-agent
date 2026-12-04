@@ -109,11 +109,12 @@ class SignatureMime(unittest.TestCase):
         self.raw['message']['raw']=base64.urlsafe_b64encode(self.message.as_bytes()).decode()
         view=read_draft(self.g,'r1')
         payload=SimpleNamespace(upload_ids=[],body=old,body_mode='reply',signature='Best regards,\ncpy')
-        opts={'footer':footer,'signature':footer,'uploads':[],'pixel':''}
+        opts={'footer':'','uploads':[],'pixel':''}
         with tempfile.TemporaryDirectory() as temp:
             archive=ReviewArchive(str(Path(temp)/'audit.db'))
             archive.event(view['thread_id'],view['id'],'generated',{'draft_reply':old})
             with patch.object(review_routes,'archive',return_value=archive),patch('app.feature_routes.compose_options',return_value=(None,opts)):
+                payload.body=review_routes.editable_draft_body(view)
                 composed,_,_=review_routes.compose_edit(view,payload,None)
                 self.assertEqual(composed,'我们已经收到照片。\n\n'+footer)
                 snap=prepare_snapshot(self.g,'r1',view['revision'],view['thread_revision'],composed,opts)
@@ -126,9 +127,10 @@ class SignatureMime(unittest.TestCase):
                     authored=mime.get_body((typ,)).get_content()
                     self.assertNotIn('客户支持团队',authored);self.assertNotIn('cpy',authored);self.assertEqual(authored.count(footer),1)
                 archive.event(view['thread_id'],view['id'],'edited',{'reply_body':old})
+                payload.body=old
                 self.assertIn('Ikarao 客户支持团队',review_routes.compose_edit(view,payload,None)[0])
                 payload.body='The reference code ends in cpy'
-                self.assertTrue(review_routes.compose_edit(view,payload,None)[0].startswith(payload.body+'\n\n'))
+                self.assertEqual(review_routes.compose_edit(view,payload,None)[0],payload.body)
                 with self.assertRaises(ReviewConflict):validate_view({**view,'cc':'bad address'})
 
     def test_exact_single_line_footer_does_not_remove_part_of_an_authored_sentence(self):

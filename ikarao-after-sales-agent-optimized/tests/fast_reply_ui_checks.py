@@ -31,9 +31,12 @@ with sync_playwright() as p:
     # Open the empty editor immediately, even while checking saved drafts.
     start=time.monotonic();page.goto(path.as_uri()+'#slow');ready('case01');measure('default selection, held server',start)
     assert editor.input_value()=='' and page.locator('#drafting-indicator').is_visible() and page.locator('#send').is_disabled()
-    editor.fill('Edited before opening finished');assert '未保存' in page.locator('#save-state').inner_text();release('/review/threads/case01/prepare-reply')
+    editor.press_sequentially('Edited before opening finished')
+    assert editor.input_value()=='Edited before opening finished\n\nIkarao Team'
+    assert editor.evaluate('e=>e.selectionStart')==len('Edited before opening finished')
+    assert '未保存' in page.locator('#save-state').inner_text();release('/review/threads/case01/prepare-reply')
     page.wait_for_function("selected.latest_customer_message_id==='message01'&&!selected.fromList")
-    assert editor.input_value()=='Edited before opening finished'
+    assert editor.input_value()=='Edited before opening finished\n\nIkarao Team'
     checks.append('Default selection and edited text survive delayed provisional result')
     hold('/review/threads/case20/prepare-reply');start=time.monotonic();click('case20');ready('case20');measure('20th row, held server',start)
     assert 'Edited before' not in editor.input_value()
@@ -71,11 +74,11 @@ with sync_playwright() as p:
     page.evaluate("changeTab('drafts')");hold('/review/threads/case20/prepare-reply')
     click('case20');ready('case20');editor.fill('Current local choice for case20.')
     release('/review/threads/case20/prepare-reply');page.locator('#compare-existing').wait_for()
-    assert editor.input_value()=='Current local choice for case20.'
+    assert editor.input_value()=='Current local choice for case20.\n\nIkarao Team'
     page.locator('#save').click();page.wait_for_selector('#opening-conflict[open]')
     assert 'Previously saved reply for case20' in page.locator('#opening-saved').inner_text()
     page.locator('#opening-use-edited').click()
-    page.wait_for_function("fixture.inbox[19].body==='Current local choice for case20.'")
+    page.wait_for_function("fixture.inbox[19].body==='Current local choice for case20.\\n\\nIkarao Team'")
     checks.append('Late saved reply is explicitly compared before adopting an edit and saving')
     # Cached saved text remains first choice if the live lookup only returns an acknowledgement.
     click('case03');ready('case03');page.evaluate("fixture.provisionalOnly='case02'")
@@ -89,7 +92,19 @@ with sync_playwright() as p:
     checks.append('The last click also wins when two row events run in the same task')
     page.evaluate("fixture.emptyReady='case05'");click('case05');ready('case05')
     editor.fill('Explicit saved text for case05.');page.locator('#save').click()
-    page.wait_for_function("fixture.inbox[4].body==='Explicit saved text for case05.'")
+    page.wait_for_function("fixture.inbox[4].body==='Explicit saved text for case05.\\n\\nIkarao Team'")
+    click('case04');ready('case04');click('case05');ready('case05')
+    assert editor.input_value()=='Explicit saved text for case05.\n\nIkarao Team'
+    for edited in ['Explicit saved text for case05.\n\nLin', 'Explicit saved text for case05.']:
+        editor.fill(edited)
+        page.locator('#send').click();page.wait_for_selector('#confirmation[open]')
+        assert page.locator('#confirm-body').inner_text()==edited
+        page.locator('#cancel').click()
+        page.locator('#save').click()
+        page.wait_for_function('value=>fixture.inbox[4].body===value',arg=edited)
+        click('case04');ready('case04');click('case05');ready('case05')
+        assert editor.input_value()==edited
+    checks.append('Manual signature replacement and deletion survive preview, explicit save and reopening')
     checks.append('An empty stored draft opens with a writable empty editor and can be explicitly saved')
     # Return to the same thread after two other messages while its previous visit's model job is pending.
     hold('/review/jobs/job-case08','GET');page.evaluate("fixture.jobThread='case08'")
@@ -99,7 +114,7 @@ with sync_playwright() as p:
             page.wait_for_function("fixture.calls.some(c=>c.path==='/review/jobs/job-case08')")
             page.evaluate("fixture.jobThread=''")
     editor.fill('New edit on the second visit.');release('/review/jobs/job-case08','GET');page.wait_for_timeout(80)
-    assert editor.input_value()=='New edit on the second visit.' and not count('/drafts/d-case08')
+    assert editor.input_value()=='New edit on the second visit.\n\nIkarao Team' and not count('/drafts/d-case08')
     checks.append('A→B→C→A refuses the completed job from the earlier visit to A')
     hold('/review/threads/case08/manual-draft');page.locator('#send').click()
     page.wait_for_function("fixture.calls.some(c=>c.path==='/review/threads/case08/manual-draft')")
@@ -117,7 +132,7 @@ with sync_playwright() as p:
     assert choice.input_value()=='auto' and editor.input_value()=='' and page.locator('#send').is_disabled()
     choice.select_option('zh');editor.fill('Keep my English edits for case13.')
     release('/review/threads/case13/prepare-reply');page.wait_for_function("selected?.fromList===false")
-    assert choice.input_value()=='zh' and editor.input_value()=='Keep my English edits for case13.'
+    assert choice.input_value()=='zh' and editor.input_value()=='Keep my English edits for case13.\n\nIkarao Team'
     checks.append('A cold opening has no sendable fallback, and an explicit language choice survives a late response')
     hold('/review/threads/case12/prepare-reply');click('case12');ready('case12')
     assert editor.input_value()=='' and choice.input_value()=='auto'
@@ -161,7 +176,7 @@ with sync_playwright() as p:
     assert editor.input_value()=='' and page.locator('#drafting-indicator').is_visible() and page.locator('#send').is_disabled()
     page.screenshot(path=str(out/'waiting-spinner.png'))
     release('/review/jobs/job-case08','GET');page.wait_for_function("selected?.id==='d-case08'")
-    assert editor.input_value()=='Old job reply' and not page.locator('#drafting-indicator').is_visible()
+    assert editor.input_value()=='Old job reply\n\nIkarao Team' and not page.locator('#drafting-indicator').is_visible()
     checks.append('The selected worker completion replaces an empty editor with its real body and stops the spinner')
     # The server may return a generated local replacement for a legacy machine greeting, still awaiting explicit Save.
     page.evaluate("()=>{const v=fixture.inbox[18];v.body='Proposed reply based on the actual customer question.';v.flags={legacy_machine_placeholder:true,saved:false}}")
@@ -183,7 +198,7 @@ with sync_playwright() as p:
     page.evaluate("changeTab('drafts')");click('case03');ready('case03');editor.fill('Keep these changes if skipping fails.')
     page.evaluate('fixture.failDisposition=true');page.locator('#skip-reply').click()
     page.wait_for_function("document.getElementById('toast').textContent.includes('标记失败')")
-    assert editor.input_value()=='Keep these changes if skipping fails.' and page.locator('[data-id=case03]').count()==1
+    assert editor.input_value()=='Keep these changes if skipping fails.\n\nIkarao Team' and page.locator('[data-id=case03]').count()==1
     page.evaluate('fixture.failDisposition=false')
     click('case04');ready('case04');hold('/review/threads/case03/prepare-reply')
     click('case03');ready('case03')
@@ -193,7 +208,7 @@ with sync_playwright() as p:
     assert page.locator('#draft-list .draft').count()==before_count-1
     editor.fill('Case04 stays open during undo.');release('/review/threads/case03/prepare-reply')
     page.locator('.undo-disposition').click();page.wait_for_selector('[data-id=case03]')
-    assert editor.input_value()=='Case04 stays open during undo.' and page.locator('#draft-list .draft').count()==before_count
+    assert editor.input_value()=='Case04 stays open during undo.\n\nIkarao Team' and page.locator('#draft-list .draft').count()==before_count
     assert page.evaluate("fixture.calls.filter(c=>c.path.endsWith('/message03/disposition')).at(-1).body").get('revision')==1
     click('case03');ready('case03');page.locator('#skip-reply').click();ready('case04')
     page.evaluate("changeTab('archive')");page.locator('[data-archive=no_reply]').click();page.wait_for_function("rows.length===1&&rows[0].disposition.active")

@@ -88,7 +88,7 @@ class FeatureStore:
             os.chmod(path,0o600);file.write(snapshot['raw'])
         try:
             with self.db() as db:db.execute('INSERT INTO send_previews VALUES (?,?,?,?,?,?)',
-                (token,self.mailbox,draft_id,actor,json.dumps({'view':snapshot['view'],'upload_ids':upload_ids,
+                (token,self.mailbox,draft_id,actor,json.dumps({'view':snapshot['view'],'body_format':'editable-v1','upload_ids':upload_ids,
                  'raw_sha256':hashlib.sha256(snapshot['raw'].encode()).hexdigest()},ensure_ascii=False),expires))
         except BaseException:path.unlink(missing_ok=True);raise
 
@@ -136,10 +136,6 @@ class FeatureStore:
             row = db.execute('SELECT value,revision FROM settings WHERE mailbox=? AND user_id=?',
                              (self.mailbox, uid)).fetchone()
         return {**(json.loads(row[0]) if row else {}), 'revision': row[1] if row else 0}
-
-    def signature(self, uid):
-        from app.mail_display import REPLY_SIGNATURE
-        return REPLY_SIGNATURE
 
     def put_settings(self, uid, values, revision):
         self._put('settings', 'user_id', uid, values, revision)

@@ -20,7 +20,8 @@ WORDS = {
 
 def reply_text(body: str) -> str:
     text = re.sub(r'^\[INTERNAL NOTE\s*:.*?\]\s*(?:---\s*)?', '', body or '', flags=re.S | re.I)
-    text = strip_quoted_reply(text)
+    from app.mail_display import REPLY_SIGNATURE, without_footer
+    text = without_footer(strip_quoted_reply(text), REPLY_SIGNATURE)
     # A signature or a quoted old reply must not determine the answer language.
     return re.split(r'(?im)^\s*(?:best regards|kind regards|quick start|contact us|mit freundlichen gr[üu]ßen|cordialement)\b', text)[0].strip()
 

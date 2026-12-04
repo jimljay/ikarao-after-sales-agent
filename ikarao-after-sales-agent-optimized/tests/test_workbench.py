@@ -44,7 +44,7 @@ class TestWorkbench(unittest.TestCase):
         def edit(did, revision, body, options=None):
             if revision!=self.data['revision']:raise ReviewConflict('changed')
             self.data['body']=body;self.data['revision']='c'*64
-            if options:self.data.update(managed_footer=options['footer'],saved_signature=options['signature'],composer_saved=True)
+            if options:self.data.update(managed_footer=options['footer'],editable_body=True,composer_saved=True)
             return dict(self.data)
         self.gmail.update_review_draft=MagicMock(side_effect=edit)
         self.gmail.prepare_review_send=MagicMock(side_effect=lambda *a:dict(self.data))
@@ -86,7 +86,7 @@ class TestWorkbench(unittest.TestCase):
         found=self.client.get('/review/history?q=IKA1234',headers=test_api.HEADERS).json()
         self.assertEqual(found['total'],1)
         history=self.client.get('/review/history/t1',headers=test_api.HEADERS).json()
-        self.assertEqual(history['events'][0]['data']['after'],'Updated reply\n\nIkarao Team')
+        self.assertEqual(history['events'][0]['data']['after'],'Updated reply')
         self.assertIn('check the cable',history['events'][0]['data']['before'])
         self.gmail.send_review_draft.assert_not_called()
     def test_sending_requires_a_fresh_approval_and_explicit_confirm(self):
@@ -140,15 +140,15 @@ class TestWorkbench(unittest.TestCase):
         quote='\n\nOn Tuesday, Alex <alex@example.com> wrote:\n> Old customer message'
         self.data['body']='Old reply'+quote
         response=self.client.get('/review/drafts/r1',headers=test_api.HEADERS)
-        self.assertEqual(response.json()['reply_body'],'Old reply')
+        self.assertEqual(response.json()['reply_body'],'Old reply\n\nIkarao Team')
         self.assertEqual(response.json()['quoted_body'],quote)
         response=self.client.put('/review/drafts/r1',headers=test_api.HEADERS,
             json={'revision':REV,'body':'New concise reply','body_mode':'reply'})
         self.assertEqual(response.status_code,200)
-        self.assertEqual(self.gmail.update_review_draft.call_args.args[2],'New concise reply\n\nIkarao Team'+quote)
+        self.assertEqual(self.gmail.update_review_draft.call_args.args[2],'New concise reply'+quote)
         self.assertEqual(response.json()['reply_body'],'New concise reply')
         history=self.client.get('/review/history/t1',headers=test_api.HEADERS).json()
-        self.assertEqual(history['events'][0]['data']['after'],'New concise reply\n\nIkarao Team'+quote)
+        self.assertEqual(history['events'][0]['data']['after'],'New concise reply'+quote)
         self.gmail.send_review_draft.assert_not_called()
 
     def test_sources_do_not_claim_all_existing_gmail_drafts_are_ai(self):

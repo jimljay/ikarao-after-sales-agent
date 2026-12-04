@@ -36,8 +36,9 @@ class FixedTeamSignature(unittest.TestCase):
         for uid,name in [('*','Company Legacy'),('operator','Staff Legacy')]:
             f.put_settings(uid,{'use_personal':True,'signature':name},0)
         get=lambda path:self.client.get(path,headers=test_api.HEADERS).json()
-        self.assertEqual(get('/review/settings')['effective_signature'],REPLY_SIGNATURE)
-        self.assertEqual(get('/review/drafts/r1/composer')['signature'],REPLY_SIGNATURE)
+        self.assertNotIn('effective_signature',get('/review/settings'))
+        self.assertNotIn('signature',get('/review/drafts/r1/composer'))
+        self.assertEqual(get('/review/drafts/r1')['reply_body'],authored+'\n\nIkarao Team')
         def preview(**changes):
             view=get('/review/drafts/r1')
             response=self.client.post('/review/drafts/r1/prepare-send',headers=test_api.HEADERS,
@@ -51,7 +52,7 @@ class FixedTeamSignature(unittest.TestCase):
                         tracking=True)
         final=current['draft']['body']
         self.assertIn('> Old Customer',final)
-        self.assertEqual(split_quoted_content(final)[0],'An unsaved answer.\n\nIkarao Team')
+        self.assertEqual(split_quoted_content(final)[0],'An unsaved answer.\n\nBest regards,\nAlex')
         response=self.client.post('/review/drafts/r1/send',headers=test_api.HEADERS,
                                   json={'token':current['token'],'confirmed':True})
         self.assertEqual(response.status_code,200,response.text)
@@ -61,7 +62,7 @@ class FixedTeamSignature(unittest.TestCase):
         self.assertEqual(message.get_body(('plain',)).get_content().rstrip(),final.rstrip())
         for part in ('plain','html'):
             value=message.get_body((part,)).get_content()
-            self.assertEqual(value.count(REPLY_SIGNATURE),1)
+            self.assertNotIn(REPLY_SIGNATURE,value)
             self.assertIn('Old Customer',value)
             for name in ['Personal Legacy','Company Legacy','Staff Legacy','Agent Override']:
                 self.assertNotIn(name,value)
@@ -76,7 +77,7 @@ class FixedTeamSignature(unittest.TestCase):
         with f.db() as db:
             raw=db.execute('SELECT metadata FROM send_previews WHERE token=?',(token,)).fetchone()[0]
             metadata=json.loads(raw)
-            metadata['view'].pop('signature_policy')
+            metadata.pop('body_format')
             db.execute('UPDATE send_previews SET metadata=? WHERE token=?',(json.dumps(metadata),token))
         response=self.client.post('/review/drafts/r1/send',headers=test_api.HEADERS,
                                   json={'token':token,'confirmed':True})
@@ -97,3 +98,56 @@ class FixedTeamSignature(unittest.TestCase):
             with self.subTest(tail=tail):
                 self.assertEqual(split_generated_signature(body+'\n\n'+tail)[0],body)
                 self.assertEqual(split_generated_signature(body)[0],body)
+
+
+class EditableBodyPersistence(unittest.TestCase):
+    setUp=test_workbench.TestReviewMime.setUp
+
+    def test_plain_mime_save_reopen_preserves_exact_input_with_or_without_links(self):
+        from app.mail_display import with_attachment_links
+        from app.review_mail import update_draft, read_draft
+        block='Files (download links valid for 30 days):\nTest.zip: https://example.test/files/download'
+        for text in ('No custom signature.', 'My closing\n署名', 'Keep my blank lines.\n\n',
+                     'No extra line\n\nIkarao Team','末尾换行\r\n\r\nIkarao Team\r\n'):
+            for links in ('',block):
+                with self.subTest(text=text, links=bool(links)):
+                    before=read_draft(self.g,'r1')
+                    full=with_attachment_links(text,links)
+                    saved=update_draft(self.g,'r1',before['revision'],full,{'uploads':[],'footer':links})
+                    self.assertEqual(saved['body'],full)
+                    self.assertEqual(saved['reply_body'],text)
+                    again=read_draft(self.g,'r1')
+                    self.assertEqual(again['reply_body'],text)
+                    self.assertTrue(again['editable_body'])
+                    raw=BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(self.raw['message']['raw']))
+                    self.assertEqual(raw.get_body(('plain',)).get_content(),full)
+                    self.assertIsNone(raw.get('X-Ikarao-Signature'))
+                    if links and text.rstrip().endswith('Ikarao Team'):
+                        self.assertLess(full.index(links),full.index('Ikarao Team'))
+        self.drafts.send.assert_not_called()
+
+    def test_user_newlines_preceding_a_quote_stay_in_the_editor(self):
+        from app.review_mail import read_draft, update_draft
+        quote='\n\nOn Tuesday, Alex wrote:\n> Historical signature: Alice'
+        for authored in ('Reviewed.', 'Reviewed.\n', 'Reviewed.\n\n',
+                         'You wrote:\nOn Monday, Alex wrote:\n> Please help.\nMy answer.\n\nIkarao Team'):
+            view=read_draft(self.g,'r1')
+            saved=update_draft(self.g,'r1',view['revision'],authored+quote,
+                               {'uploads':[],'footer':'','quote_chars':len(quote)})
+            self.assertEqual(saved['reply_body'],authored)
+            self.assertEqual(saved['quoted_body'],quote)
+            self.assertEqual(saved['body'],authored+quote)
+        self.drafts.send.assert_not_called()
+
+    def test_html_only_multipart_gets_exact_plain_body_and_keeps_attachment(self):
+        from app.review_mail import read_draft, update_draft
+        self.message.get_payload()[0].set_payload([self.message.get_body(('html',))])
+        self.raw['message']['raw']=base64.urlsafe_b64encode(self.message.as_bytes()).decode()
+        text='原有 HTML 稿。\n\n自定义结尾\n\n'
+        before=read_draft(self.g,'r1')
+        reopened=update_draft(self.g,'r1',before['revision'],text,{'footer':'','uploads':[],'quote_chars':0})
+        self.assertEqual(reopened['reply_body'],text)
+        message=BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(self.raw['message']['raw']))
+        self.assertEqual(message.get_body(('plain',)).get_content(),text)
+        self.assertIn('自定义结尾',message.get_body(('html',)).get_content())
+        self.assertEqual(next(message.iter_attachments()).get_payload(decode=True),b'original attachment bytes')
