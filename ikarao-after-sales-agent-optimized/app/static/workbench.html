@@ -881,7 +881,18 @@ $('attachment-close').onclick=closeAttachment;$('attachment-dialog').addEventLis
 async function openAttachment(thread,message,index,button){if(demo)return notify('示例不包含真实附件');const version=++previewVersion;button.disabled=true;const base='/review/threads/'+encodeURIComponent(thread)+'/messages/'+encodeURIComponent(message)+'/attachments/'+index;try{const value=await api(base+'/preview');if(version!==previewVersion)return;$('attachment-name').textContent=value.filename;$('attachment-download').href=base;$('attachment-download').download=value.filename;$('attachment-text').classList.add('hidden');$('attachment-image').classList.add('hidden');$('attachment-pager').classList.add('hidden');if(value.kind==='pdf'){pdfPreview={base,pages:value.pages,page:0};$('attachment-pager').classList.remove('hidden');showPdfPage()}else if(['image','raster'].includes(value.kind)){$('attachment-image').src=base+(value.kind==='raster'?'/preview?page=0':'');$('attachment-image').classList.remove('hidden')}else{$('attachment-text').textContent=value.text||'文件没有可显示的文字。';$('attachment-text').classList.remove('hidden')}$('attachment-dialog').showModal()}catch(e){notify(e.message)}finally{button.disabled=false}}
 
 let mailSync={},listVersion=0;
-function showListProgress(total){const unit=tab==='archive'?(archiveFilter==='no_reply'?' 条记录':' 个对话'):' 封';$('list-state').textContent=(next?'正在自动载入 '+rows.length+' / '+(total??'…')+unit:'共 '+rows.length+unit)+(mailSync.phase==='recent'?' · 正在同步 12 月 2 日起的邮件':mailSync.error==='gmail_rate_limited'?' · Gmail 同步暂缓，稍后自动继续':mailSync.error?' · 邮箱同步异常，将自动重试':'');}
+function showListProgress(total){
+  const state=$('list-state');
+  if(tab==='archive'&&next){
+    state.textContent=mailSync.error==='gmail_rate_limited'?'Gmail 同步暂缓，稍后自动继续':
+      mailSync.error?'邮箱同步异常，将自动重试':'';
+    return;
+  }
+  const unit=tab==='archive'?(archiveFilter==='no_reply'?' 条记录':' 个对话'):' 封';
+  const progress=next?'正在自动载入 '+rows.length+' / '+(total??'…')+unit:'共 '+rows.length+unit;
+  const sync=mailSync.phase==='recent'?'正在同步 12 月 2 日起的邮件':mailSync.error==='gmail_rate_limited'?'Gmail 同步暂缓，稍后自动继续':mailSync.error?'邮箱同步异常，将自动重试':'';
+  state.textContent=[progress,sync].filter(Boolean).join(' · ');
+}
 async function fillList(token,total,version,wanted,state,q){const seen=new Set();while(token&&version===listVersion&&wanted===tab){if(seen.has(token))throw Error('分页未前进，请刷新');seen.add(token);const data=await api('/review/mailbox?state='+state+'&q='+encodeURIComponent(q)+'&page_token='+encodeURIComponent(token)+(wanted==='archive'?'&scope=archive':''));if(version!==listVersion||wanted!==tab)return;const merged=new Map(rows.map(r=>[rowKey(r),r]));for(const r of data.threads)merged.set(rowKey(r),r);rows=[...merged.values()];next=token=data.next_page_token||'';mailSync=data.sync||mailSync;renderList();showListProgress(data.total??total);await new Promise(resolve=>setTimeout(resolve,0));}}
 $('draft-list').addEventListener('scroll',()=>{if(rows.length>60)renderList()});
 function showNoReply(view,disposition,subject=''){

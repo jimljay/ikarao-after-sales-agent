@@ -188,6 +188,12 @@ async function openDraft(extra={}){
   assert.deepEqual(selections[1].selection,{kind:'all',excluded_message_ids:['page-2-mail']});
   run("resetArchiveExport()");
   assert.equal(run("archiveRange"),null);
+  run("tab='archive';next='page2';rows=[{id:'1'}];mailSync={phase:'recent'};showListProgress(25712)");
+  assert.equal(element('list-state').textContent,'','background archive paging has no status row');
+  run("mailSync={error:'gmail_rate_limited',phase:'recent'};showListProgress(25712)");
+  assert.ok(element('list-state').textContent.startsWith('Gmail 同步暂缓'));
+  run("tab='mail';mailSync={};showListProgress(25712)");
+  assert.equal(element('list-state').textContent,'正在自动载入 1 / 25712 封');
   context.fetch=previousFetch;
   console.log('Business UI checks passed: direct unsaved send preview/cancel without Save, supplement composer, discard, rewrite comparison, staff settings and video preview.');
 })().catch(e=>{console.error(e);process.exitCode=1});
