@@ -38,7 +38,7 @@ class FixedTeamSignature(unittest.TestCase):
         get=lambda path:self.client.get(path,headers=test_api.HEADERS).json()
         self.assertNotIn('effective_signature',get('/review/settings'))
         self.assertNotIn('signature',get('/review/drafts/r1/composer'))
-        self.assertEqual(get('/review/drafts/r1')['reply_body'],authored+'\n\nIkarao Team')
+        self.assertEqual(get('/review/drafts/r1')['reply_body'],authored+'\n\nBest regards,\nIkarao Team')
         def preview(**changes):
             view=get('/review/drafts/r1')
             response=self.client.post('/review/drafts/r1/prepare-send',headers=test_api.HEADERS,
@@ -46,7 +46,7 @@ class FixedTeamSignature(unittest.TestCase):
             self.assertEqual(response.status_code,200,response.text)
             return response.json()
         old=preview()
-        self.assertEqual(split_quoted_content(old['draft']['body'])[0],authored+'\n\n'+REPLY_SIGNATURE)
+        self.assertEqual(split_quoted_content(old['draft']['body'])[0],authored+'\n\nBest regards,\n'+REPLY_SIGNATURE)
         mime.drafts.update.assert_not_called()
         current=preview(body='An unsaved answer.\n\nBest regards,\nAlex',upload_ids=[],signature='Agent Override',
                         tracking=True)
@@ -151,3 +151,44 @@ class EditableBodyPersistence(unittest.TestCase):
         self.assertEqual(message.get_body(('plain',)).get_content(),text)
         self.assertIn('自定义结尾',message.get_body(('html',)).get_content())
         self.assertEqual(next(message.iter_attachments()).get_payload(decode=True),b'original attachment bytes')
+
+
+class ExistingCourtesy(unittest.TestCase):
+    def test_default_and_recognized_existing_names(self):
+        from app.mail_display import initial_reply_body, migrate_authored_signoff, signoff_only
+        self.assertEqual(initial_reply_body('Thank you.'),'Thank you.\n\nBest regards,\nIkarao Team')
+        for closing in ('Best regards,','Kind regards,','Take care,','Warmest regards,','敬具','Cordialement,'):
+            body='Your screen says cpy.\n\n'+closing+'\ncpy'
+            self.assertEqual(migrate_authored_signoff(body),'Your screen says cpy.\n\n'+closing+'\nIkarao Team')
+            self.assertTrue(signoff_only(closing+'\nIkarao Team'))
+        self.assertEqual(migrate_authored_signoff('Answer.\n\nIkarao Team',existing_only=True),
+                         'Answer.\n\nBest regards,\nIkarao Team')
+        self.assertEqual(migrate_authored_signoff('Custom, no signature.\n',existing_only=True),
+                         'Custom, no signature.\n')
+        self.assertEqual(migrate_authored_signoff('Panel label:\nIkarao Team',existing_only=True),
+                         'Panel label:\nIkarao Team')
+
+    def test_known_template_and_quote_do_not_leak_a_personal_name(self):
+        from app import review_routes
+        from unittest.mock import patch
+        for courtesy in ('Kind regards,','With appreciation and respect,'):
+            legacy=courtesy+'\ncpy'
+            quote='\n\nOn Tuesday, Alex wrote:\n> Best regards,\n> cpy'
+            view={'body':'Please keep the line labelled cpy.\n\n'+legacy+quote,
+                  'managed_footer':legacy,'saved_signature':legacy}
+            with patch.object(review_routes,'archive') as archive:
+                archive.return_value.machine_signature.return_value=''
+                self.assertEqual(review_routes.editable_draft_body(view),
+                                 'Please keep the line labelled cpy.\n\n'+courtesy+'\nIkarao Team')
+        manual='Reply.\n\nCheers,\nSomeone Else\n'
+        self.assertEqual(review_routes.editable_draft_body({'body':manual,'editable_body':True,'body_version':'v2'}),
+                         manual)
+
+    def test_links_precede_the_entire_courtesy_and_round_trip(self):
+        from app.mail_display import with_attachment_links, without_managed_block
+        for courtesy in ('Best regards,','Kind regards,','Yours faithfully,','With appreciation and respect,'):
+            tail=courtesy+'\r\nIkarao Team\r\n'
+            body='Answer.\r\n\r\n'+tail
+            full=with_attachment_links(body,'Files:\nexample.zip')
+            self.assertEqual(full,'Answer.\r\n\r\nFiles:\nexample.zip\n\n'+tail)
+            self.assertEqual(without_managed_block(full,'Files:\nexample.zip',editable=True),body)

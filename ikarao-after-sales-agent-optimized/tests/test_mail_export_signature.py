@@ -116,7 +116,7 @@ class SignatureMime(unittest.TestCase):
             with patch.object(review_routes,'archive',return_value=archive),patch('app.feature_routes.compose_options',return_value=(None,opts)):
                 payload.body=review_routes.editable_draft_body(view)
                 composed,_,_=review_routes.compose_edit(view,payload,None)
-                self.assertEqual(composed,'我们已经收到照片。\n\n'+footer)
+                self.assertEqual(composed,'我们已经收到照片。\n\n祝好，\n'+footer)
                 snap=prepare_snapshot(self.g,'r1',view['revision'],view['thread_revision'],composed,opts)
                 self.drafts.send.return_value.execute.return_value={'id':'fake-sent'}
                 send_snapshot(self.g,'r1',view['revision'],view['thread_revision'],snap['raw'])

@@ -390,7 +390,7 @@ class GmailServiceClient:
         """Create a Gmail reply draft in the original thread and apply triage status labels."""
         msg = EmailMessage()
         msg['X-Ikarao-Draft-Source'] = 'agent-v1'
-        msg['X-Ikarao-Editable-Body'] = 'v1'
+        msg['X-Ikarao-Editable-Body'] = 'v2'
         msg['X-Ikarao-Attachment-Processing'] = 'partial-v1' if partial_attachments else 'complete-v1'
         msg["To"] = to_email
         msg["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"

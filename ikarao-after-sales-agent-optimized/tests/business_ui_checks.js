@@ -24,7 +24,7 @@ const context=vm.createContext({console,URLSearchParams,AbortController,Date,Pro
 vm.runInContext(script,context);
 const run=code=>vm.runInContext(code,context);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-const initial={id:'r1',thread_id:'t1',to:'customer@example.com',body:'Original answer to the customer.\n\nIkarao Team',reply_body:'Original answer to the customer.\n\nIkarao Team',
+const initial={id:'r1',thread_id:'t1',to:'customer@example.com',body:'Original answer to the customer.\n\nBest regards,\nIkarao Team',reply_body:'Original answer to the customer.\n\nBest regards,\nIkarao Team',
   revision:'a'.repeat(64),thread_revision:'b'.repeat(64),turns:[{id:'m1',sender:'customer@example.com',body:'Question?',is_support:false}]};
 async function openDraft(extra={}){
   context.view={...initial,...extra};run(`status={mailbox:'support@example.com',send_enabled:true,user:{id:'staff1',name:'Staff',role:'staff'}};tab='drafts';showDraft(view)`);await tick();await tick();
@@ -80,7 +80,7 @@ async function openDraft(extra={}){
 
   // Background rewrite requires adopting the comparison before any edit changes.
   handler=async(url)=>url.endsWith('/composer')?{uploads:[],tracking:false}:url.endsWith('/rewrite-jobs')?{id:'rw_test'}:
-     {status:'complete',stage:'Complete',result:{body:'A new full reply for the customer.\n\nIkarao Team',internal_summary:'Synthetic'}};
+     {status:'complete',stage:'Complete',result:{body:'A new full reply for the customer.\n\nBest regards,\nIkarao Team',internal_summary:'Synthetic'}};
   await openDraft({composer_saved:true,saved_signature:'',tracking_enabled:false});
   element('editor').value='Keep my unsaved draft text.';
   await element('rewrite').onclick();
@@ -89,7 +89,7 @@ async function openDraft(extra={}){
   assert.equal(element('rewrite-old').textContent,'Keep my unsaved draft text.');
   assert.equal(calls.filter(r=>r.method==='PUT').length,writes);
   element('rewrite-apply').onclick();
-  assert.equal(element('editor').value,'A new full reply for the customer.\n\nIkarao Team');assert.equal(run('dirty()'),true);
+  assert.equal(element('editor').value,'A new full reply for the customer.\n\nBest regards,\nIkarao Team');assert.equal(run('dirty()'),true);
   assert.equal(element('send').disabled,false,'adopted rewrite can be sent directly');
 
   handler=async(url)=>url.endsWith('/rewrite-jobs')?{id:'rw_failure'}:{status:'failed',error:'Gmail 暂时限流'};
@@ -105,19 +105,21 @@ async function openDraft(extra={}){
 
   // Replied mail has a direct supplement action. Opening it never calls a model.
   const beforeSupplement=calls.length;
-  handler=async(url)=>url.endsWith('/supplement')?{draft:{...initial,body:'\n\nIkarao Team',reply_body:'\n\nIkarao Team',manual_supplement:true}}:
+  handler=async(url)=>url.endsWith('/supplement')?{draft:{...initial,body:'\n\nBest regards,\nIkarao Team',reply_body:'\n\nBest regards,\nIkarao Team',manual_supplement:true}}:
       url.endsWith('/composer')?{uploads:[],tracking:false}:{events:[]};
   run("tab='mail';showReplied({...view,revision:undefined,turns:[...view.turns,{is_support:true,body:'Already sent answer.'}]})");
   await tick();assert.equal(element('supplement-reply').classList.contains('hidden'),false);
   await element('supplement-reply').onclick();await tick();await tick();
-  assert.equal(element('editor').value,'\n\nIkarao Team');assert.equal(element('compose-title').textContent,'补充回复');
+  assert.equal(element('editor').value,'\n\nBest regards,\nIkarao Team');assert.equal(element('compose-title').textContent,'补充回复');
   assert.equal(element('send').disabled,true,'empty supplement is not sendable');
-  element('editor').value='An additional clarification.\n\nIkarao Team';element('editor').oninput();
+  element('editor').value='Kind regards,\nIkarao Team';element('editor').oninput();
+  assert.equal(element('send').disabled,true,'only a courtesy and team name are not a reply');
+  element('editor').value='An additional clarification.\n\nBest regards,\nIkarao Team';element('editor').oninput();
   assert.equal(element('send').disabled,false);
   assert.equal(calls.slice(beforeSupplement).some(c=>c.url.includes('/rewrite-jobs')||c.url.includes('/followup')),false);
   handler=async(url,method,body)=>url.endsWith('/prepare-send')?{token:'supplement',draft:{...initial,body:body.body}}:{};
   await element('send').onclick();
-  assert.equal(element('confirm-body').textContent,'An additional clarification.\n\nIkarao Team');
+  assert.equal(element('confirm-body').textContent,'An additional clarification.\n\nBest regards,\nIkarao Team');
   assert.equal(Object.hasOwn(calls.at(-1).body,'signature'),false);
   assert.equal(element('final-send').disabled,true);
   await element('cancel').onclick();

@@ -325,19 +325,27 @@ function selectDraftLanguage(view){
 $('reply-language').onchange=()=>{
   if(selected)manualRewriteLanguage={thread:selected.thread_id,message:latestMessageId(selected),value:$('reply-language').value};
 };
-const defaultReplySignature='Ikarao Team';
+const teamName='Ikarao Team';
+const defaultReplySignature='Best regards,\n'+teamName;
+const replyClosing=/^(?:(?:best|kind|warm) regards|regards|sincerely),?$/i;
 let seedHandwrittenSignature=false;
 function hasReplyContent(body){
   const text=body.trim();
-  return !!text&&text!==defaultReplySignature;
+  if(!text||text===teamName)return false;
+  const lines=text.split('\n',3);
+  return !(lines.length===2&&lines[1].trim()===teamName&&replyClosing.test(lines[0].trim()));
 }
 function seedFirstHandwrittenLine(event){
   const editor=$('editor');
   if(!seedHandwrittenSignature||event?.isComposing||!editor.value.trim())return;
   seedHandwrittenSignature=false;
-  if(editor.value.trimEnd().split('\n').pop().trim()===defaultReplySignature)return;
+  const lines=editor.value.trimEnd().split('\n');
+  const lastLine=lines.at(-1).trim();
+  if(lastLine===teamName)return;
+  const pasting=['insertFromPaste','insertFromDrop'].includes(event?.inputType);
+  if(pasting&&(replyClosing.test(lines.at(-2)?.trim()||'')||lines.some(line=>/^\s*>/.test(line))))return;
   const start=editor.selectionStart,end=editor.selectionEnd,scroll=editor.scrollTop;
-  editor.value+='\n\n'+defaultReplySignature;
+  editor.value+=replyClosing.test(lastLine)?'\n'+teamName:'\n\n'+defaultReplySignature;
   editor.setSelectionRange?.(start,end);editor.scrollTop=scroll;
 }
 function showDraft(view){$('drafting-indicator').classList.add('hidden');selected=view;selectDraftLanguage(view);showQuality(view);$('record-panel').classList.add('hidden');$('mail-panel').classList.add('hidden');document.querySelector('.compose').classList.remove('reply-empty');$('recipient').textContent=view.to;$('reply-subject').textContent=view.subject;for(const key of ['cc','bcc']){$(key).textContent=view[key]||'';$(key+'-row').classList.toggle('hidden',!view[key])}$('attachments').textContent=(view.attachments||[]).map(a=>a.filename).join('、');$('attachments-row').classList.toggle('hidden',!(view.attachments||[]).length);$('editor').value=view.reply_body??view.body;seedHandwrittenSignature=!$('editor').value.trim();if($('editor').value.trim()===defaultReplySignature)$('editor').setSelectionRange?.(0,0);$('draft-quote-body').textContent=view.quoted_body||'';$('draft-quote').classList.toggle('hidden',!view.quoted_body);$('draft-quote').open=false;$('editor').readOnly=false;$('save-state').textContent='已保存';$('save-state').classList.remove('error');$('review-chip').textContent=view.stale?'对话已有新回复':'人工审核后发送';showThread(view);if(view.stale){$('note-box').classList.remove('hidden');$('note-box').classList.add('warning');$('review-note').textContent='这份草稿对应的对话已有新回复。为避免发送过时内容，已暂停发送，请先核查。'}count();updateSend();renderList();}

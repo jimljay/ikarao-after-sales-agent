@@ -65,7 +65,7 @@ class SelectedReply(unittest.TestCase):
             self.assertEqual(self.runner.process_ticket.await_count,1)
             self.assertEqual(existing['body'],RECEIVED['en'])
             review_routes.archive().event('t1',existing['id'],'edited',{'reply_body':RECEIVED['en']})
-            self.assertEqual((await review_routes.draft_details(existing))['reply_body'],RECEIVED['en']+'\n\nIkarao Team')
+            self.assertEqual((await review_routes.draft_details(existing))['reply_body'],RECEIVED['en']+'\n\nBest regards,\nIkarao Team')
         asyncio.run(check())
         self.gmail.update_review_draft.assert_not_called()
         self.assertEqual(self.gmail.created,[])

@@ -163,7 +163,7 @@ class TestBusinessAPI(unittest.TestCase):
         self.assertEqual(plan[0]['mode'],'link')
     def test_explicit_save_adds_footer_without_duplicate_signature(self):
         def update(did,revision,body,options):
-            self.data.update(body=body,reply_body='Hi Alex, here is the answer.',managed_footer=options['footer'],editable_body=True,revision='c'*64)
+            self.data.update(body=body,reply_body='Hi Alex, here is the answer.',managed_footer=options['footer'],editable_body=True,body_version='v2',revision='c'*64)
             return dict(self.data)
         self.gmail.update_review_draft.side_effect=update
         response=self.client.put('/review/drafts/r1',headers=test_api.HEADERS,json={

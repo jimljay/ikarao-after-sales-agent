@@ -156,6 +156,6 @@ class TestSnapshotMime(unittest.TestCase):
         self.assertEqual(sent['message']['threadId'],'t1')
         self.assertEqual(str(mime['In-Reply-To']),'<m2@example.com>')
         self.assertEqual(str(mime['To']),'alex@example.com')
-        self.assertEqual(mime.get_content(),'\n\nIkarao Team')
-        self.assertEqual(mime['X-Ikarao-Editable-Body'],'v1')
+        self.assertEqual(mime.get_content(),'\n\nBest regards,\nIkarao Team')
+        self.assertEqual(mime['X-Ikarao-Editable-Body'],'v2')
         self.drafts.send.assert_not_called()

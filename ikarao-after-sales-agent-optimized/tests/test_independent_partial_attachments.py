@@ -87,7 +87,7 @@ class IndependentPartialAttachments(unittest.TestCase):
             {**context['attachments'][0], 'read_error': {'status': 'unsupported', 'error': 'Not inspected'}}])
         self.runner.process_ticket.return_value = {'draft_reply': 'Thank you for the attachment. Could you describe the issue?',
             'status_label': 'AI-Escalation', 'detected_category': 'manual-review', 'processing_error': False}
-        expected = self.runner.process_ticket.return_value['draft_reply'] + '\n\nIkarao Team'
+        expected = self.runner.process_ticket.return_value['draft_reply'] + '\n\nBest regards,\nIkarao Team'
         result = asyncio.run(main.handle_thread('t1'))
         self.assertEqual(result['action'], 'draft_created')
         self.assertEqual(self.gmail.created[0]['reply_body'], expected)

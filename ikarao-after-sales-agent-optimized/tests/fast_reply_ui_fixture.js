@@ -48,7 +48,7 @@ function bootFastInbox(){
     else if(route.endsWith('/customer-profile'))result={email:entry.email,profile:{fields:{},revision:1,purchases:[]},candidates:[],inquiry:{email:entry.email,thread_id:tid,models:[],revision:1,...entry.inquiry}};
     else if(route.endsWith('/composer'))result={uploads:[],tracking:false};
     else if(route.endsWith('/prepare-send'))result={token:'demo',draft:{...draft(entry),body:body.body}};
-    else if(method==='GET'&&route==='/review/drafts/d-case08')result={...draft(entry),body:'Old job reply\n\nIkarao Team',reply_body:'Old job reply\n\nIkarao Team'};
+    else if(method==='GET'&&route==='/review/drafts/d-case08')result={...draft(entry),body:'Old job reply\n\nBest regards,\nIkarao Team',reply_body:'Old job reply\n\nBest regards,\nIkarao Team'};
     else if(method==='PUT'&&route.startsWith('/review/drafts/')){entry.body=body.body;result=draft(entry)}
     else if(route==='/review/threads/'+tid)result=entry.thread;
     else throw Error('Unexpected synthetic route '+route);

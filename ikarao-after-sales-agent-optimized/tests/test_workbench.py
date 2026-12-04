@@ -44,7 +44,7 @@ class TestWorkbench(unittest.TestCase):
         def edit(did, revision, body, options=None):
             if revision!=self.data['revision']:raise ReviewConflict('changed')
             self.data['body']=body;self.data['revision']='c'*64
-            if options:self.data.update(managed_footer=options['footer'],editable_body=True,composer_saved=True)
+            if options:self.data.update(managed_footer=options['footer'],editable_body=True,body_version='v2',composer_saved=True)
             return dict(self.data)
         self.gmail.update_review_draft=MagicMock(side_effect=edit)
         self.gmail.prepare_review_send=MagicMock(side_effect=lambda *a:dict(self.data))
@@ -140,7 +140,7 @@ class TestWorkbench(unittest.TestCase):
         quote='\n\nOn Tuesday, Alex <alex@example.com> wrote:\n> Old customer message'
         self.data['body']='Old reply'+quote
         response=self.client.get('/review/drafts/r1',headers=test_api.HEADERS)
-        self.assertEqual(response.json()['reply_body'],'Old reply\n\nIkarao Team')
+        self.assertEqual(response.json()['reply_body'],'Old reply\n\nBest regards,\nIkarao Team')
         self.assertEqual(response.json()['quoted_body'],quote)
         response=self.client.put('/review/drafts/r1',headers=test_api.HEADERS,
             json={'revision':REV,'body':'New concise reply','body_mode':'reply'})

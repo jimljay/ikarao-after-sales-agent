@@ -143,18 +143,28 @@ async def listing(method: str, args: tuple, refresh: bool):
 
 
 def editable_draft_body(view):
-    from app.mail_display import initial_reply_body, without_footer
-    body = with_display_fields(view)['reply_body']
-    if view.get('editable_body'):
+    from app.mail_display import closing_from_signature, migrate_authored_signoff, without_footer
+    display=with_display_fields(view)
+    body=display['reply_body']
+    if view.get('body_version')=='v2':
         return body
-    # Old drafts stored template text in a managed MIME footer, or a provable
-    # generation event. Project the old content without writing to Gmail.
-    if view.get('saved_signature') and not view.get('managed_footer'):
-        body=without_footer(body,view['saved_signature'])
-    footer = archive().machine_signature(view)
-    if footer:
-        body = without_footer(body, footer)
-    return initial_reply_body(body)
+    if view.get('editable_body'):
+        return migrate_authored_signoff(body,existing_only=True)
+    # Multi-line legacy templates were stored independently of the body, and
+    # sometimes in a larger managed block that also contained download links.
+    raw_view={**view,'managed_footer':''}
+    matched=body!=with_display_fields(raw_view)['reply_body']
+    legacy=view.get('saved_signature','')
+    if legacy and not view.get('managed_footer'):
+        cleaned=without_footer(body,legacy)
+        matched=cleaned!=body
+        body=cleaned
+    hint=closing_from_signature(legacy or view.get('managed_footer','')) if matched else ''
+    machine=archive().machine_signature(view)
+    if machine:
+        body=without_footer(body,machine)
+        hint=hint or closing_from_signature(machine)
+    return migrate_authored_signoff(body,hint)
 
 
 async def draft_details(value: dict, requested_language='auto', explicit_preview=False):
@@ -178,9 +188,9 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
         'draft_source': 'manual' if value.get('manual_supplement') else 'agent' if value['id'] in generated or value.get('created_by_agent') else 'gmail'})
     if not explicit_preview:
         if replacement is not None:
-            from app.mail_display import initial_reply_body
+            from app.mail_display import migrate_authored_signoff
             if display['reply_body']:
-                display['reply_body']=initial_reply_body(display['reply_body'])
+                display['reply_body']=migrate_authored_signoff(display['reply_body'])
         else:
             display['reply_body']=await asyncio.to_thread(editable_draft_body,value)
     for internal in ('saved_signature','managed_footer','quote_chars'):
@@ -494,7 +504,7 @@ async def draft(draft_id: str):
 
 def compose_edit(previous,payload,request):
     from app.feature_routes import compose_options
-    from app.mail_display import REPLY_SIGNATURE, with_attachment_links, without_managed_block
+    from app.mail_display import signoff_only, with_attachment_links, without_managed_block
     if payload.body_mode=='reply':
         quote = with_display_fields(previous)['quoted_body']
         body = payload.body.removesuffix(quote) if quote else payload.body
@@ -506,7 +516,7 @@ def compose_edit(previous,payload,request):
             body, quote = split_quoted_content(payload.body)
         if previous.get('editable_body'):
             body = without_managed_block(body,previous.get('managed_footer',''),editable=True)
-    if not body.strip() or body.strip()==REPLY_SIGNATURE:
+    if signoff_only(body):
         raise HTTPException(422,detail='请填写回复正文，不能只有签名。')
     feature_store, options = compose_options(payload,request,previous)
     options['quote_chars']=len(quote)
@@ -531,7 +541,7 @@ async def edit(draft_id: str, payload: Edit, request: Request):
         await asyncio.to_thread(archive().event, value['thread_id'], draft_id, 'edited',
                                 {'before': previous['body'], 'after': value['body'],
                                  'parent_message_id':(value.get('turns') or [{}])[-1].get('id'),
-                                 'reply_body':with_display_fields(value).get('reply_body',value['body']),'editable_body':True,
+                                 'reply_body':with_display_fields(value).get('reply_body',value['body']),'editable_body':True,'body_version':'v2',
                                  'to': value['to'], 'cc': value['cc'], 'bcc': value['bcc'], 'subject': value['subject'],
                                  'actor': request.state.actor['username'],'actor_id':request.state.actor['id'],**evidence})
         _read_cache.clear()
@@ -586,7 +596,10 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
         from app.reply_quality import target_language
         if draft_readiness_error(customer_body,target_language(ctx.get('turns',[]),payload.reply_language)):
             raise HTTPException(502, detail='模型只生成了简短备注、签名或混入内部文字，未将其作为完成的草稿保存。请重试。')
-        customer_body=initial_reply_body(customer_body)
+        from app.mail_display import closing_from_signature, existing_closing
+        prior_body=await asyncio.to_thread(editable_draft_body,before)
+        old_template=closing_from_signature(before.get('saved_signature',''))
+        customer_body=initial_reply_body(customer_body,existing_closing(prior_body,old_template))
         await stage(request,'正在核对期间是否有新来信')
         fresh = await gmail('read_review_draft', draft_id)
         if fresh['revision'] != before['revision'] or fresh['thread_revision'] != before['thread_revision']:

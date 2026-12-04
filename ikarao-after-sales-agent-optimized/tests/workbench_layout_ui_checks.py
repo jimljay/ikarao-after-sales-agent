@@ -211,7 +211,7 @@ with sync_playwright() as p:
     assert 'Late save alpha' not in view.inner_text()
     passed('Late profile GET/PUT cannot render another customer or restore their product selection')
 
-    assert page.locator('#editor').input_value().endswith('\n\nIkarao Team')
+    assert page.locator('#editor').input_value().endswith('\n\nBest regards,\nIkarao Team')
     page.locator('#editor').fill('Unsaved body goes directly to human send preview.')
     writes=page.evaluate("fixture.calls.filter(c=>c.method==='PUT').length")
     page.locator('#send').click();page.locator('#confirmation').wait_for(state='visible')

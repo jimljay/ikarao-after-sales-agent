@@ -70,9 +70,9 @@ class ReviewArchive:
         if not row or row['action']!='edited':return None
         data=json.loads(row['data'])
         if data.get('parent_message_id')==message_id:
-            from app.mail_display import initial_reply_body
+            from app.mail_display import migrate_authored_signoff
             body=data.get('reply_body')
-            return initial_reply_body(body) if body and not data.get('editable_body') else body
+            return migrate_authored_signoff(body,existing_only=bool(data.get('editable_body'))) if body and data.get('body_version')!='v2' else body
         return None
 
     def legacy_preview(self, view, language='auto'):

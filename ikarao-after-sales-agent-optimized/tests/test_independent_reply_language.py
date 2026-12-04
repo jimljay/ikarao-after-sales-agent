@@ -58,7 +58,7 @@ class IndependentReplyLanguage(unittest.TestCase):
         for choice,body in [('en',EN),('zh',ZH)]:
             self.runner.process_ticket.return_value={'draft_reply':body,'processing_error':False,'status_label':'AI-Draft-Ready'}
             response=self.client.post('/review/drafts/r1/rewrite',headers=test_api.HEADERS,json={'revision':self.data['revision'],'reply_language':choice,'confirmed':True})
-            self.assertEqual(response.status_code,200,response.text);self.assertEqual(response.json()['body'],body+'\n\nIkarao Team')
+            self.assertEqual(response.status_code,200,response.text);self.assertEqual(response.json()['body'],body+'\n\nBest regards,\nIkarao Team')
             self.assertEqual(self.runner.process_ticket.call_args.args[0]['reply_language'],choice)
             self.assertEqual(self.data['body'],original);self.gmail.update_review_draft.assert_not_called();self.gmail.send_review_draft.assert_not_called()
 

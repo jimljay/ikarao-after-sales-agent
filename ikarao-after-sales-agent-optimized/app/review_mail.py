@@ -15,7 +15,7 @@ from email.utils import getaddresses
 
 from app.email_parser import html_to_plain_text, extract_email_address
 from app.reply_quality import review_quality
-from app.mail_display import REPLY_SIGNATURE, with_display_fields, without_managed_block
+from app.mail_display import DEFAULT_SIGNOFF, with_display_fields, without_managed_block
 
 
 class ReviewConflict(ValueError):
@@ -146,7 +146,8 @@ def read_draft(client, draft_id: str) -> dict:
     stale = bool(parent and conversation['latest_rfc_id'] != parent)
     view = {'id': draft_id, 'thread_id': draft['message']['threadId'], 'revision': _revision(draft),
             'created_by_agent': str(message.get('X-Ikarao-Draft-Source', '')) == 'agent-v1',
-            'editable_body': str(message.get('X-Ikarao-Editable-Body',''))=='v1',
+            'body_version':str(message.get('X-Ikarao-Editable-Body','')),
+            'editable_body': str(message.get('X-Ikarao-Editable-Body','')) in ('v1','v2'),
             'manual_supplement':str(message.get('X-Ikarao-Draft-Source','')) in {'human-supplement-v1','human-reply-v1'},
             'attachments_processed':str(message.get('X-Ikarao-Attachment-Processing',''))=='complete-v1',
             'to': str(message.get('To', '')), 'cc': str(message.get('Cc', '')),
@@ -225,7 +226,7 @@ def render_draft(client, draft_id: str, revision: str, body: str, options: dict 
             if name in message: del message[name]
         footer=options.get('footer','')
         message['X-Ikarao-Composer']='v1'
-        message['X-Ikarao-Editable-Body']='v1'
+        message['X-Ikarao-Editable-Body']='v2'
         if 'quote_chars' in options:
             message['X-Ikarao-Quote-Length']=str(options['quote_chars'])
             message['X-Ikarao-Body-Hash']=hashlib.sha256(body.encode()).hexdigest()
@@ -301,7 +302,7 @@ def prepare_snapshot(client,draft_id,revision,thread_revision,body,options=None)
             {'filename':r['filename'],'mime_type':r['mime'],'size':r['size'],'managed_id':r['id']}
             for r in options.get('uploads',[]) if r['mode']=='attachment']
     preview=validate_view({**view,'body':body,'attachments':files})
-    if options is not None:preview.update(editable_body=True,quote_chars=options.get('quote_chars'),tracking_enabled=bool(options.get('pixel')),managed_footer=options.get('footer',''))
+    if options is not None:preview.update(editable_body=True,body_version='v2',quote_chars=options.get('quote_chars'),tracking_enabled=bool(options.get('pixel')),managed_footer=options.get('footer',''))
     rendered=render_draft(client,draft_id,revision,body,options)
     return {'view':preview,'raw':rendered['raw']}
 
@@ -342,8 +343,8 @@ def prepare_supplement(client,thread_id,pending=False,expected_message_id=None):
     message['To']=recipient;message['Subject']=view.get('subject','') if view.get('subject','').lower().startswith('re:') else 'Re: '+view.get('subject','')
     message['Message-ID']=message_id;message['In-Reply-To']=parent;message['References']=parent
     message['X-Ikarao-Draft-Source']='human-reply-v1' if pending else 'human-supplement-v1'
-    message['X-Ikarao-Editable-Body']='v1'
-    set_plain_body(message,'\n\n'+REPLY_SIGNATURE)
+    message['X-Ikarao-Editable-Body']='v2'
+    set_plain_body(message,'\n\n'+DEFAULT_SIGNOFF)
     result=client.service.users().drafts().create(userId='me',body={'message':{
         'raw':base64.urlsafe_b64encode(message.as_bytes()).decode(),'threadId':thread_id}}).execute()
     return read_draft(client,result['id'])
