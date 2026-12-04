@@ -86,7 +86,7 @@ class TestWorkbenchUsability(unittest.TestCase):
                                   json={'token':approval['token'],'confirmed':True})
         self.assertEqual(response.json()['status'],'sent')
         self.assertEqual(self.client.get('/review/sent',headers=test_api.HEADERS).json()['total'],1)
-        self.gmail.send_review_draft.assert_called_once()
+        self.gmail.send_review_snapshot.assert_called_once()
 
     def test_existing_manual_draft_is_never_overwritten_by_background_generation(self):
         self.gmail.thread_has_draft_for_rfc_id=MagicMock(return_value=True)

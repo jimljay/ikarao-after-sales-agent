@@ -107,7 +107,9 @@ class IndependentPartialAttachments(unittest.TestCase):
         read = asyncio.run(enrich(context))
         self.assertIn('CODE E42', read['attachment_text'])
         self.assertEqual(self.gmail.update_review_draft.call_count, writes)
-        self.assertEqual(self.data['body'], 'HUMAN reply must remain unchanged.')
+        from app.mail_display import with_display_fields
+        self.assertEqual(with_display_fields(self.data)['reply_body'], 'HUMAN reply must remain unchanged.')
+        self.assertEqual(self.data['body'], 'HUMAN reply must remain unchanged.\n\nIkarao Team')
         self.assertEqual(asyncio.run(main.handle_thread('t1'))['action'], 'skipped')
         self.assertEqual(len(self.gmail.created), 1)
 
@@ -134,7 +136,8 @@ class IndependentPartialAttachments(unittest.TestCase):
         sent = self.client.post('/review/drafts/r1/send', headers=test_api.HEADERS,
                                json={'token': preview.json()['token'], 'confirmed': True})
         self.assertEqual(sent.status_code, 200, sent.text)
-        self.gmail.send_review_draft.assert_called_once()  # FakeGmail only.
+        self.gmail.send_review_snapshot.assert_called_once()  # FakeGmail only.
+        self.gmail.send_review_draft.assert_not_called()
 
 
 class IndependentUnreadContentGuard(unittest.TestCase):

@@ -61,7 +61,7 @@ with sync_playwright() as p:
     assert editor.input_value()=='' and not page.locator('#drafting-indicator').is_visible() and page.locator('#send').is_disabled()
     editor.fill('Reply for the older selected mail.')
     page.locator('#send').click();page.wait_for_selector('#confirmation[open]')
-    assert 'Reply for the older selected mail.' in page.locator('#confirm-body').inner_text()
+    assert page.locator('#confirm-body').inner_text()=='Reply for the older selected mail.\n\nIkarao Team'
     assert count('/manual-draft')==1 and count('/prepare-send')==1
     assert not page.evaluate("fixture.calls.some(c=>c.method==='PUT'&&c.path.startsWith('/review/drafts/'))")
     page.locator('#cancel').click()

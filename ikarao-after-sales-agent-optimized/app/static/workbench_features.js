@@ -6,7 +6,7 @@ let settingsData=null, customerData=null, customerThread='', followupData=null, 
 let composerTask=null,bindingDraft=false,conflictAction='',dispositionBusy=false;
 let rewriteResult=null,rewriteSnapshot=null,rewritePending=false,customerEditing=false;
 const editable=()=>tab==='drafts'||tab==='mail'||selected?.thread_id===pendingThreadId;
-const fingerprint=()=>JSON.stringify(composerState?{ids:composerState.uploads.map(r=>r.id),signature:composerState.signature,tracking:composerState.tracking}:null);
+const fingerprint=()=>JSON.stringify(composerState?{ids:composerState.uploads.map(r=>r.id),tracking:composerState.tracking}:null);
 const featureDirty=()=>!!composerState&&fingerprint()!==composerBaseline;
 const originalDirty=dirty, originalUpdateSend=updateSend, originalShowDraft=showDraft;
 const originalClean=cleanToLeave, originalOpenRow=openRow, originalLoad=load;
@@ -15,6 +15,9 @@ const originalShowThread=showThread;
 dirty=()=>selected&&!selected.preparing&&!!selected.revision&&editable()&&($('editor').value!==(selected.reply_body??selected.body)||featureDirty()||selected.saved===false&&selected.legacy_machine_placeholder===true);
 updateSend=()=>{
   originalUpdateSend();
+  const signature=composerState?.signature||'';
+  const lastLine=$('editor').value.trimEnd().split('\n').pop().trim();
+  $('outgoing-signature').classList.toggle('hidden',!signature||lastLine===signature);
   const waiting=uploading||composerLoading||dispositionBusy;
   const editableDraft=editable()&&selected?.revision&&!selected.preparing;
   const local=!!selected?.localReply&&!!$('editor').value.trim();
@@ -37,7 +40,7 @@ cleanToLeave=async(waitForSave=true)=>{
   if($('opening-conflict').open)$('opening-conflict').close();
   ++previewVersion;rewriteSnapshot=null;rewriteResult=null;rewritePending=false;$('view-rewrite').classList.add('hidden');
   bindingDraft=false;composerState=null;composerBaseline='';composerLoading=false;
-  $('upload-list').innerHTML='';clearSignaturePreview();
+  $('upload-list').innerHTML='';$('signature-summary').textContent='';
   return result;
 };
 function emptyQueueSelection(){
@@ -102,20 +105,11 @@ $('skip-reply').onclick=()=>{
 $('record-panel').addEventListener('click',event=>{
   if(event.target.closest('[data-restore-reply]')&&selected?.disposition?.active)void changeDisposition(selected.disposition,'undo');
 });
-function showSignature(signature,origin){
-  const value=(signature||'').trim(), summary=value.replace(/\s+/g,' ');
-  $('signature-summary').textContent=value?(summary.length>40?summary.slice(0,39)+'…':summary):'无附加签名';
-  $('signature-preview').textContent=value||'本次发送不另加签名';
-  $('signature-origin').textContent=origin||'';
-}
-function clearSignaturePreview(){
-  $('signature-summary').textContent='';$('signature-origin').textContent='';$('signature-preview').textContent='';$('signature-details').open=false;
-}
 function renderComposer(){
   const value=composerState;if(!value)return;
   $('track-mail').checked=value.tracking;
   $('upload-list').innerHTML=value.uploads.map(r=>'<span class="upload-chip"><button type="button" data-upload-preview="'+esc(r.id)+'" title="预览">'+esc(r.filename)+' · '+(r.size/1048576).toFixed(1)+' MB</button><button type="button" data-upload-remove="'+esc(r.id)+'" aria-label="移除 '+esc(r.filename)+'">×</button></span>').join('');
-  showSignature(value.signature,value.signatureOrigin);
+  $('signature-summary').textContent=value.signature;
   document.querySelectorAll('[data-upload-remove]').forEach(b=>b.onclick=async()=>{if(busy||uploading)return;const id=b.dataset.uploadRemove;value.uploads=value.uploads.filter(r=>r.id!==id);renderComposer();markChanged();try{await api('/review/uploads/'+encodeURIComponent(id),'DELETE')}catch(e){notify(e.message)}});
   document.querySelectorAll('[data-upload-preview]').forEach(b=>b.onclick=()=>openAttachment('upload',b.dataset.uploadPreview,0,b));
   markChanged();
@@ -127,22 +121,20 @@ showDraft=function(view){
   document.querySelector('.rewrite-tools').classList.toggle('hidden',!!view.manual_supplement);
   if(view.localReply){
     composerTask=null;composerLoading=false;$('save-state').textContent=view.savedSnapshot?'已保存草稿 · 正在核对版本':'';
-    $('upload-list').innerHTML='';$('track-mail').checked=false;clearSignaturePreview();
+    $('upload-list').innerHTML='';$('track-mail').checked=false;$('signature-summary').textContent='';
     return;
   }
   if(demo)return;
-  const id=view.id;clearSignaturePreview();$('signature-summary').textContent='正在读取…';composerLoading=true;updateSend();
+  const id=view.id;composerLoading=true;updateSend();
   composerTask=api('/review/drafts/'+encodeURIComponent(id)+'/composer').then(value=>{
     if(selected!==view)return;
-    const oldSignature=view.saved_signature??signatureFromFooter(view.managed_footer||'');
-    const saved={ids:value.uploads.map(r=>r.id),signature:oldSignature,tracking:!!view.tracking_enabled};
-    composerState={uploads:value.uploads,signature:value.signature,tracking:value.tracking,signatureOrigin:view.composer_saved?'草稿已保存的签名':'当前生效的签名模板'};
+    const saved={ids:value.uploads.map(r=>r.id),tracking:!!view.tracking_enabled};
+    composerState={uploads:value.uploads,signature:value.signature,tracking:value.tracking};
     composerBaseline=JSON.stringify(saved);
     renderComposer();
-  }).catch(e=>{if(selected===view){$('signature-summary').textContent='未能读取';$('upload-status').textContent='附件与签名读取失败，请重新打开邮件。';notify(e.message)}})
+  }).catch(e=>{if(selected===view){$('upload-status').textContent='附件与签名读取失败，请重新打开邮件。';notify(e.message)}})
     .finally(()=>{if(selected===view){composerLoading=false;updateSend()}});
 };
-function signatureFromFooter(footer){return footer.startsWith('Files (download')?'':footer.split('\n\nFiles (download')[0]}
 $('track-mail').onchange=()=>{if(composerState){composerState.tracking=$('track-mail').checked;markChanged()}};
 save=async function(){
   if(dispositionBusy)return false;
@@ -153,13 +145,13 @@ save=async function(){
   if(busy||uploading||composerLoading)return false;
   const current=selected,body=$('editor').value;
   if(!body.trim()){notify('请先填写回复正文');return false}
-  const snapshot={uploads:[...composerState.uploads],signature:composerState.signature,tracking:composerState.tracking};
+  const snapshot={uploads:[...composerState.uploads],tracking:composerState.tracking};
   const savedFingerprint=fingerprint();
   savePromise=(async()=>{
     try{
       $('save-state').textContent='正在保存正文、附件和签名…';
       const view=await api('/review/drafts/'+encodeURIComponent(current.id),'PUT',{
-        revision:current.revision,body,body_mode:'reply',upload_ids:snapshot.uploads.map(r=>r.id),signature:snapshot.signature,tracking:snapshot.tracking});
+        revision:current.revision,body,body_mode:'reply',upload_ids:snapshot.uploads.map(r=>r.id),tracking:snapshot.tracking});
       if(selected!==current)return false;
       const metadataKeys=['internal_summary','evidence','learning_references','rag_status','attachment_readings'];
       // Evidence omitted by the server is unrecorded; never promote a local preview to saved evidence.
@@ -187,7 +179,7 @@ prepareSend=async function(){
   if(!selected?.revision||busy||uploading||composerLoading||savePromise||!$('editor').value.trim())return;
   const current=selected;
   const snapshot={revision:current.revision,thread_revision:current.thread_revision,body:$('editor').value,body_mode:'reply'};
-  if(composerState)Object.assign(snapshot,{upload_ids:composerState.uploads.map(r=>r.id),signature:composerState.signature,tracking:composerState.tracking});
+  if(composerState)Object.assign(snapshot,{upload_ids:composerState.uploads.map(r=>r.id),tracking:composerState.tracking});
   setBusy(true);
   try{
     if(demo){approval={draft:{...current,body:snapshot.body}};modal(approval.draft)}
@@ -295,14 +287,11 @@ let settingsPage='',settingsView=0,settingsWrite=null;
 function trackingDefault(scope){
   return settingsData[scope].tracking_default??settingsData.company.tracking_default??true;
 }
-function scopeSignature(scope){
-  return settingsData[scope].signature??(scope==='company'?'Best regards,\nIkarao Team':settingsData.effective_signature);
-}
 function showSettingsPage(page=''){
   ++settingsView;settingsPage=page;
   $('directory-home').classList.toggle('hidden',!!page);
   $('directory-child').classList.toggle('hidden',!page);
-  $('directory-title').textContent=page==='signature'?'邮件签名':page==='tracking'?'邮件打开追踪':'工作台设置';
+  $('directory-title').textContent=page?'邮件打开追踪':'工作台设置';
   const back=$('settings-back');back.title=page?'返回工作台设置':'返回当前邮件';back.setAttribute('aria-label',back.title);
   const admin=status.user?.role==='admin';
   $('settings-admin-group').classList.toggle('hidden',!admin);
@@ -311,10 +300,8 @@ function showSettingsPage(page=''){
   $('settings-scope').value='personal';$('settings-scope').querySelector('[value="company"]').disabled=!admin;
   setSettingsSaving(false);
   if(page){
-    $('sig-fields').classList.toggle('hidden',page!=='signature');$('track-fields').classList.toggle('hidden',page!=='tracking');
     fillSettings();back.focus();
   }else{
-    $('to-signature-summary').textContent=settingsData.personal.use_personal?'我的签名':'公司默认';
     $('to-tracking-summary').textContent=trackingDefault('personal')?'已开启':'已关闭';
   }
 }
@@ -329,16 +316,15 @@ async function openSettings(){
 }
 function fillSettings(){
   const scope=$('settings-scope').value;
-  $('settings-signature').value=scopeSignature(scope);$('use-personal').checked=!!settingsData[scope].use_personal;
-  $('settings-tracking').checked=trackingDefault(scope);$('personal-signature-row').classList.toggle('hidden',scope==='company');
+  $('settings-tracking').checked=trackingDefault(scope);
   $('settings-error').textContent='';
 }
 function settingsBack(){
   if(!settingsPage){$('settings-dialog').close();return}
   const link=$('to-'+settingsPage);showSettingsPage();link.focus();
 }
-$('open-settings').onclick=openSettings;$('composer-settings').onclick=openSettings;
-$('to-signature').onclick=()=>showSettingsPage('signature');$('to-tracking').onclick=()=>showSettingsPage('tracking');
+$('open-settings').onclick=openSettings;
+$('to-tracking').onclick=()=>showSettingsPage('tracking');
 $('settings-scope').onchange=fillSettings;
 $('settings-dialog').addEventListener('close',()=>$('open-settings').setAttribute('aria-expanded',String($('settings-dialog').open)));
 $('settings-dialog').addEventListener('cancel',event=>{if(settingsPage&&!settingsWrite){event.preventDefault();settingsBack()}});
@@ -347,24 +333,17 @@ for(const [exit,back] of [['knowledge-exit','knowledge-close'],['team-exit','clo
   $(exit).onclick=()=>{$(back).click();$('settings-dialog').close()};
 }
 function setSettingsSaving(saving){
-  for(const id of ['settings-back','settings-save','settings-scope','settings-signature','use-personal','settings-tracking'])$(id).disabled=saving;
+  for(const id of ['settings-back','settings-save','settings-scope','settings-tracking'])$(id).disabled=saving;
 }
 $('settings-save').onclick=async()=>{
   if(!settingsPage||settingsWrite)return;
-  const version=settingsView,page=settingsPage,scope=$('settings-scope').value,source=settingsData[scope],composer=composerState;
-  const signaturePage=page==='signature';
-  const payload={scope,section:page,revision:source.revision,
-    signature:signaturePage?$('settings-signature').value:scopeSignature(scope),
-    use_personal:signaturePage&&scope==='personal'?$('use-personal').checked:!!source.use_personal,
-    tracking_default:signaturePage?trackingDefault(scope):$('settings-tracking').checked};
+  const version=settingsView,scope=$('settings-scope').value;
+  const payload={scope,section:'tracking',revision:settingsData[scope].revision,tracking_default:$('settings-tracking').checked};
   $('settings-error').textContent='';setSettingsSaving(true);
   try{
     settingsWrite=api('/review/settings','PUT',payload);const updated=await settingsWrite;
-    if(signaturePage&&composer&&composer===composerState&&composer.signature!==updated.effective_signature){
-      composerState.signature=updated.effective_signature;composerState.signatureOrigin=updated.personal.use_personal?'个人签名':'公司默认签名';renderComposer();
-    }
     if(version!==settingsView||!$('settings-dialog').open)return;
-    settingsData=updated;settingsBack();notify(signaturePage?'邮件签名已保存':'邮件打开追踪设置已保存');
+    settingsData=updated;settingsBack();notify('邮件打开追踪设置已保存');
   }catch(e){if(version===settingsView)$('settings-error').textContent=e.message}
   finally{settingsWrite=null;if(version===settingsView)setSettingsSaving(false)}
 };

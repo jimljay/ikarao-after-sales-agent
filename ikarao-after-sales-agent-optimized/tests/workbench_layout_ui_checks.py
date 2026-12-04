@@ -227,29 +227,26 @@ with sync_playwright() as p:
     page.evaluate("fixtureSetRole('staff')");page.locator('#open-settings').click();page.locator('#settings-dialog').wait_for(state='visible')
     assert not page.locator('#settings-knowledge').is_visible()
     assert page.locator('#settings-scope option[value="company"]').evaluate('(el)=>el.disabled')
-    assert page.locator('.directory-row:visible').count()==2 and not page.locator('#settings-save').is_visible()
+    assert page.locator('.directory-row:visible').count()==1 and not page.locator('#settings-save').is_visible()
+    assert page.locator('#to-signature,#composer-settings,#use-personal,#settings-signature').count()==0
     assert page.locator('#to-tracking-summary').inner_text()=='已关闭'
-    page.locator('#to-signature').click();assert not page.locator('#settings-scope-row').is_visible()
-    page.locator('#settings-signature').fill('Discard this template');page.keyboard.press('Escape')
-    page.locator('#to-signature').click();assert page.locator('#settings-signature').input_value()=='Demo Support'
-    page.locator('#use-personal').check();page.locator('#settings-signature').fill('Synthetic personal signature')
+    page.locator('#to-tracking').click();assert not page.locator('#settings-scope-row').is_visible()
+    page.locator('#settings-tracking').check();page.keyboard.press('Escape')
+    page.locator('#to-tracking').click();assert not page.locator('#settings-tracking').is_checked()
+    page.locator('#settings-tracking').check()
     page.evaluate("fixture.settingsConflict=true");page.locator('#settings-save').click()
     page.locator('#settings-error').get_by_text('内容已由其他同事修改',exact=False).wait_for()
-    assert page.locator('#settings-signature').input_value()=='Synthetic personal signature'
+    assert page.locator('#settings-tracking').is_checked()
     page.evaluate("fixture.settingsConflict=false");page.locator('#settings-save').click()
-    page.locator('#to-signature-summary').get_by_text('我的签名',exact=True).wait_for()
-    assert page.locator('#to-tracking-summary').inner_text()=='已关闭'
-    assert page.evaluate("!('tracking_default' in fixture.settings.personal)")
-    page.locator('#to-tracking').click();assert not page.locator('#settings-signature').is_visible()
-    assert not page.locator('#settings-tracking').is_checked();page.locator('#settings-tracking').check()
-    page.locator('#settings-save').click();page.locator('#to-tracking-summary').get_by_text('已开启',exact=True).wait_for()
-    assert page.evaluate("fixture.settings.personal.signature")=='Synthetic personal signature'
+    page.locator('#to-tracking-summary').get_by_text('已开启',exact=True).wait_for()
+    assert page.evaluate("fixture.settings.personal.signature")=='Demo Support'
     assert page.locator('#editor').input_value()=='Unsaved body goes directly to human send preview.'
-    passed('Staff directory, signature and tracking persistence, inherited tracking status, edit conflict, Escape and unsaved mail')
+    passed('Staff tracking, conflict, Escape and unsaved mail remain available with no editable signature settings')
     page.locator('#settings-close').click()
-    assert page.locator('#signature-summary').inner_text()=='Synthetic personal signature'
+    assert page.locator('#signature-summary').inner_text()=='Ikarao Team'
     page.locator('#send').click();page.locator('#confirmation').wait_for()
-    assert page.locator('#confirm-body').inner_text().endswith('Synthetic personal signature')
+    final=page.locator('#confirm-body').inner_text()
+    assert final.endswith('Ikarao Team') and final.count('Ikarao Team')==1
     page.locator('#cancel').click()
     page.locator('#my-password').click();page.locator('#profile-dialog').wait_for(state='visible')
     assert 'demo.staff' not in page.locator('#profile-info').inner_text() and '共享邮箱' in page.locator('#profile-info').inner_text()
@@ -281,24 +278,21 @@ with sync_playwright() as p:
     page.evaluate("document.querySelector('.thread').scrollTop=160")
     scroll=page.locator('.thread').evaluate('el=>el.scrollTop')
     page.locator('#open-settings').click()
-    assert page.locator('.directory-row:visible').count()==4
+    assert page.locator('.directory-row:visible').count()==3
     page.locator('#to-tracking').click();page.locator('#settings-scope').select_option('company')
     assert not page.locator('#settings-tracking').is_checked()
     page.locator('#settings-tracking').check();page.locator('#settings-save').click()
     page.locator('#directory-home').wait_for()
     assert page.evaluate("fixture.settings.company.signature==='Demo Team' && fixture.settings.company.tracking_default")
-    page.locator('#to-signature').click();page.locator('#settings-scope').select_option('company')
-    assert page.locator('#settings-signature').input_value()=='Demo Team' and not page.locator('#use-personal').is_visible()
-    page.locator('#settings-signature').fill('Company Desk');page.locator('#settings-save').click()
-    page.locator('#directory-home').wait_for()
-    assert page.evaluate("fixture.settings.company.signature==='Company Desk' && fixture.settings.personal.signature==='Synthetic personal signature'")
+    assert page.locator('#to-signature,#settings-signature,#use-personal').count()==0
+    assert page.evaluate("fixture.settings.personal.signature==='Demo Support'")
     page.locator('#settings-back').click()
     page.evaluate("document.getElementById('open-settings').click()")
     page.locator('#directory-home').wait_for()
     page.evaluate("()=>{document.getElementById('settings-close').click();document.getElementById('open-settings').click()}")
     page.locator('#directory-home').wait_for()
     page.locator('#settings-close').click()
-    passed('Administrator company tracking and company signature preserve the separate personal values')
+    passed('Administrator can change company tracking while the obsolete signature settings stay unavailable')
     page.locator('#open-settings').click();page.locator('#manage-users').click()
     page.locator('#new-user').click()
     labels=page.locator('#account-form label:visible').all_text_contents()

@@ -33,10 +33,10 @@ class TestBusinessStore(unittest.TestCase):
     def test_settings_revision_and_mailbox_isolation(self):
         self.s.put_settings('*',{'signature':'Company'},0)
         self.s.put_settings('a',{'signature':'Personal','use_personal':True},0)
-        self.assertEqual(self.s.signature('a'),'Personal');self.assertEqual(self.s.signature('b'),'Company')
+        self.assertEqual(self.s.signature('a'),'Ikarao Team');self.assertEqual(self.s.signature('b'),'Ikarao Team')
         with self.assertRaises(FeatureConflict):self.s.put_settings('*',{},0)
         other=FeatureStore(self.s.path,'other@example.com');self.assertNotEqual(other.signature('a'),'Personal')
-        reopened=FeatureStore(self.s.path,self.s.mailbox);self.assertEqual(reopened.signature('a'),'Personal')
+        reopened=FeatureStore(self.s.path,self.s.mailbox);self.assertEqual(reopened.signature('a'),'Ikarao Team')
     def test_file_plan_direct_vs_link_and_identity_binding(self):
         identifier,token=self.file()
         self.assertEqual(self.s.upload_plan('r1',[identifier],'a','https://example.com')[0]['mode'],'attachment')
@@ -182,7 +182,7 @@ class TestBusinessAPI(unittest.TestCase):
         payload={'scope':'company','revision':0,'signature':'Company'}
         self.assertEqual(self.client.put('/review/settings',headers={'Origin':'http://testserver'},json=payload).status_code,403)
         response=self.client.put('/review/settings',headers={'Origin':'http://testserver'},json={**payload,'scope':'personal','signature':'Staff','use_personal':True})
-        self.assertEqual(response.status_code,200);self.assertEqual(response.json()['effective_signature'],'Staff')
+        self.assertEqual(response.status_code,200);self.assertEqual(response.json()['effective_signature'],'Ikarao Team')
         self.assertEqual(self.client.put('/review/settings',headers={'Origin':'https://wrong.example'},json={**payload,'scope':'personal'}).status_code,403)
     def test_settings_directory_preserves_inherited_tracking_and_separate_signature(self):
         def save(scope,section,revision,signature,tracking):
@@ -191,13 +191,13 @@ class TestBusinessAPI(unittest.TestCase):
                 'use_personal':True,'tracking_default':tracking})
         self.assertEqual(save('company','tracking',0,'unused',False).status_code,200)
         reply=save('personal','signature',0,'Fixture signature',False)
-        self.assertEqual(reply.status_code,200)
-        self.assertNotIn('tracking_default',reply.json()['personal'])
+        self.assertEqual(reply.status_code,409)
+        self.assertNotIn('tracking_default',self.client.get('/review/settings',headers=test_api.HEADERS).json()['personal'])
         company=save('company','tracking',1,'unused',True)
         self.assertNotIn('signature',company.json()['company'])
         self.assertTrue(self.client.get('/review/drafts/r1/composer',headers=test_api.HEADERS).json()['tracking'])
-        saved=save('personal','tracking',1,'must not be stored',False)
-        self.assertEqual(saved.json()['effective_signature'],'Fixture signature')
+        saved=save('personal','tracking',0,'must not be stored',False)
+        self.assertEqual(saved.json()['effective_signature'],'Ikarao Team')
         self.assertFalse(saved.json()['personal']['tracking_default'])
         self.assertEqual(save('personal','signature',1,'stale',True).status_code,409)
         self.assertEqual(self.client.get('/review/settings',headers=test_api.HEADERS).json()['personal'],saved.json()['personal'])

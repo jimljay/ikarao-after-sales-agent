@@ -326,10 +326,7 @@ def prepare_supplement(client,thread_id,pending=False,expected_message_id=None):
 
 
 def send_draft(client, draft_id: str, revision: str, thread_revision: str) -> dict:
-    # Recheck the exact content and conversation at the final human click.
-    validate_send(client, draft_id, revision, thread_revision)
-    result = client.service.users().drafts().send(userId='me', body={'id': draft_id}).execute()
-    return {'message_id': result['id'], 'thread_id': result.get('threadId', '')}
+    raise ReviewConflict('请先预览带统一签名的最终邮件，再确认发送。')
 
 
 def search_threads(client, query: str = '', page_token: str = '') -> dict:

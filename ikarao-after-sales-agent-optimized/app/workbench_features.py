@@ -138,8 +138,8 @@ class FeatureStore:
         return {**(json.loads(row[0]) if row else {}), 'revision': row[1] if row else 0}
 
     def signature(self, uid):
-        company, personal = self.settings('*'), self.settings(uid)
-        return personal.get('signature', '') if personal.get('use_personal') else company.get('signature', 'Best regards,\nIkarao Team')
+        from app.mail_display import REPLY_SIGNATURE
+        return REPLY_SIGNATURE
 
     def put_settings(self, uid, values, revision):
         self._put('settings', 'user_id', uid, values, revision)

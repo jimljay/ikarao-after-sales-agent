@@ -41,13 +41,17 @@ class TestWorkbench(unittest.TestCase):
         self.data=view()
         self.gmail.list_review_drafts=MagicMock(return_value={'drafts':[self.data], 'next_page_token':''})
         self.gmail.read_review_draft=MagicMock(side_effect=lambda did:dict(self.data))
-        def edit(did, revision, body):
+        def edit(did, revision, body, options=None):
             if revision!=self.data['revision']:raise ReviewConflict('changed')
             self.data['body']=body;self.data['revision']='c'*64
+            if options:self.data.update(managed_footer=options['footer'],saved_signature=options['signature'],composer_saved=True)
             return dict(self.data)
         self.gmail.update_review_draft=MagicMock(side_effect=edit)
         self.gmail.prepare_review_send=MagicMock(side_effect=lambda *a:dict(self.data))
         self.gmail.send_review_draft=MagicMock(return_value={'message_id':'sent1','thread_id':'t1'})
+        self.gmail.prepare_review_snapshot=MagicMock(side_effect=lambda did,rev,thread,body,opts:
+            {'view':{**self.data,'body':body,'managed_footer':opts['footer']},'raw':'synthetic-preview'})
+        self.gmail.send_review_snapshot=MagicMock(return_value={'message_id':'sent1','thread_id':'t1'})
         self.gmail.read_review_thread=MagicMock(return_value=self.data)
         self.gmail.read_archived_thread=MagicMock(return_value=self.data)
         self.gmail.search_review_threads=MagicMock(return_value={'threads':[self.data], 'next_page_token':''})
@@ -82,7 +86,7 @@ class TestWorkbench(unittest.TestCase):
         found=self.client.get('/review/history?q=IKA1234',headers=test_api.HEADERS).json()
         self.assertEqual(found['total'],1)
         history=self.client.get('/review/history/t1',headers=test_api.HEADERS).json()
-        self.assertEqual(history['events'][0]['data']['after'],'Updated reply')
+        self.assertEqual(history['events'][0]['data']['after'],'Updated reply\n\nIkarao Team')
         self.assertIn('check the cable',history['events'][0]['data']['before'])
         self.gmail.send_review_draft.assert_not_called()
     def test_sending_requires_a_fresh_approval_and_explicit_confirm(self):
@@ -93,19 +97,19 @@ class TestWorkbench(unittest.TestCase):
         response=self.client.post('/review/drafts/r1/send',headers=test_api.HEADERS,json={'token':approval['token'],'confirmed':True})
         self.assertEqual(response.json()['status'],'sent')
         self.client.post('/review/drafts/r1/send',headers=test_api.HEADERS,json={'token':approval['token'],'confirmed':True})
-        self.gmail.send_review_draft.assert_called_once()
+        self.gmail.send_review_snapshot.assert_called_once()
         self.assertEqual(self.client.get('/review/history/t1',headers=test_api.HEADERS).json()['events'][0]['action'],'sent')
     def test_changed_thread_blocks_send_and_timeout_is_not_retried(self):
         approval=self.prepare().json()
-        self.gmail.prepare_review_send.side_effect=ReviewConflict('new reply')
+        self.data['thread_revision']='d'*64
         self.assertEqual(self.client.post('/review/drafts/r1/send',headers=test_api.HEADERS,json={'token':approval['token'],'confirmed':True}).status_code,409)
         self.gmail.send_review_draft.assert_not_called()
-        self.gmail.prepare_review_send.side_effect=lambda *a:dict(self.data)
-        approval=self.prepare().json();self.gmail.send_review_draft.side_effect=TimeoutError('synthetic only')
+        self.data['thread_revision']=THREAD
+        approval=self.prepare().json();self.gmail.send_review_snapshot.side_effect=TimeoutError('synthetic only')
         self.assertEqual(self.client.post('/review/drafts/r1/send',headers=test_api.HEADERS,json={'token':approval['token'],'confirmed':True}).status_code,502)
         self.assertEqual(self.prepare().status_code,409)
         self.assertEqual(self.client.post('/review/drafts/r1/send',headers=test_api.HEADERS,json={'token':approval['token'],'confirmed':True}).status_code,409)
-        self.gmail.send_review_draft.assert_called_once()
+        self.gmail.send_review_snapshot.assert_called_once()
     def test_expired_confirmation_and_send_disabled(self):
         with patch('app.operations.time.time',return_value=100):approval=self.prepare().json()
         self.assertEqual(self.client.post('/review/drafts/r1/send',headers=test_api.HEADERS,json={'token':approval['token'],'confirmed':True}).status_code,409)
@@ -141,10 +145,10 @@ class TestWorkbench(unittest.TestCase):
         response=self.client.put('/review/drafts/r1',headers=test_api.HEADERS,
             json={'revision':REV,'body':'New concise reply','body_mode':'reply'})
         self.assertEqual(response.status_code,200)
-        self.gmail.update_review_draft.assert_called_once_with('r1',REV,'New concise reply'+quote)
+        self.assertEqual(self.gmail.update_review_draft.call_args.args[2],'New concise reply\n\nIkarao Team'+quote)
         self.assertEqual(response.json()['reply_body'],'New concise reply')
         history=self.client.get('/review/history/t1',headers=test_api.HEADERS).json()
-        self.assertEqual(history['events'][0]['data']['after'],'New concise reply'+quote)
+        self.assertEqual(history['events'][0]['data']['after'],'New concise reply\n\nIkarao Team'+quote)
         self.gmail.send_review_draft.assert_not_called()
 
     def test_sources_do_not_claim_all_existing_gmail_drafts_are_ai(self):

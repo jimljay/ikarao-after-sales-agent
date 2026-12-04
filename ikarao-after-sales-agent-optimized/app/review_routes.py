@@ -316,10 +316,10 @@ async def profile(request: Request):
            'edit_drafts':True,'send_after_confirmation':os.getenv('HUMAN_SEND_ENABLED','').lower()=='true',
            'manage_accounts':False,'manage_automation':False,'manage_archive':False,
            'upload_attachments':True,'edit_customer_profiles':True,'schedule_followups':True,
-           'view_tracking':True,'edit_own_signature':True,'manage_company_signature':False}
+           'view_tracking':True,'edit_own_signature':False,'manage_company_signature':False}
     staff.update(use_product_knowledge=True,manage_product_knowledge=actor['role']=='admin')
     if actor['role']=='admin':
-        staff.update(manage_accounts=True,manage_automation=True,manage_archive=True,manage_company_signature=True)
+        staff.update(manage_accounts=True,manage_automation=True,manage_archive=True,manage_company_signature=False)
     return {'user':actor,'permissions':staff,'mailbox':services().get_settings().support_email}
 
 
@@ -475,26 +475,26 @@ async def draft(draft_id: str):
 
 
 def compose_edit(previous,payload,request):
-    body=payload.body;feature_store,options=None,None
-    quote=''
-    if payload.upload_ids is not None:
-        from app.feature_routes import compose_options
-        feature_store,options=compose_options(payload,request,previous)
-        if payload.body_mode=='full':body,quote=split_quoted_content(body)
-        signature=(payload.signature or '').strip()
-        from app.mail_display import without_footer,split_generated_signature
-        if split_generated_signature(body)[1] and body.strip().replace('\r\n','\n')==split_quoted_content(previous.get('body',''))[0].strip().replace('\r\n','\n'):
-            machine=archive().machine_signature(previous)
-            if machine:body=without_footer(body.replace('\r\n','\n'),machine)
-        while signature:
-            cleaned=without_footer(body,signature)
-            if cleaned==body:break
-            body=cleaned
-        if not body.strip():raise HTTPException(422,detail='请填写回复正文，不能只有签名。')
-        if options['footer']:body+='\n\n'+options['footer']
-    elif payload.body_mode=='reply' and previous.get('managed_footer') and not body.rstrip().endswith(previous['managed_footer']):
-        body+='\n\n'+previous['managed_footer']
-    if payload.body_mode=='reply':quote=split_quoted_content(previous['body'])[1]
+    from app.feature_routes import compose_options
+    from app.mail_display import split_generated_signature, without_footer, without_composer_signoff
+    body, quote = split_quoted_content(payload.body)
+    if payload.body_mode=='reply':
+        original_quote = split_quoted_content(previous['body'])[1]
+        if quote != original_quote:
+            quote += original_quote
+    # Remove the saved composer block by exact suffix, including old upload
+    # links. The composer rebuilds those links from the actual attachment list.
+    body = without_footer(body,previous.get('managed_footer',''))
+    if split_generated_signature(body)[1]:
+        machine = archive().machine_signature(previous)
+        if machine:
+            body = without_footer(body,machine)
+    body=without_footer(body,previous.get('saved_signature',''))
+    body=without_composer_signoff(body)
+    if not body.strip():
+        raise HTTPException(422,detail='请填写回复正文，不能只有签名。')
+    feature_store, options = compose_options(payload,request,previous)
+    body = body.rstrip()+'\n\n'+options['footer']
     body+=quote
     if len(body)>200000:raise HTTPException(422,detail='完整草稿过长，请在 Gmail 中编辑。')
     return body,feature_store,options
@@ -509,8 +509,8 @@ async def edit(draft_id: str, payload: Edit, request: Request):
         # New UI edits the authored reply. Preserve the exact quoted suffix
         # server-side; never trust a browser-provided hidden history block.
         body,feature_store,options=compose_edit(previous,payload,request)
-        value = await gmail('update_review_draft', draft_id, payload.revision, body, options) if options is not None else await gmail('update_review_draft', draft_id, payload.revision, body)
-        if feature_store:await asyncio.to_thread(feature_store.attach,draft_id,payload.upload_ids)
+        value = await gmail('update_review_draft', draft_id, payload.revision, body, options)
+        if payload.upload_ids is not None:await asyncio.to_thread(feature_store.attach,draft_id,payload.upload_ids)
         evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'])
         await asyncio.to_thread(archive().save_thread, value)
         await asyncio.to_thread(archive().event, value['thread_id'], draft_id, 'edited',
@@ -566,6 +566,8 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
                                result['draft_reply'], count=1, flags=re.S)
         if customer_body.lstrip().startswith('[INTERNAL NOTE') or not customer_body.strip():
             raise HTTPException(502, detail='回复含有未能分离的内部备注，请人工处理。原草稿未修改。')
+        from app.mail_display import generated_reply_body
+        customer_body=generated_reply_body(customer_body)
         from app.reply_quality import target_language
         if draft_readiness_error(customer_body,target_language(ctx.get('turns',[]),payload.reply_language)):
             raise HTTPException(502, detail='模型只生成了简短备注、签名或混入内部文字，未将其作为完成的草稿保存。请重试。')
@@ -601,31 +603,28 @@ def require_send():
 async def prepare(draft_id: str, payload: Prepare, request: Request):
     require_send()
     async with writer():
-        snapshot=None
-        if payload.body is not None:
-            previous=await gmail('read_review_draft',draft_id)
-            if previous['revision']!=payload.revision or previous['thread_revision']!=payload.thread_revision:
-                raise HTTPException(409,detail='草稿或对话已修改，请刷新后审核。')
-            body,_,options=compose_edit(previous,payload,request)
-            snapshot=await gmail('prepare_review_snapshot',draft_id,payload.revision,payload.thread_revision,body,options)
-            snapshot['view']=await draft_details(snapshot['view'],explicit_preview=True)
-            preview_evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'])
-            snapshot['view'].update(preview_evidence)
-            view=snapshot['view']
-        else:
-            view = await gmail('prepare_review_send', draft_id, payload.revision, payload.thread_revision)
-            if await asyncio.to_thread(archive().legacy_preview,view) is not None:
+        previous=await gmail('read_review_draft',draft_id)
+        if previous['revision']!=payload.revision or previous['thread_revision']!=payload.thread_revision:
+            raise HTTPException(409,detail='草稿或对话已修改，请刷新后审核。')
+        if payload.body is None:
+            if await asyncio.to_thread(archive().legacy_preview,previous) is not None:
                 raise HTTPException(409,detail='已识别旧机器占位草稿，请先查看新回复或填写正文再预览。')
+            payload=payload.model_copy(update={'body':previous['body'],'body_mode':'full'})
+        body,_,options=compose_edit(previous,payload,request)
+        snapshot=await gmail('prepare_review_snapshot',draft_id,payload.revision,payload.thread_revision,body,options)
+        view=snapshot['view']=await draft_details(snapshot['view'],explicit_preview=True)
+        view['signature_policy']='fixed-team-v1'
+        preview_evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'])
+        view.update(preview_evidence)
         await require_reply_allowed(view)
         main = services()
         approval = await asyncio.to_thread(main.get_operations().prepare_human_send,
-            main.get_settings().support_email, draft_id, payload.revision, payload.thread_revision,snapshot is not None)
+            main.get_settings().support_email, draft_id, payload.revision, payload.thread_revision,True)
         if not approval:
             raise HTTPException(409, detail='这份草稿已发送或发送结果尚待确认，请先核查发送记录。')
         await asyncio.to_thread(users().bind_approval, approval['token'], request.state.actor['id'])
-        if snapshot is not None:
-            from app.feature_routes import store
-            await asyncio.to_thread(store().put_preview,approval['token'],draft_id,request.state.actor['id'],snapshot,payload.upload_ids,approval['expires_at'])
+        from app.feature_routes import store
+        await asyncio.to_thread(store().put_preview,approval['token'],draft_id,request.state.actor['id'],snapshot,payload.upload_ids,approval['expires_at'])
     return {'token': approval['token'], 'expires_at': approval['expires_at'],
             'mailbox': main.get_settings().support_email, 'draft': view}
 
@@ -645,19 +644,20 @@ async def send(draft_id: str, payload: Confirm, request: Request):
             return {'status': 'sent', 'receipt': approval['receipt'], 'duplicate_click': True}
         # Validation errors are known to occur before a Gmail write.
         from app.feature_routes import store as feature_store, conflict
-        intent=None
         source_revision=approval.get('source_revision',approval['revision'])
         try:
-            if approval.get('content_preview'):
-                intent=conflict(feature_store().preview,payload.token,draft_id,request.state.actor['id'])
-                fresh=await gmail('read_review_draft',draft_id)
-                if fresh['revision']!=source_revision or fresh['thread_revision']!=approval['thread_revision'] or fresh['stale']:
-                    raise HTTPException(409,detail='预览后邮件或草稿已有变化，已停止发送，请重新审核。')
-                if intent['upload_ids'] is not None:
-                    conflict(feature_store().upload_plan,draft_id,intent['upload_ids'],request.state.actor['id'],str(request.base_url))
-                from app.review_mail import validate_view
-                view=validate_view(intent['view'])
-            else:view = await gmail('prepare_review_send', draft_id, approval['revision'], approval['thread_revision'])
+            if not approval.get('content_preview'):
+                raise HTTPException(409,detail='签名规则已更新，请重新预览后发送。')
+            intent=conflict(feature_store().preview,payload.token,draft_id,request.state.actor['id'])
+            fresh=await gmail('read_review_draft',draft_id)
+            if fresh['revision']!=source_revision or fresh['thread_revision']!=approval['thread_revision'] or fresh['stale']:
+                raise HTTPException(409,detail='预览后邮件或草稿已有变化，已停止发送，请重新审核。')
+            if intent['upload_ids'] is not None:
+                conflict(feature_store().upload_plan,draft_id,intent['upload_ids'],request.state.actor['id'],str(request.base_url))
+            from app.review_mail import validate_view
+            view=validate_view(intent['view'])
+            if view.get('signature_policy')!='fixed-team-v1':
+                raise HTTPException(409,detail='签名规则已更新，请重新预览后发送。')
         except BaseException:
             await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'blocked')
             raise
@@ -666,10 +666,9 @@ async def send(draft_id: str, payload: Confirm, request: Request):
             async with main.draft_create_lock(view['thread_id']):
                 await require_reply_allowed(view)
                 # Links/pixel become usable only at this authenticated final click.
-                if intent:await asyncio.to_thread(feature_store().activate_selection,draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
-                else:await asyncio.to_thread(feature_store().activate,draft_id)
+                await asyncio.to_thread(feature_store().activate_selection,draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
                 sending=True
-                receipt = await gmail('send_review_snapshot',draft_id,source_revision,approval['thread_revision'],intent['raw']) if intent else await gmail('send_review_draft', draft_id, approval['revision'], approval['thread_revision'])
+                receipt = await gmail('send_review_snapshot',draft_id,source_revision,approval['thread_revision'],intent['raw'])
         except BaseException:
             await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'unknown' if sending else 'blocked')
             if not sending:
@@ -680,9 +679,9 @@ async def send(draft_id: str, payload: Confirm, request: Request):
         # record still blocks retries. Never convert a known success into a retry.
         try:
             await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'sent', receipt)
-            if intent:await asyncio.to_thread(feature_store().discard_preview,payload.token,request.state.actor['id'])
-            if intent and intent['upload_ids'] is not None:await asyncio.to_thread(feature_store().attach,draft_id,intent['upload_ids'])
-            if not intent or view.get('tracking_enabled'):await asyncio.to_thread(feature_store().activate,draft_id,receipt.get('message_id',''))
+            await asyncio.to_thread(feature_store().discard_preview,payload.token,request.state.actor['id'])
+            if intent['upload_ids'] is not None:await asyncio.to_thread(feature_store().attach,draft_id,intent['upload_ids'])
+            if view.get('tracking_enabled'):await asyncio.to_thread(feature_store().activate,draft_id,receipt.get('message_id',''))
             pending=await asyncio.to_thread(feature_store().followup,view['thread_id'])
             if pending.get('state')=='scheduled':
                 try:await asyncio.to_thread(feature_store().put_followup,view['thread_id'],{**pending,'state':'done'},pending['revision'])

@@ -42,7 +42,7 @@ class SettingsEdit(BaseModel):
     revision:int=Field(ge=0)
     scope:str=Field(pattern='^(personal|company)$')
     section:Literal['signature','tracking'] | None = None
-    signature:str=Field(max_length=2000)
+    signature:str=Field(default="",max_length=2000)
     use_personal:bool=False
     tracking_default:bool=True
 
@@ -50,7 +50,10 @@ class SettingsEdit(BaseModel):
 @router.get('/settings')
 async def settings(request:Request):
     s=store()
-    return {'personal':s.settings(actor(request)),'company':s.settings('*'),'effective_signature':s.signature(actor(request))}
+    def tracking_settings(uid):
+        return {k:v for k,v in s.settings(uid).items() if k in ('revision','tracking_default')}
+    return {'personal':tracking_settings(actor(request)),'company':tracking_settings('*'),
+            'effective_signature':s.signature(actor(request)),'signature_fixed':True}
 
 
 @router.delete('/send-previews/{token}')
@@ -156,18 +159,16 @@ async def retry_attachments(thread_id:str,payload:review.AutoDraftConsent):
 async def edit_settings(payload:SettingsEdit,request:Request):
     if payload.scope=='company':review.administrator(request)
     s=store();uid='*' if payload.scope=='company' else actor(request)
-    values=payload.model_dump(include={'signature','use_personal','tracking_default'})
-    if payload.section:
-        # Preserve absent keys as well as stored values. An absent tracking
-        # preference continues to follow the company default for future drafts.
-        previous=s.settings(uid)
-        if previous.pop('revision')!=payload.revision:
-            raise HTTPException(409,detail='内容已由其他同事修改，请重新打开后保存。')
-        keys=('tracking_default',) if payload.section=='tracking' else ('signature','use_personal')
-        previous.update({key:values[key] for key in keys})
-        values=previous
-    conflict(s.put_settings,uid,values,payload.revision)
-    s.audit(actor(request),'tracking_settings' if payload.section=='tracking' else 'signature_settings',uid)
+    if payload.section=='signature':
+        raise HTTPException(409,detail='对客签名统一为 Ikarao Team。')
+    previous=s.settings(uid)
+    if previous.pop('revision')!=payload.revision:
+        raise HTTPException(409,detail='内容已由其他同事修改，请重新打开后保存。')
+    if 'tracking_default' not in payload.model_fields_set:
+        return await settings(request)
+    previous['tracking_default']=payload.tracking_default
+    conflict(s.put_settings,uid,previous,payload.revision)
+    s.audit(actor(request),'tracking_settings',uid)
     return await settings(request)
 
 
@@ -183,9 +184,9 @@ async def composer(draft_id:str,request:Request):
     saved_ids=set(view.get('managed_upload_ids',[]))
     # Merely opening a draft never restores abandoned, unsaved uploads.
     rows=[r for r in s.uploads(draft_id,actor(request)) if r['id'] in saved_ids]
-    return {'uploads':rows,'signature':view.get('saved_signature','') if view.get('composer_saved') else s.signature(actor(request)),
+    return {'uploads':rows,'signature':s.signature(actor(request)),
             'tracking':view.get('tracking_enabled',False) if view.get('composer_saved') else prefs.get('tracking_default',s.settings('*').get('tracking_default',True)),
-            'footer':view.get('managed_footer',''),'tracking_status':s.tracking_status(draft_id)}
+            'footer':s.signature(actor(request)),'tracking_status':s.tracking_status(draft_id)}
 
 
 @router.post('/drafts/{draft_id}/uploads')
@@ -307,15 +308,17 @@ async def pixel(token:str,request:Request):
 def compose_options(payload,request,previous):
     s=store()
     original_size=sum(int(r.get('size',0)) for r in previous.get('attachments',[]) if not r.get('managed_id'))
-    rows=conflict(s.upload_plan,previous['id'],payload.upload_ids,actor(request),str(request.base_url),original_size)
-    signature=(payload.signature or '').strip()
-    parts=[signature] if signature else []
+    ids = payload.upload_ids if payload.upload_ids is not None else previous.get('managed_upload_ids',[])
+    rows=conflict(s.upload_plan,previous['id'],ids,actor(request),str(request.base_url),original_size)
+    signature=s.signature(actor(request))
+    parts=[]
     links=[r for r in rows if r['mode']=='link']
     if links:
         parts.append('Files (download links valid for 30 days):\n'+'\n'.join(r['filename']+': '+r['url'] for r in links))
-    footer='\n\n'.join(parts)
+    footer='\n\n'.join([*parts,signature])
     pixel_url=''
-    if payload.tracking:
+    tracking = payload.tracking if payload.upload_ids is not None else previous.get('tracking_enabled',False)
+    if tracking:
         token=s.track(previous['id'])['token']
         pixel_url=str(request.base_url).rstrip('/')+'/review/public/opens/'+token+'.gif'
     return s,{'footer':footer,'signature':signature,'pixel':pixel_url,'uploads':[{**r,'path':str(s.folder/r['id'])} for r in rows]}

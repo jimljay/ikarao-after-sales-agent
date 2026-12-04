@@ -103,12 +103,12 @@ class SignatureMime(unittest.TestCase):
     setUp=test_workbench.TestReviewMime.setUp
     def test_legacy_machine_signature_one_selected_footer_in_final_mime(self):
         old='我们已经收到照片。\n\n祝好，\nIkarao 客户支持团队'
-        footer='Best regards,\ncpy'
+        footer='Ikarao Team'
         del self.message['Cc'];del self.message['Bcc']
         self.message.get_body(('plain',)).set_content(old)
         self.raw['message']['raw']=base64.urlsafe_b64encode(self.message.as_bytes()).decode()
         view=read_draft(self.g,'r1')
-        payload=SimpleNamespace(upload_ids=[],body=old,body_mode='reply',signature=footer)
+        payload=SimpleNamespace(upload_ids=[],body=old,body_mode='reply',signature='Best regards,\ncpy')
         opts={'footer':footer,'signature':footer,'uploads':[],'pixel':''}
         with tempfile.TemporaryDirectory() as temp:
             archive=ReviewArchive(str(Path(temp)/'audit.db'))
@@ -124,7 +124,7 @@ class SignatureMime(unittest.TestCase):
                 mime=BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(sent))
                 for typ in ['plain','html']:
                     authored=mime.get_body((typ,)).get_content()
-                    self.assertNotIn('客户支持团队',authored);self.assertEqual(authored.count('cpy'),1)
+                    self.assertNotIn('客户支持团队',authored);self.assertNotIn('cpy',authored);self.assertEqual(authored.count(footer),1)
                 archive.event(view['thread_id'],view['id'],'edited',{'reply_body':old})
                 self.assertIn('Ikarao 客户支持团队',review_routes.compose_edit(view,payload,None)[0])
                 payload.body='The reference code ends in cpy'

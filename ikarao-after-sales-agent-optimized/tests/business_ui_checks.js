@@ -30,33 +30,34 @@ async function openDraft(extra={}){
   context.view={...initial,...extra};run(`status={mailbox:'support@example.com',send_enabled:true,user:{id:'staff1',name:'Staff',role:'staff'}};tab='drafts';showDraft(view)`);await tick();await tick();
 }
 (async()=>{
-  handler=async(url)=>url.endsWith('/composer')?{uploads:[],signature:'Best regards,\nSynthetic Team',tracking:true}:{};
+  handler=async(url)=>url.endsWith('/composer')?{uploads:[],signature:'Ikarao Team',tracking:true}:{};
   await openDraft();
-  assert.equal(run('dirty()'),true,'signature/tracking edits can be explicitly saved or sent directly');
+  assert.equal(run('dirty()'),true,'tracking edits can be explicitly saved or sent directly');
   assert.equal(element('send').disabled,false);
-  assert.ok(element('signature-preview').textContent.includes('Synthetic Team'));
-  assert.equal(element('signature-summary').textContent,'Best regards, Synthetic Team');
+  assert.equal(element('signature-summary').textContent,'Ikarao Team');
   // Preview captures current edits without a hidden Save or any send request.
   element('editor').value='Unsaved text to send directly';element('editor').oninput();
-  handler=async(url,method,body)=>url.endsWith('/prepare-send')?{token:'a'.repeat(32),draft:{...initial,body:body.body+'\n\n'+body.signature}}:{};
+  handler=async(url,method,body)=>url.endsWith('/prepare-send')?{token:'a'.repeat(32),draft:{...initial,body:body.body+'\n\nIkarao Team'}}:{};
   await element('send').onclick();
   assert.ok(calls.at(-1).url.endsWith('/prepare-send'));
   assert.equal(calls.at(-1).body.body,'Unsaved text to send directly');
+  assert.equal(Object.hasOwn(calls.at(-1).body,'signature'),false);
   assert.equal(calls.filter(c=>c.method==='PUT').length,0);
   assert.equal(element('editor').value,'Unsaved text to send directly');
   assert.equal(element('confirmation').open,true);
-  assert.equal(element('confirm-body').textContent,'Unsaved text to send directly\n\nBest regards,\nSynthetic Team');
+  assert.equal(element('confirm-body').textContent,'Unsaved text to send directly\n\nIkarao Team');
   await element('cancel').onclick();
   assert.ok(calls.at(-1).url.includes('/send-previews/'));
   assert.equal(calls.at(-1).method,'DELETE');
   assert.equal(run('selected.reply_body'),initial.body);
   assert.equal(calls.some(c=>c.url.endsWith('/send')),false);
   element('editor').value=initial.body;element('editor').oninput();
-  handler=async(url,method,body)=>({ ...initial,body:body.body+'\n\n'+body.signature,reply_body:body.body,managed_footer:body.signature,saved_signature:body.signature,tracking_enabled:body.tracking,revision:'c'.repeat(64),knowledge_references:[{id:'server-saved-reference',product:'Synthetic',label:'Saved source',value:'Confirmed'}]});
+  handler=async(url,method,body)=>({ ...initial,body:body.body+'\n\nIkarao Team',reply_body:body.body,managed_footer:'Ikarao Team',saved_signature:'Ikarao Team',tracking_enabled:body.tracking,revision:'c'.repeat(64),knowledge_references:[{id:'server-saved-reference',product:'Synthetic',label:'Saved source',value:'Confirmed'}]});
   assert.equal(await run('save()'),true);
   assert.equal(calls.filter(r=>r.method==='PUT').length,1);
   assert.deepEqual(calls.at(-1).body.upload_ids,[]);
   assert.equal(calls.at(-1).body.tracking,true);
+  assert.equal(Object.hasOwn(calls.at(-1).body,'signature'),false);
   assert.equal(run('dirty()'),false);assert.equal(element('send').disabled,false);
   assert.equal(run('selected.knowledge_references[0].id'),'server-saved-reference','saved server references take precedence over an unsaved preview');
   assert.equal(calls.some(r=>r.url.endsWith('/send')),false);
@@ -64,12 +65,12 @@ async function openDraft(extra={}){
   // Absence of saved server evidence must clear locally adopted preview metadata.
   run("selected={...selected,knowledge_references:[{id:'local-preview'}],erp_evidence:{status:'ready',orders:[]}};");
   element('editor').value=initial.body+'\nEdited after adopting preview.';
-  handler=async(url,method,body)=>({...initial,reply_body:body.body,body:body.body,saved_signature:body.signature,tracking_enabled:body.tracking,revision:'e'.repeat(64)});
+  handler=async(url,method,body)=>({...initial,reply_body:body.body,body:body.body,saved_signature:'Ikarao Team',tracking_enabled:body.tracking,revision:'e'.repeat(64)});
   assert.equal(await run('save()'),true);
   assert.equal(run('selected.knowledge_references'),undefined);
   assert.equal(run('selected.erp_evidence'),undefined);
   // Restore the saved baseline used by the discard checks below.
-  handler=async(url)=>url.endsWith('/composer')?{uploads:[],signature:'',tracking:false}:{};
+  handler=async(url)=>url.endsWith('/composer')?{uploads:[],signature:'Ikarao Team',tracking:false}:{};
   await openDraft({composer_saved:true,saved_signature:'',tracking_enabled:false});
 
   // Changing mail discards unsaved edits/attachments; it never auto-saves.
@@ -78,7 +79,7 @@ async function openDraft(extra={}){
   assert.equal(calls.filter(r=>r.method==='PUT').length,writes);
 
   // Background rewrite requires adopting the comparison before any edit changes.
-  handler=async(url)=>url.endsWith('/composer')?{uploads:[],signature:'',tracking:false}:url.endsWith('/rewrite-jobs')?{id:'rw_test'}:
+  handler=async(url)=>url.endsWith('/composer')?{uploads:[],signature:'Ikarao Team',tracking:false}:url.endsWith('/rewrite-jobs')?{id:'rw_test'}:
      {status:'complete',stage:'Complete',result:{body:'A new full reply for the customer.',internal_summary:'Synthetic'}};
   await openDraft({composer_saved:true,saved_signature:'',tracking_enabled:false});
   element('editor').value='Keep my unsaved draft text.';
@@ -96,8 +97,8 @@ async function openDraft(extra={}){
   assert.equal(element('editor').value,before);assert.ok(element('save-state').textContent.includes('限流'));
   assert.equal(calls.some(r=>r.url.endsWith('/send')),false);
 
-  // Staff sees their own signature, with company editing disabled.
-  handler=async()=>({personal:{revision:0},company:{revision:0},effective_signature:'Team'});
+  // Staff can edit personal tracking only.
+  handler=async()=>({personal:{revision:0},company:{revision:0},effective_signature:'Ikarao Team'});
   await element('open-settings').onclick();
   assert.equal(element('settings-dialog').open,true);
   assert.equal(element('settings-scope').querySelector('[value="company"]').disabled,true);
@@ -105,7 +106,7 @@ async function openDraft(extra={}){
   // Replied mail has a direct supplement action. Opening it never calls a model.
   const beforeSupplement=calls.length;
   handler=async(url)=>url.endsWith('/supplement')?{draft:{...initial,body:'',reply_body:'',manual_supplement:true}}:
-      url.endsWith('/composer')?{uploads:[],signature:'',tracking:false}:{events:[]};
+      url.endsWith('/composer')?{uploads:[],signature:'Ikarao Team',tracking:false}:{events:[]};
   run("tab='mail';showReplied({...view,revision:undefined,turns:[...view.turns,{is_support:true,body:'Already sent answer.'}]})");
   await tick();assert.equal(element('supplement-reply').classList.contains('hidden'),false);
   await element('supplement-reply').onclick();await tick();await tick();
@@ -114,17 +115,23 @@ async function openDraft(extra={}){
   element('editor').value='An additional clarification.';element('editor').oninput();
   assert.equal(element('send').disabled,false);
   assert.equal(calls.slice(beforeSupplement).some(c=>c.url.includes('/rewrite-jobs')||c.url.includes('/followup')),false);
+  handler=async(url,method,body)=>url.endsWith('/prepare-send')?{token:'supplement',draft:{...initial,body:body.body+'\n\nIkarao Team'}}:{};
+  await element('send').onclick();
+  assert.equal(element('confirm-body').textContent,'An additional clarification.\n\nIkarao Team');
+  assert.equal(Object.hasOwn(calls.at(-1).body,'signature'),false);
+  assert.equal(element('final-send').disabled,true);
+  await element('cancel').onclick();
   assert.equal(html.includes('data-tab="followups"'),false);
 
   // The confirmation must show the API's exact final body, including a human-edited legacy closing.
-  const manual='已经核对您的资料。\n\n小林（手写备注）',personalSignature='此致\n合成客服';
-  handler=async(url,method,body)=>url.endsWith('/composer')?{uploads:[],signature:personalSignature,tracking:false}:
-    url.endsWith('/prepare-send')?{token:'signature-preview',draft:{...initial,body:body.body+'\n\n'+personalSignature}}:{};
-  await openDraft({body:manual,reply_body:manual,composer_saved:true,saved_signature:personalSignature});
+  const manual='已经核对您的资料。\n\n小林（手写备注）',fixedSignature='Ikarao Team';
+  handler=async(url,method,body)=>url.endsWith('/composer')?{uploads:[],signature:fixedSignature,tracking:false}:
+    url.endsWith('/prepare-send')?{token:'signature-preview',draft:{...initial,body:body.body+'\n\n'+fixedSignature}}:{};
+  await openDraft({body:manual,reply_body:manual,composer_saved:true,saved_signature:fixedSignature});
   assert.equal(element('editor').value,manual);
-  assert.equal(element('signature-summary').textContent,'此致 合成客服');
+  assert.equal(element('signature-summary').textContent,'Ikarao Team');
   element('editor').value=manual+'，已修改';
-  await element('send').onclick();assert.equal(element('confirm-body').textContent,manual+'，已修改\n\n'+personalSignature);
+  await element('send').onclick();assert.equal(element('confirm-body').textContent,manual+'，已修改\n\n'+fixedSignature);
   await element('cancel').onclick();assert.equal(element('editor').value,manual+'，已修改');
   // Video can be viewed in place, and filename markup remains escaped.
   handler=async()=>({kind:'video',filename:'<video>.mp4',url:'/review/uploads/example/video'});

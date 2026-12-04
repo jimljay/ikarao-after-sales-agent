@@ -234,7 +234,9 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
     if result.get("processing_error"):
         raise RuntimeError("model_generation_failed")
     from app.reply_quality import draft_readiness_error
-    problem = draft_readiness_error(result.get('draft_reply', ''), reply_language)
+    from app.mail_display import generated_reply_body
+    result['draft_reply']=generated_reply_body(result.get('draft_reply', ''))
+    problem = draft_readiness_error(result['draft_reply'], reply_language)
     if problem:
         raise RuntimeError(problem)
     # Do not attach an outdated reply after a customer/support reply arrives.

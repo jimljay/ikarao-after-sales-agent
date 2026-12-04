@@ -14,11 +14,7 @@ description: Production-grade Ikarao general after-sales SOP covering all Top 8 
   - Independent Store / Yanwen / General (`YT...`, etc.): `https://www.track123.com/track?trackNos=<TRACKING_NO>`
   - Amazon MCF / Replacement (`TBA...`): `https://www.swiship.com/track?id=<TRACKING_NO>`
 - **Support Phone**: `+1 302 367 7033`
-- **Standard Sign-off**:
-  ```text
-  Best regards,
-  Ikarao Team
-  ```
+- Generate the reply body only. The workbench adds the fixed signature.
 
 ---
 
@@ -138,8 +134,6 @@ Once we receive it, we'll forward it to our Technical Team for further analysis.
 
 Thank you for your patience and cooperation!
 
-Best regards,
-Ikarao Team
 ```
 
 ### Template B: Microphone Charging Slot-Swap Test
@@ -156,8 +150,6 @@ To help us determine whether the issue is with the microphone or the charging sl
 
 Please let us know the result and we'll be glad to help with the next steps.
 
-Best regards,
-Ikarao Team
 ```
 
 ### Template C: Firmware Error 904
@@ -175,6 +167,4 @@ Error 904 typically occurs due to an unstable network connection or when other a
 
 If the same error persists after trying these steps, please reply with your Device Serial Number (SN) and a photo of the error screen so our Technical Team can investigate further.
 
-Best regards,
-Ikarao Team
 ```

@@ -88,8 +88,6 @@ If you still cannot complete the activation after trying, please feel free to co
 
 Thank you for your understanding and patience.
 
-Best regards,
-Ikarao Team
 Quick Start Guide: https://drive.google.com/file/d/1qLfyVQU84D_vlVWdm2HUSqCyXhVEm09V/view?usp=drive_link
 Contact Us: +1 302 367 7033
 ```
@@ -111,6 +109,4 @@ Once we receive these details, we'll forward your case to KaraFun for further ve
 
 Thank you for your patience and cooperation!
 
-Best regards,
-Ikarao Team
 ```

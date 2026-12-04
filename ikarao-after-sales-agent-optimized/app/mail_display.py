@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+REPLY_SIGNATURE = 'Ikarao Team'
+
 _HEADERS = [
     r'^[ \t]*On[ \t]+[^\n]{1,300}(?:\n[^\n]{0,160}){0,2}?[ \t]+wrote:[ \t]*$',
     r'^[ \t]*Am[ \t]+[^\n]{1,400}\bschrieb\b[^\n]{0,200}:[ \t]*$',
@@ -74,11 +76,71 @@ _BRAND_FOOTER = re.compile(
     r'[ \t.。!！]*\s*\Z',re.I)
 
 
+# On model output a standalone closing paragraph may include a personal name.
+# Match a conventional valediction, never a mid-sentence mention or quoted text.
+_CLOSING = (r'best regards|kind regards|warm regards|regards|sincerely|best wishes|'
+            r'cordialement|bien cordialement|mit freundlichen grüßen|saludos(?: cordiales)?|'
+            r'attentamente|cordiali saluti|atenciosamente|met vriendelijke groet|'
+            r'敬具|敬上|祝好|此致(?:[，,]?\s*敬礼)?|顺祝商祺|감사합니다')
+_CLOSING_BLOCK = re.compile(
+    r'(?:^|\r?\n[ \t]*\r?\n)[ \t]*(?:' + _CLOSING + r')'
+    r'(?:(?:[ \t,，.。!！]*\r?\n[ \t]*|[ \t]*[,，][ \t]*)'
+    r'[^\W\d_][\w \t.\x27’&-]{0,59})?[ \t,，.。!！]*\Z', re.I)
+_TRANSLATED_TEAM = re.compile(
+    r'(?:^|\r?\n)[ \t]*(?:(?:l[\x27’])?(?:équipe|equipo|equipe|team|squadra) '
+    r'(?:(?:de |di |da )?(?:support|soporte|assistenza|atendimento) )?(?:de |di |da )?ikarao|'
+    r'ikarao[ \t-]*(?:サポートチーム|チーム|고객 지원팀|팀|团队|團隊|客服|'
+    r'kundendienst|kundenservice|supportteam|team))[ \t.。!！]*\Z', re.I)
+_MANUAL_SIGNOFF = re.compile(
+    r'\r?\n[ \t]*\r?\n(?:best regards|kind regards|warm regards|sincerely|cordialement|'
+    r'mit freundlichen grüßen|saludos cordiales)[ \t,，]*\r?\n'
+    r'(?P<name>[^\W\d_]+(?:[ \t-][^\W\d_]+){0,3})[ \t]*\Z', re.I)
+
+
+def without_named_signoff(body):
+    # Narrower than the model cleaner: in hand-authored mail preserve free
+    # prose, even when a name or team is mentioned on its last line.
+    match = _MANUAL_SIGNOFF.search(body.rstrip())
+    if match:
+        words = match['name'].replace('-', ' ').split()
+        if len(words)==1 or all(word[0].isupper() for word in words):
+            return body[:match.start()].rstrip()
+    return body
+
+
+def without_composer_signoff(body):
+    # Pasted drafts can contain several copies of the standard sign-off.
+    # Preserve the original authored bytes up to the first removed line.
+    lines = body.rstrip().splitlines(keepends=True)
+    end = len(lines)
+    while end and lines[end-1].strip().casefold() == REPLY_SIGNATURE.casefold():
+        end -= 1
+        if end and re.fullmatch(r'(?:'+_CLOSING+r')[ \t,，.。!！]*', lines[end-1].strip(), re.I):
+            end -= 1
+        while end and not lines[end-1].strip():
+            end -= 1
+    if end != len(lines):
+        body = ''.join(lines[:end]).rstrip()
+    return without_named_signoff(body)
+
+
 def split_generated_signature(body):
-    match=_BRAND_FOOTER.search(body)
+    matches = [m for pattern in (_BRAND_FOOTER, _CLOSING_BLOCK, _TRANSLATED_TEAM)
+               if (m := pattern.search(body.rstrip()))]
+    match = min(matches, key=lambda m: m.start()) if matches else None
     if not match:
         return body,''
     return body[:match.start()].rstrip(),body[match.start():].strip()
+
+
+def generated_reply_body(text):
+    authored, quote = split_quoted_content(text)
+    if not authored or authored.lstrip().startswith('>'):
+        return text
+    body, footer = split_generated_signature(authored)
+    if not body and footer.strip() in {'감사합니다', '감사합니다.'}:
+        return text
+    return body + quote
 
 
 def without_footer(body,footer):

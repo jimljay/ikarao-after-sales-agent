@@ -113,8 +113,8 @@ class ReviewArchive:
                 AND action IN ('generated','edited') ORDER BY created_at DESC LIMIT 1""",(view['thread_id'],view['id'])).fetchone()
         if not row or row['action']!='generated':return ''
         recorded=json.loads(row['data']).get('draft_reply','').strip().replace('\r\n','\n')
-        original=view.get('body','').strip().replace('\r\n','\n')
-        return footer if original==recorded else ''
+        recorded_body=split_quoted_content(recorded)[0].strip()
+        return footer if body==recorded_body else ''
 
     def draft_evidence(self,draft_id):
         """Only committed generations/saves describe the saved Gmail draft."""
