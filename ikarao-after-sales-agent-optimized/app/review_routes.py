@@ -9,7 +9,7 @@ import os
 import re
 import uuid
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit, quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -753,6 +753,22 @@ async def mailbox(state: Literal['pending', 'replied', 'all', 'notice','no_reply
             'sync':await asyncio.to_thread(archive.status)}
 
 
+ExportMessageId = Annotated[str, Field(min_length=1, max_length=128)]
+ExportSnapshot = Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')]
+
+
+class ExplicitMessages(BaseModel):
+    model_config = {'extra': 'forbid'}
+    kind: Literal['explicit']
+    message_ids: list[ExportMessageId] = Field(max_length=100000)
+
+
+class AllMatchingMessages(BaseModel):
+    model_config = {'extra': 'forbid'}
+    kind: Literal['all']
+    excluded_message_ids: list[ExportMessageId] = Field(default_factory=list, max_length=100000)
+
+
 class HistoryExport(BaseModel):
     model_config={'extra':'forbid'}
     state: Literal['all','notice','no_reply']='all'
@@ -760,21 +776,47 @@ class HistoryExport(BaseModel):
     scope: Literal['archive','recent']='archive'
     q: str=Field(default='',max_length=500)
 
+    selection: Annotated[ExplicitMessages | AllMatchingMessages, Field(discriminator='kind')] = Field(
+        default_factory=lambda: AllMatchingMessages(kind='all'))
+    snapshot: ExportSnapshot | None = None
+
+    def filters(self):
+        from app.mail_export import MessageSelection
+        selected = self.selection
+        ids = selected.message_ids if isinstance(selected, ExplicitMessages) else selected.excluded_message_ids
+        return self.state, self.q, self.scope, self.mode, MessageSelection(selected.kind, frozenset(ids)), self.snapshot
+
+
+@api.get('/mailbox/export-messages')
+async def export_messages(response: Response, state: Literal['all','notice','no_reply']='all', q: str=Query('',max_length=500),
+                          scope: Literal['archive','recent']='archive', mode: Literal['messages','conversations']='messages',
+                          offset: int=Query(0,ge=0), limit: int=Query(100,ge=1,le=200),
+                          snapshot: ExportSnapshot | None=None):
+    from app.mail_export_jobs import message_page
+    from app.mail_sync import store
+    response.headers['Cache-Control'] = 'no-store'
+    return await asyncio.to_thread(message_page, store(), state, q, scope, mode, offset, limit, snapshot)
+
 
 @api.post('/mailbox/export')
 async def export_mailbox(payload:HistoryExport):
     from app.mail_export import export_response
     from app.mail_sync import store
-    return await asyncio.to_thread(export_response,store(),payload.state,payload.q,payload.scope,payload.mode)
+    return await asyncio.to_thread(export_response,store(),*payload.filters())
 
 
 @api.get('/mailbox/export-count')
 async def export_count(request:Request,state:Literal['all','notice','no_reply']='all',q:str=Query('',max_length=500),
                        scope:Literal['archive','recent']='archive',mode:Literal['messages','conversations']='messages'):
+    return await selected_export_count(HistoryExport(state=state,q=q,scope=scope,mode=mode),request)
+
+
+@api.post('/mailbox/export-count')
+async def selected_export_count(payload: HistoryExport, request: Request):
     from app import mail_export_jobs as jobs
     from app.mail_sync import store
     archive=store();owner=request.state.actor['id']
-    key=await asyncio.to_thread(jobs.start,archive,owner,(state,q,scope,mode),count=True)
+    key=await asyncio.to_thread(jobs.start,archive,owner,payload.filters(),count=True)
     return jobs.status(key,owner,archive.mailbox)
 
 
@@ -783,7 +825,7 @@ async def start_export(payload:HistoryExport,request:Request):
     from app import mail_export_jobs as jobs
     from app.mail_sync import store
     archive=store();owner=request.state.actor['id']
-    key=await asyncio.to_thread(jobs.start,archive,owner,(payload.state,payload.q,payload.scope,payload.mode))
+    key=await asyncio.to_thread(jobs.start,archive,owner,payload.filters())
     return jobs.status(key,owner,archive.mailbox)
 
 

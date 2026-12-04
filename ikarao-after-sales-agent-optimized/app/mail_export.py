@@ -1,14 +1,19 @@
 """Write a snapshot of the authorized mailbox to a transient, bounded-memory XLSX."""
+from dataclasses import dataclass
+import hashlib
 from datetime import datetime, timezone, timedelta
 from email.utils import getaddresses
 import json
 import os
 from pathlib import Path
 from contextlib import contextmanager
+from collections import OrderedDict
+import threading
 import re
 import tempfile
 import zlib
 
+from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
@@ -19,6 +24,33 @@ COLUMNS=('北京时间','方向','发件人','收件人','抄送','密送','主�
 ROW_LIMIT=1048576
 LOCAL=timezone(timedelta(hours=8))
 ILLEGAL=re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
+
+
+@dataclass(frozen=True)
+class MessageSelection:
+    kind: str = 'all'
+    ids: frozenset[str] = frozenset()
+
+    def accepts(self, mid):
+        return (mid in self.ids) if self.kind == 'explicit' else (mid not in self.ids)
+
+
+ALL_MESSAGES = MessageSelection()
+STALE_SELECTION = '历史邮件镜像已更新，请刷新选择列表并重新核对数量。'
+
+
+def snapshot_version(archive, db, state, query, scope, expected=None):
+    thread_stamp = db.execute(
+        'SELECT COUNT(*), MAX(updated) FROM mail_threads WHERE mailbox=?', (archive.mailbox,)
+    ).fetchone()
+    dispositions = db.execute(
+        'SELECT MAX(updated_at) FROM mail_dispositions WHERE mailbox=?', (archive.mailbox,)
+    ).fetchone()[0]
+    stamp = [archive.mailbox, state, query, scope, *thread_stamp, dispositions]
+    token = hashlib.sha256(json.dumps(stamp, ensure_ascii=False).encode()).hexdigest()
+    if expected is not None and token != expected:
+        raise HTTPException(409, detail=STALE_SELECTION)
+    return token
 
 
 def excel_text(value):
@@ -148,12 +180,69 @@ def decode_rows(archive,tid,snapshot,raw):
 
 def selected_rows(rows,selected,mode,tid):
     if mode=='conversations':
-        replies={r[9]:r[10] for r in rows if r[10] and (not selected or r[10]==selected)}
+        replies={r[9]:r[10] for r in rows if r[10]}
         included=set(replies)|set(replies.values())
-        return [r for r in rows if r[9] in included]
+        return [r for r in rows if r[9] in included and (not selected or r[9]==selected)]
     if not selected:return rows
     return [r for r in rows if r[9]==selected] or [
         ['','来信（处置记录）','','','','','','',tid,selected,'','','','标记仍在，镜像缺消息正文及元数据']]
+
+
+# Counts, selection pages and small exports share mailbox-scoped membership only.
+# Keep message bodies and MIME out of the index.
+_index_lock = threading.Lock()
+_message_ids = OrderedDict()
+
+
+def thread_rows(archive, db, tid):
+    source = db.execute(
+        """SELECT t.snapshot,r.value FROM mail_threads t LEFT JOIN mail_raw r
+           ON r.mailbox=t.mailbox AND r.id=t.id WHERE t.mailbox=? AND t.id=?""",
+        (archive.mailbox, tid),
+    ).fetchone()
+    return decode_rows(archive, tid, *source) if source else []
+
+
+def eligible_ids(archive, db, tid, updated, marked, mode):
+    key = (archive.path, archive.mailbox, tid, updated, marked)
+    with _index_lock:
+        cached = _message_ids.get(key)
+        if cached is not None:
+            _message_ids.move_to_end(key)
+            return cached[mode]
+    rows = thread_rows(archive, db, tid)
+    ids = {kind: tuple(dict.fromkeys(r[9] for r in selected_rows(rows, marked, kind, tid)))
+           for kind in ('messages', 'conversations')}
+    with _index_lock:
+        _message_ids[key] = ids
+        if len(_message_ids) > 60000:
+            _message_ids.popitem(last=False)
+    return ids[mode]
+
+
+def matching_groups(archive, db, state, q, scope, mode, selection):
+    seen = set()
+    if selection.kind == 'explicit' and not selection.ids:
+        return
+    for tid, updated, marked in snapshot_rows(archive, db, state, q, scope, keys=True):
+        ids = eligible_ids(archive, db, tid, updated, marked, mode)
+        new_ids = [mid for mid in ids if mid not in seen and selection.accepts(mid)]
+        if new_ids:
+            seen.update(new_ids)
+            yield tid, marked, new_ids
+            if selection.kind == 'explicit' and len(seen) == len(selection.ids):
+                return
+
+
+def export_groups(archive, db, state, q, scope, mode, selection):
+    if selection.kind == 'explicit':
+        for tid, marked, ids in matching_groups(archive, db, state, q, scope, mode, selection):
+            rows = selected_rows(thread_rows(archive, db, tid), marked, mode, tid)
+            yield tid, rows, set(ids)
+    else:
+        for tid, view_blob, raw, marked in snapshot_rows(archive, db, state, q, scope):
+            rows = selected_rows(decode_rows(archive, tid, view_blob, raw), marked, mode, tid)
+            yield tid, rows, {r[9] for r in rows if selection.accepts(r[9])}
 
 
 @contextmanager
@@ -173,22 +262,32 @@ def private_workbook():
                     writer.cleanup()
 
 
-def write_export(archive,path,state,q,scope,mode):
+def write_export(archive,path,state,q,scope,mode,selection=ALL_MESSAGES,snapshot=None):
     with private_workbook() as book:
         summary=book.create_sheet('导出说明')
         sheet=MessageSheet(book)
         thread_count=message_count=0
         previous_tid=None
+        seen = set()
         with archive.connection() as db:
             db.execute('BEGIN')
-            for tid,snapshot,raw,selected in snapshot_rows(archive,db,state,q,scope):
-                rows=selected_rows(decode_rows(archive,tid,snapshot,raw),selected,mode,tid)
+            snapshot_version(archive, db, state, q, scope, snapshot)
+            for tid, eligible, included in export_groups(archive, db, state, q, scope, mode, selection):
+                rows = []
+                for row in eligible:
+                    mid = row[9]
+                    if mid not in included or mid in seen:
+                        continue
+                    if row[10] not in included:
+                        row[10] = ''
+                    seen.add(mid)
+                    rows.append(row)
                 if rows and previous_tid!=tid:
                     thread_count+=1;previous_tid=tid
                 for row in rows:
                     sheet.write(row);message_count+=1
         for label,val in [('范围','当前授权邮箱的服务器镜像，按线程搜索。旧邮件按镜像已存范围导出。'),
-                          ('筛选',state),('搜索词',q),('时间范围',scope),('模式',mode),
+                          ('筛选',state),('搜索词',q),('消息选择','指定消息' if selection.kind=='explicit' else '完整筛选（扣除排除项）'),('时间范围',scope),('模式',mode),
                           ('线程数',str(thread_count)),('消息数',str(message_count)),
                           ('附件','工作簿只导出文字正文。附件文件不包含在工作簿内。'),
                           ('已发送依据','Gmail SENT 标签。对话模式还要求同线程此前客户和收件人对应；有回复引用时须匹配来信。'),
@@ -204,10 +303,10 @@ class Download(FileResponse):
         finally:Path(self.path).unlink(missing_ok=True)
 
 
-def export_response(archive,state,q,scope,mode):
+def export_response(archive,state,q,scope,mode,selection=ALL_MESSAGES,snapshot=None):
     fd,path=tempfile.mkstemp(prefix='ikarao-mail-',suffix='.xlsx');os.close(fd)
     try:
-        threads,count=write_export(archive,path,state,q,scope,mode)
+        threads,count=write_export(archive,path,state,q,scope,mode,selection,snapshot)
         return Download(path,filename=f'ikarao-{mode}.xlsx',media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                         headers={'Cache-Control':'no-store','X-Export-Messages':str(count),'X-Export-Threads':str(threads)})
     except BaseException:

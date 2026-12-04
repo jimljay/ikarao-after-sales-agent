@@ -206,14 +206,28 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 .history-export-options button{display:block;width:100%;text-align:left;padding:7px 10px;border:none;border-radius:5px;background:transparent;color:var(--ink);cursor:pointer;font:inherit}
 .history-export-options small{display:block;margin-top:2px;color:var(--sub);font-size:11px}.history-export-options button:hover{background:var(--soft)}.history-export-options button:disabled{color:var(--sub);opacity:.65;cursor:default}
 #signature-summary{margin-left:7px;color:var(--ink);font-weight:500;overflow-wrap:anywhere}
+.history-export-bar #choose-export{margin-left:auto;white-space:nowrap;border:0;border-radius:5px;padding:4px 6px;background:none;color:var(--green);cursor:pointer;font:inherit}.history-export-bar #choose-export:hover{background:var(--soft)}
+#export-picker{width:min(610px,94vw);max-height:86dvh;padding:0;border:1px solid var(--line);border-radius:14px;color:var(--ink);box-shadow:0 16px 62px #163d262b}
+#export-picker[open]{display:flex;flex-direction:column}#export-picker::backdrop{background:#24362d47}
+.picker-scope,.picker-head,.picker-paging,.picker-actions{display:flex;align-items:center;gap:10px;padding:10px 18px;font-size:13px}
+.picker-scope,.picker-head,.picker-actions{justify-content:space-between}.picker-scope{background:#f6f8f6;color:var(--sub)}
+.picker-scope>span{min-width:0;overflow-wrap:anywhere}.picker-scope label,.picker-head label{display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.picker-scope select{font:inherit;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink)}
+.picker-head input,.picker-message input{accent-color:var(--green);width:16px;height:16px}
+.picker-messages{overflow:auto;min-height:100px;height:min(42dvh,350px);border-block:1px solid var(--line);overscroll-behavior:contain}
+.picker-message{display:flex;align-items:center;gap:11px;padding:8px 18px;cursor:pointer}.picker-message+.picker-message{border-top:1px solid #edf0ed}
+.picker-message:hover,.picker-message:focus-within{background:#f3f7f4}.picker-message input{flex:none}.picker-message span{min-width:0}
+.picker-message strong,.picker-message small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.picker-message strong{font-size:13px;font-weight:550}.picker-message small,.picker-paging{font-size:12px;color:var(--sub)}
+.picker-paging{justify-content:center}.picker-actions{border-top:1px solid var(--line)}#picker-error:not(:empty){margin:0;padding:8px 18px}
+@media(max-width:540px){.picker-scope,.picker-head,.picker-actions{padding:8px 12px;gap:6px}.picker-scope{flex-wrap:wrap}}
 </style></head>
 <body>
 <div class="app"><nav class="rail" aria-label="主导航"><div class="brand">i.</div><button class="nav active" aria-current="page" data-tab="drafts" data-tip="未回复" aria-label="未回复"><span class="nav-caption">未回复</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg></button><button class="nav" data-tab="mail" data-tip="已回复" aria-label="已回复"><span class="nav-caption">已回复</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4h16v16H4Z"/><path d="M4 14h5l2 3h2l2-3h5"/></svg></button><button class="nav" data-tab="archive" data-tip="历史邮件" aria-label="历史邮件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg></button><div class="bottom"><button class="user" id="my-password" title="个人资料与权限" aria-label="个人资料与权限">IK</button></div></nav>
 <main class="workspace"><header class="top"><div class="top-title">IKARAO<span>邮件工作台</span></div><button class="button subtle icon-tool" id="toggle-list" aria-label="收起或展开邮件列表" data-tool-tip="收起或展开邮件列表"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9 4v16"/></svg></button><div class="top-right"><span class="demo-badge hidden" id="mode-badge">本地工作台</span><button class="button subtle auto-status" id="auto-status" aria-label="自动起草状态">自动起草 · 检查中</button><div class="mailbox"><span class="dot"></span><span id="mailbox">邮箱未连接</span></div><button class="button subtle hidden" id="open-learning">学习案例</button><button type="button" class="button subtle" id="current-user" aria-label="我的账号"></button><button class="button subtle icon-tool" id="refresh" aria-label="刷新邮件" data-tool-tip="刷新邮件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6"/><path d="M5.2 9a7.2 7.2 0 0 1 12.2-3L20 9M4 15l2.6 3a7.2 7.2 0 0 0 12.2-3"/></svg></button><button class="button subtle icon-tool" id="open-settings" aria-label="设置" data-tool-tip="设置" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.50 8.25 L19.17 9.81 L21.23 10.21 L21.23 13.79 L19.17 14.19 L18.50 15.75 L17.49 17.11 L18.17 19.09 L15.06 20.89 L13.69 19.31 L12.00 19.50 L10.31 19.31 L8.94 20.89 L5.83 19.09 L6.51 17.11 L5.50 15.75 L4.83 14.19 L2.77 13.79 L2.77 10.21 L4.83 9.81 L5.50 8.25 L6.51 6.89 L5.83 4.91 L8.94 3.11 L10.31 4.69 L12.00 4.50 L13.69 4.69 L15.06 3.11 L18.17 4.91 L17.49 6.89 Z"/><circle cx="12" cy="12" r="3"/></svg></button><button class="button subtle" id="logout">退出</button></div></header>
 <nav class="mobile-tabs" aria-label="工作区"><button class="active" data-tab="drafts">未回复</button><button data-tab="mail">已回复</button><button data-tab="archive">历史邮件</button></nav><div class="hidden" aria-hidden="true"><span id="page-title"></span><span id="page-description"></span><span id="last-refresh"></span></div>
 <section class="board" id="board"><aside class="list"><div class="list-top"><div class="list-title hidden"><span id="list-title">待审核草稿</span> <span class="count" id="draft-count">0</span></div><label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" placeholder="搜索邮件…" aria-label="搜索草稿"></label><div class="filters"><button class="filter active" data-filter="all">全部</button><button class="filter" data-filter="ready">有草稿</button><button class="filter" data-filter="attention">待起草</button></div><div class="filters hidden" id="history-filters" aria-label="历史邮件范围"><button class="filter active" data-archive="all">全部</button><button class="filter" data-archive="no_reply">不回复</button><button class="filter" data-archive="notice">系统通知</button></div></div><div id="history-export-bar" class="history-export-bar hidden">
-<span id="history-export-count" role="status"></span>
-<details id="history-export-menu"><summary aria-label="历史邮件导出选项">导出<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class="history-export-options"><button type="button" id="export-excel">导出 Excel<small>当前范围的逐封邮件</small></button><button type="button" id="export-threads">按对话导出<small id="export-thread-count">已配对的来信与回复</small></button></div></details>
+<span id="history-export-count" role="status"></span><button type="button" id="choose-export" title="选择要导出的邮件" aria-label="选择要导出的邮件">选择邮件</button>
+<details id="history-export-menu"><summary aria-label="历史邮件导出选项">导出<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class="history-export-options"><button type="button" id="export-excel">导出 Excel<small>导出全部匹配邮件</small></button><button type="button" id="export-threads">按对话导出<small id="export-thread-count">已配对的来信与回复</small></button></div></details>
 </div><div class="list-state" id="list-state" role="status"></div><div id="draft-list" class="draft-list"></div><div class="list-bottom"><span id="list-note" class="hidden"></span><button class="button hidden" id="load-more">加载更多</button></div></aside>
 <section class="original"><div class="panel-top"><div class="panel-name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3h10l4 4v14H5Z"/><path d="M14 3v5h5M8 12h8M8 16h6"/></svg><span id="conversation-label">客户对话</span></div><div class="business-tools"><button class="button subtle" id="show-details" aria-expanded="false">处理详情</button></div><button class="mobile-back">返回草稿</button></div><section id="customer-profile-panel" class="customer-inline product-compact" aria-labelledby="customer-heading" aria-busy="false">
 <div class="customer-heading"><h2 id="customer-heading">咨询设备</h2><div id="consultation-models" aria-live="polite"></div><span id="inquiry-pending" class="muted hidden" role="status">正在识别咨询设备…</span><div class="customer-actions"><button class="button subtle hidden" id="customer-retry">重新载入</button><button class="button subtle hidden" id="customer-edit">编辑</button><button class="button subtle hidden" id="customer-edit-cancel">取消</button><button class="button primary hidden" id="customer-profile-save">保存</button></div></div>
@@ -222,6 +236,15 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 <aside id="details-panel" class="details-panel hidden"><div class="panel-top"><span class="panel-name">处理详情</span><button id="close-details" class="button subtle" aria-label="关闭详情">×</button></div><div class="details-content"><section id="customer-detail-section"><h3>产品资料与核对依据</h3><span id="profile-email" class="hidden"></span><p id="customer-auto-status" class="feature-info"></p><p id="customer-conflict-status" class="knowledge-warning"></p><div id="customer-purchase-view"></div><details id="customer-background-details"><summary>其他已保存资料</summary><div id="customer-background-fields"></div></details><section id="customer-erp" class="hidden" aria-label="领星核对资料"></section><details id="customer-sources" class="hidden"><summary>来源、线索与差异</summary><button class="button subtle" id="extract-profile-files">补充识别当前附件（含 OCR）</button><div id="customer-candidates"></div></details></section><div class="draft-info hidden" id="draft-info"></div><div class="thread-note hidden" id="note-box"><strong>待人工确认</strong><span id="review-note"></span></div><section id="details-history"></section></div></aside>
 </section></main></div>
 
+<dialog id="export-picker" aria-labelledby="export-picker-title">
+<div class="panel-nav"><button type="button" class="panel-icon" id="close-export-picker" title="返回历史邮件" aria-label="返回历史邮件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.5 5.5-6.5 6.5 6.5 6.5M4.5 12H20"/></svg></button><h2 id="export-picker-title">选择导出邮件</h2></div>
+<div class="picker-scope"><span id="picker-range"></span><label>导出方式<select id="picker-mode"><option value="messages">逐封邮件</option><option value="conversations">按对话</option></select></label></div>
+<div class="picker-head"><label><input type="checkbox" id="picker-all">全选匹配邮件（含未载入页）</label><button type="button" class="button subtle" id="picker-clear">清空选择</button></div>
+<div id="picker-messages" class="picker-messages" aria-label="可选邮件"></div>
+<div class="picker-paging"><button type="button" class="button subtle" id="picker-prev">上一页</button><span id="picker-page"></span><button type="button" class="button subtle" id="picker-next">下一页</button></div>
+<p id="picker-error" class="feature-error" role="alert"></p><button type="button" class="button subtle hidden" id="picker-retry">重新读取</button>
+<div class="picker-actions"><span id="picker-status" role="status"></span><button type="button" class="button primary" id="picker-export">导出所选</button></div>
+</dialog>
 <dialog id="settings-dialog" aria-labelledby="directory-title" class="feature-dialog"><div class="panel-nav"><button type="button" id="settings-back" class="panel-icon " aria-label="返回当前邮件" title="返回当前邮件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.5 5.5-6.5 6.5 6.5 6.5M4.5 12H20"/></svg></button><h2 id="directory-title">工作台设置</h2><button type="button" id="settings-close" class="panel-icon " aria-label="关闭并返回工作台" title="关闭并返回工作台"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 6.5 11 11m0-11-11 11"/></svg></button></div>
 <div id="directory-home" class="panel-scroll directory-scroll"><section><h3>邮件</h3><div class="directory-group"><button type="button" class="directory-row" id="to-signature"><span class="row-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 18.5c1.8.6 4 .2 5.5-1.6l8.3-9a1.8 1.8 0 0 0-2.6-2.5l-8.5 9.2-1 3.2M12.5 18.8H20m-5.3-11.6 2.5 2.4"/></svg></span><span class="row-title">邮件签名</span><span class="row-state" id="to-signature-summary"></span><svg class="direction" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
 <button type="button" class="directory-row" id="to-tracking"><span class="row-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2.5 12s3.4-6.1 9.5-6.1 9.5 6.1 9.5 6.1-3.4 6.1-9.5 6.1S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.5"/></svg></span><span class="row-title">邮件打开追踪</span><span class="row-state" id="to-tracking-summary"></span><svg class="direction" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button></div></section><section id="settings-admin-group"><h3>管理</h3><div class="directory-group"><button type="button" class="directory-row" id="settings-knowledge"><span class="row-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3.8 5.3c3.7-1.1 6.3-.4 8.2 1.2 1.9-1.6 4.5-2.3 8.2-1.2v13.1c-3.6-.9-6.2-.4-8.2 1.1-2-1.5-4.6-2-8.2-1.1ZM12 6.5v13"/></svg></span><span class="row-title">产品知识库</span><span class="row-state" id="settings-knowledge-summary"></span><svg class="direction" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
@@ -455,15 +478,155 @@ async function openRow(id,rowHint=null){
 async function load(more=false,force=false,background=false){if(busy&&!background)return;const version=++listVersion,wanted=tab,q=$('search').value,state={drafts:'pending',mail:'replied',archive:archiveFilter}[tab]||'pending';if(!background)$('list-state').textContent='正在读取邮件列表…';try{if(demo){rows=(tab==='drafts'?demoData:[]).map(d=>({id:d.id,thread_id:d.id,customer:d.name,subject:d.subject,has_agent_draft:true}));next='';renderList();return}const data=await api('/review/mailbox?state='+state+'&q='+encodeURIComponent(q)+'&refresh='+force+(wanted==='archive'?'&scope=archive':''));if(version!==listVersion||wanted!==tab)return;if(wanted==='archive')displayArchiveExport(state,q);mailSync=data.sync||{};mailboxTotal=data.total??data.threads.length;rows=data.threads;next=data.next_page_token||'';renderList();showListProgress(data.total);if(next)fillList(next,data.total,version,wanted,state,q).catch(e=>{if(version===listVersion)$('list-state').textContent='列表同步暂未完成：'+e.message});}catch(e){if(version===listVersion)$('draft-list').innerHTML='<div class="empty-state" role="alert">'+esc(e.message)+'</div>';}}
 async function changeTab(value){if(busy||navigating)return;navigating=true;const safe=await cleanToLeave();navigating=false;if(!safe)return;++opening;tab=value;++listVersion;selected=null;paging=false;$('draft-list').scrollTop=0;$('draft-info').classList.add('hidden');updateSend();rows=[];next='';offset=0;filter='all';archiveFilter='all';mailboxTotal=0;syncHistoryFilters();$('search').value='';document.querySelectorAll('[data-tab]').forEach(b=>{const active=b.dataset.tab===tab;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});$('page-title').textContent={drafts:'未回复',mail:'已回复',archive:'历史邮件'}[tab];$('compose-title').textContent={drafts:'回复草稿',mail:'已回复',archive:'邮件档案'}[tab];$('list-title').textContent={drafts:'未回复',mail:'已回复',archive:'历史邮件'}[tab];$('page-description').textContent={drafts:'查看客户对话，完善回复后，由你确认发送。',history:'按客户、主题或订单号检索，查看原邮件、修改过程与发送结果。',mail:'查看已经回复客户的对话。客户再次来信后会回到未回复。'}[tab];$('search').placeholder=tab==='mail'?'输入邮箱、主题或订单号，按回车查找':'搜索邮件…';document.querySelector('.filters').classList.toggle('hidden',tab!=='drafts');$('board').classList.remove('mobile-open','mobile-thread');document.querySelector('.compose').classList.add('reply-empty');$('record-panel').classList.add('hidden');$('mail-panel').classList.add('hidden');$('thread-subject').textContent='选择左侧邮件';$('thread-messages').innerHTML='<div class="empty-state">在这里查看邮件对话。</div>';$('note-box').classList.add('hidden');const defaultRequest=opening;await load();if(opening===defaultRequest&&tab===value&&tab==='drafts'&&rows.length)await openRow(rows[0].thread_id||rows[0].id);}
 let archiveRange=null;
+function newExportPicker(mode='messages'){
+  return {mode,all:false,exceptions:new Set(),items:[],total:null,page:0,next:null,snapshot:null,loading:false,stale:false};
+}
+function pickerCount(picker){
+  if(picker.total===null)return 0;
+  return picker.all?Math.max(0,picker.total-picker.exceptions.size):picker.exceptions.size;
+}
+function pickerChecked(picker,item){
+  return picker.all!==picker.exceptions.has(item.message_id);
+}
+function renderPickerControls(){
+  const range=archiveRange,picker=range?.picker;if(!picker)return;
+  const count=pickerCount(picker),all=$('picker-all');
+  all.checked=picker.total>0&&count===picker.total;all.indeterminate=count>0&&count<picker.total;
+  const blocked=picker.loading||range.downloading||picker.stale;
+  all.disabled=blocked||!picker.total;$('picker-clear').disabled=blocked||!count;
+  $('picker-export').textContent='导出所选（'+count.toLocaleString()+' 封）';$('picker-export').disabled=blocked||!count;
+  $('picker-mode').disabled=range.downloading;$('picker-prev').disabled=blocked||picker.page===0;
+  $('picker-next').disabled=blocked||picker.next==null;
+  $('picker-page').textContent=picker.total===0?'无匹配邮件':'第 '+(picker.page+1)+' 页';
+  $('picker-status').textContent=range.downloading?'正在生成 Excel…':picker.total===null?(picker.loading?'正在读取邮件…':'封数待核对'):
+    (picker.all&&count===picker.total?'已全选 · ':'')+'共 '+picker.total.toLocaleString()+' 封';
+  for(const box of $('picker-messages').querySelectorAll('input[data-picker-row]')){
+    const item=picker.items[Number(box.dataset.pickerRow)];
+    if(item)box.checked=pickerChecked(picker,item);
+    box.disabled=blocked;
+  }
+}
+function renderPickerPage(picker){
+  const host=$('picker-messages');host.replaceChildren();
+  const fragment=document.createDocumentFragment();
+  for(const [index,item] of picker.items.entries()){
+    const label=document.createElement('label'),box=document.createElement('input');
+    label.className='picker-message';box.type='checkbox';box.dataset.pickerRow=String(index);box.dataset.messageId=item.message_id;
+    const text=document.createElement('span'),subject=document.createElement('strong'),meta=document.createElement('small');
+    subject.textContent=item.subject||'（无主题）';subject.title=subject.textContent;
+    const party=item.direction==='已发送'&&item.to?'发给 '+item.to:item.sender;
+    meta.textContent=[item.date,party,item.direction].filter(Boolean).join(' · ');meta.title=meta.textContent;
+    text.append(subject,meta);label.append(box,text);fragment.appendChild(label);
+  }
+  if(!picker.items.length){
+    const empty=document.createElement('p');empty.className='empty-state';empty.textContent='当前范围没有可选邮件。';fragment.appendChild(empty);
+  }
+  host.appendChild(fragment);host.scrollTop=0;renderPickerControls();
+}
+$('picker-messages').addEventListener('change',event=>{
+  const box=event.target.closest('input[data-picker-row]'),picker=archiveRange?.picker;
+  if(!box||!picker||picker.loading||picker.stale||archiveRange.downloading)return;
+  const item=picker.items[Number(box.dataset.pickerRow)];if(!item)return;
+  if(box.checked===picker.all)picker.exceptions.delete(item.message_id);else picker.exceptions.add(item.message_id);
+  renderPickerControls();
+});
+$('picker-all').onchange=()=>{const picker=archiveRange?.picker;if(!picker)return;picker.all=$('picker-all').checked;picker.exceptions.clear();renderPickerControls()};
+$('picker-clear').onclick=()=>{const picker=archiveRange?.picker;if(!picker)return;picker.all=false;picker.exceptions.clear();renderPickerControls()};
+$('close-export-picker').onclick=()=>$('export-picker').close();
+const pickerPageSize=50;
+function pickerFailure(picker,error){
+  picker.stale=error.status===409;
+  $('picker-error').textContent=error.message;
+  $('picker-retry').textContent=picker.stale?'刷新并重新选择':'重新读取';
+  $('picker-retry').classList.remove('hidden');
+  renderPickerControls();
+}
+async function loadPickerPage(range,picker,page){
+  picker.request?.abort();
+  const request=picker.request=new AbortController();
+  const current=()=>archiveRange===range&&range.picker===picker&&picker.request===request&&!request.signal.aborted;
+  picker.loading=true;picker.retryPage=page;
+  $('picker-error').textContent='';$('picker-retry').classList.add('hidden');
+  renderPickerControls();
+  try{
+    const params=new URLSearchParams({...range.query,mode:picker.mode,offset:page*pickerPageSize,limit:pickerPageSize});
+    if(picker.snapshot)params.set('snapshot',picker.snapshot);
+    const data=await archiveRequest(range,'/review/mailbox/export-messages?'+params,null,request.signal);
+    if(!current())return;
+    if(!data.snapshot||!Array.isArray(data.messages))throw Error('未能读取邮件列表，请重试。');
+    picker.snapshot=data.snapshot;
+    if(picker.total===null){
+      if(data.next_offset==null&&page===0){
+        picker.total=data.messages.length;
+      }else{
+        const filters={...range.query,mode:picker.mode,snapshot:picker.snapshot};
+        let count=await archiveRequest(range,'/review/mailbox/export-count',filters,request.signal);
+        while(current()&&count.status==='preparing'&&count.id){
+          const url='/review/mailbox/export-jobs/'+encodeURIComponent(count.id);
+          await new Promise(resolve=>setTimeout(resolve,1500));
+          if(!current())return;
+          count=await archiveRequest(range,url,null,request.signal);
+        }
+        if(!current())return;
+        if(count.status!=='ready'||!Number.isInteger(count.messages))throw pickerJobError(count);
+        picker.total=count.messages;
+      }
+    }
+    picker.items=data.messages;picker.page=page;picker.next=data.next_offset;
+    renderPickerPage(picker);
+  }catch(error){
+    if(current())pickerFailure(picker,error);
+  }finally{
+    if(current()){picker.loading=false;renderPickerControls()}
+  }
+}
+function pickerJobError(job){
+  const message=typeof job.detail==='string'?job.detail:'导出暂未完成，请重试。';
+  return apiError(message.includes('刷新选择列表')?409:500,message);
+}
+function startPicker(range,mode){
+  range.picker?.request?.abort();
+  const picker=range.picker=newExportPicker(mode);
+  $('picker-messages').replaceChildren();$('picker-mode').value=mode;
+  void loadPickerPage(range,picker,0);
+}
+$('choose-export').onclick=()=>{
+  const range=archiveRange;if(!range||range.downloading)return;
+  $('history-export-menu').open=false;
+  const scope={all:'全部历史邮件',notice:'系统通知',no_reply:'不回复'}[range.query.state];
+  $('picker-range').textContent=[scope,range.query.q].filter(Boolean).join(' · ');
+  $('export-picker').showModal();
+  if(!range.picker)startPicker(range,'messages');else renderPickerControls();
+};
+$('picker-mode').onchange=()=>{
+  const range=archiveRange;if(!range||range.downloading)return;
+  const hadSelection=pickerCount(range.picker)>0;
+  startPicker(range,$('picker-mode').value);
+  if(hadSelection)$('picker-error').textContent='导出方式已更改，已清空原选择。';
+};
+$('picker-retry').onclick=()=>{
+  const range=archiveRange,picker=range?.picker;if(!picker||range.downloading)return;
+  if(picker.stale)startPicker(range,picker.mode);else void loadPickerPage(range,picker,picker.retryPage??picker.page);
+};
+$('picker-prev').onclick=()=>{const p=archiveRange?.picker;if(p&&p.page>0)void loadPickerPage(archiveRange,p,p.page-1)};
+$('picker-next').onclick=()=>{const p=archiveRange?.picker;if(p&&p.next!=null)void loadPickerPage(archiveRange,p,p.page+1)};
+$('picker-export').onclick=()=>{const p=archiveRange?.picker;if(p)void downloadArchive(p.mode,p)};
 function resetArchiveExport(){
+  if(archiveRange?.picker){
+    const picker=archiveRange.picker;
+    if(pickerCount(picker))notify('筛选范围已更改，已清空导出选择。');
+    picker.request?.abort();
+    if($('export-picker').open)$('export-picker').close();
+  }
+  $('choose-export').disabled=true;
   archiveRange?.controller.abort();archiveRange=null;
   $('history-export-menu').open=false;
   $('history-export-count').textContent='正在核对导出范围…';
   $('export-thread-count').textContent='已配对的来信与回复';
   $('export-excel').disabled=true;$('export-threads').disabled=true;
 }
-async function archiveRequest(range,url,payload){
-  const response=await fetch(url,{method:payload?'POST':'GET',credentials:'same-origin',signal:range.controller.signal,
+async function archiveRequest(range,url,payload,signal=range.controller.signal){
+  const response=await fetch(url,{method:payload?'POST':'GET',credentials:'same-origin',signal,
     headers:payload?{'Content-Type':'application/json'}:{},body:payload?JSON.stringify(payload):undefined});
   const data=await response.json().catch(()=>({}));
   if(!response.ok){
@@ -474,6 +637,8 @@ async function archiveRequest(range,url,payload){
 }
 function renderArchiveExport(range){
   if(range!==archiveRange)return;
+  $('choose-export').disabled=range.downloading;
+  if(range.picker)renderPickerControls();
   const {messages,conversations}=range.counts;
   $('history-export-count').textContent=range.downloading?'正在准备 Excel…':messages?.status==='ready'?
     '可导出 '+messages.messages.toLocaleString()+' 封邮件':messages?.status==='failed'?'封数暂不可用':'正在统计可导出邮件…';
@@ -510,13 +675,22 @@ function displayArchiveExport(state,q){
   void countArchive(archiveRange,'messages',true);
   if($('history-export-menu').open)void countArchive(archiveRange,'conversations',true);
 }
-async function downloadArchive(mode){
+async function downloadArchive(mode,picker=null){
   const range=archiveRange;
-  if(!range||range.downloading||tab!=='archive'||range.counts.messages?.messages===0||range.counts[mode]?.messages===0)return;
+  if(!range||range.downloading||tab!=='archive')return;
+  if(!picker&&(range.counts.messages?.messages===0||range.counts[mode]?.messages===0))return;
+  if(picker&&(range.picker!==picker||picker.stale||picker.loading||!picker.snapshot||!pickerCount(picker)))return;
   if(range.query.q!==$('search').value||range.query.state!==archiveFilter)return;
   range.downloading=true;$('history-export-menu').open=false;renderArchiveExport(range);
   try{
-    let job=await archiveRequest(range,'/review/mailbox/export-jobs',{...range.query,mode});
+    const payload={...range.query,mode};
+    if(picker){
+      const ids=[...picker.exceptions];
+      payload.snapshot=picker.snapshot;
+      payload.selection=picker.all?{kind:'all',excluded_message_ids:ids}:{kind:'explicit',message_ids:ids};
+      $('picker-error').textContent='';$('picker-retry').classList.add('hidden');
+    }
+    let job=await archiveRequest(range,'/review/mailbox/export-jobs',payload);
     if(!job.id)throw Error('未收到导出任务，请重试。');
     const url='/review/mailbox/export-jobs/'+encodeURIComponent(job.id);
     while(range===archiveRange&&job.status==='preparing'){
@@ -525,7 +699,8 @@ async function downloadArchive(mode){
       job=await archiveRequest(range,url);
     }
     if(range!==archiveRange)return;
-    if(job.status!=='ready'||!job.download_url)throw Error(job.detail||job.error||'导出失败，请重试。');
+    if(job.status!=='ready'||!job.download_url)throw pickerJobError(job);
+    if(picker&&job.messages!==pickerCount(picker))throw apiError(409,'导出封数已变化，请刷新选择列表。');
     const download=new URL(job.download_url,location.href);
     if(download.origin!==location.origin||!download.pathname.startsWith('/review/mailbox/export-jobs/'))throw Error('未收到有效的下载地址。');
     const link=document.createElement('a');link.href=download.href;link.download=mode==='conversations'?'历史邮件-按对话.xlsx':'历史邮件-逐封.xlsx';
@@ -534,7 +709,7 @@ async function downloadArchive(mode){
     if(Number.isInteger(job.messages))receipt+=' · '+job.messages+' 封邮件';
     if(mode==='conversations'&&Number.isInteger(job.threads))receipt+=' · '+job.threads+' 个对话';
     notify(receipt);
-  }catch(e){if(range===archiveRange)notify(e.message)}
+  }catch(e){if(range===archiveRange){if(picker)pickerFailure(picker,e);else notify(e.message)}}
   finally{range.downloading=false;renderArchiveExport(range)}
 }
 $('export-excel').onclick=()=>downloadArchive('messages');

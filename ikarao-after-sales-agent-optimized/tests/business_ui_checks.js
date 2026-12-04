@@ -165,6 +165,29 @@ async function openDraft(extra={}){
   const oldExport=element('export-excel').onclick();
   run("document.getElementById('search').value='latest';resetArchiveExport();displayArchiveExport('notice','latest')");
   finishOldExport();await oldExport;await tick();assert.equal(element('history-export-count').textContent,'可导出 4 封邮件');
+  // A picker job must always carry either explicit IDs or all minus exceptions, plus its verified snapshot.
+  run("archiveRange.picker=newExportPicker();Object.assign(archiveRange.picker,{total:213,snapshot:'test-version'})");
+  const selections=[];
+  context.fetch=async(url,opt)=>{
+    selections.push(JSON.parse(opt.body));
+    return {ok:false,status:409,json:async()=>({detail:'历史邮件镜像已更新，请刷新选择列表。'})};
+  };
+  await run("downloadArchive('messages',archiveRange.picker)");
+  assert.equal(selections.length,0,'empty selection cannot fall through to the whole filter');
+  run("archiveRange.picker.exceptions.add('page-2-mail');renderPickerControls()");
+  assert.equal(element('picker-export').textContent,'导出所选（1 封）');
+  assert.equal(element('picker-all').indeterminate,true);
+  await run("downloadArchive('messages',archiveRange.picker)");
+  assert.deepEqual(selections[0].selection,{kind:'explicit',message_ids:['page-2-mail']});
+  assert.equal(selections[0].snapshot,'test-version');
+  assert.equal(element('picker-export').disabled,true,'stale selection cannot start another download');
+  assert.equal(element('picker-retry').textContent,'刷新并重新选择');
+  run("Object.assign(archiveRange.picker,{stale:false,all:true});renderPickerControls()");
+  assert.equal(element('picker-export').textContent,'导出所选（212 封）');
+  await run("downloadArchive('messages',archiveRange.picker)");
+  assert.deepEqual(selections[1].selection,{kind:'all',excluded_message_ids:['page-2-mail']});
+  run("resetArchiveExport()");
+  assert.equal(run("archiveRange"),null);
   context.fetch=previousFetch;
   console.log('Business UI checks passed: direct unsaved send preview/cancel without Save, supplement composer, discard, rewrite comparison, staff settings and video preview.');
 })().catch(e=>{console.error(e);process.exitCode=1});
