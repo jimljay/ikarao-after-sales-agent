@@ -152,7 +152,10 @@ class TestAutoScan(unittest.TestCase):
         client.list_candidate_page(5, received_after_ms=1796090000123)
         args = client.service.users().threads().list.call_args.kwargs
         self.assertIn("after:1796090000", args["q"])
-        self.assertIn("in:inbox is:unread", args["q"])
+        self.assertIn("in:inbox", args["q"])
+        self.assertNotIn("is:unread", args["q"])
+        client.list_candidate_page(5)
+        self.assertIn('is:unread',client.service.users().threads().list.call_args.kwargs['q'])
 
     def test_shared_mailbox_lease_blocks_other_version_writer(self):
         self.ready()

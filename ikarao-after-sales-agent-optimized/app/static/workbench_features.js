@@ -1,0 +1,904 @@
+/* Inlined by the server under the page nonce. Never sends without the existing
+   authenticated preview + final confirmation flow. */
+{
+let composerState=null, composerBaseline='', composerLoading=false, uploading=false;
+let settingsData=null, customerData=null, customerThread='', followupData=null, followupThread='';
+let composerTask=null,bindingDraft=false,conflictAction='',dispositionBusy=false;
+let rewriteResult=null,rewriteSnapshot=null,rewritePending=false,customerEditing=false;
+const editable=()=>tab==='drafts'||tab==='mail'||selected?.thread_id===pendingThreadId;
+const fingerprint=()=>JSON.stringify(composerState?{ids:composerState.uploads.map(r=>r.id),signature:composerState.signature,tracking:composerState.tracking}:null);
+const featureDirty=()=>!!composerState&&fingerprint()!==composerBaseline;
+const originalDirty=dirty, originalUpdateSend=updateSend, originalShowDraft=showDraft;
+const originalClean=cleanToLeave, originalOpenRow=openRow, originalLoad=load;
+const originalSave=save, originalModal=modal, originalShowRecord=showRecord;
+const originalShowThread=showThread;
+dirty=()=>selected&&!selected.preparing&&!!selected.revision&&editable()&&($('editor').value!==(selected.reply_body??selected.body)||featureDirty()||selected.saved===false&&selected.legacy_machine_placeholder===true);
+updateSend=()=>{
+  originalUpdateSend();
+  const waiting=uploading||composerLoading||dispositionBusy;
+  const editableDraft=editable()&&selected?.revision&&!selected.preparing;
+  const local=!!selected?.localReply&&!!$('editor').value.trim();
+  $('save').disabled=busy||bindingDraft||!!savePromise||waiting||(!local&&!dirty());
+  $('send').disabled=busy||bindingDraft||!!savePromise||waiting||(!editableDraft&&!local)||!$('editor').value.trim()||selected?.stale||(!demo&&!status.send_enabled);
+  $('send').title='预览当前正文、附件和签名，确认后发送';
+  $('rewrite').disabled=busy||waiting||rewritePending||!editableDraft;
+  $('add-upload').disabled=busy||waiting||!editableDraft;
+  $('track-mail').disabled=busy||waiting||!editableDraft;
+  $('supplement-reply').classList.toggle('hidden',tab!=='mail'||!selected||selected.reply_state==='notice'||!!selected.revision||!!selected.localReply);
+  $('supplement-reply').disabled=busy||waiting;
+  const canSkip=!demo&&!!selected&&selected.thread_id===pendingThreadId&&!!latestMessageId(selected)&&!selected.manual_supplement;
+  $('skip-reply').classList.toggle('hidden',!canSkip);
+  $('skip-reply').disabled=!canSkip||busy||uploading||bindingDraft||!!savePromise||dispositionBusy;
+  for(const button of document.querySelectorAll('[data-restore-reply],.undo-disposition'))button.disabled=dispositionBusy;
+};
+cleanToLeave=async(waitForSave=true)=>{
+  if(uploading)return false;
+  const result=await originalClean(waitForSave);
+  if($('opening-conflict').open)$('opening-conflict').close();
+  ++previewVersion;rewriteSnapshot=null;rewriteResult=null;rewritePending=false;$('view-rewrite').classList.add('hidden');
+  bindingDraft=false;composerState=null;composerBaseline='';composerLoading=false;
+  $('upload-list').innerHTML='';clearSignaturePreview();
+  return result;
+};
+function emptyQueueSelection(){
+  ++opening;selected=null;pendingThreadId='';savedAlternative=null;
+  resetCustomer();$('editor').value='';$('recipient').textContent='';$('reply-subject').textContent='';
+  $('board').classList.remove('mobile-open','mobile-thread');
+  document.querySelector('.compose').classList.add('reply-empty');
+  for(const id of ['record-panel','mail-panel','note-box','draft-info','drafting-indicator','compare-existing'])$(id).classList.add('hidden');
+  $('thread-subject').textContent='选择左侧邮件';$('thread-messages').textContent='';updateSend();
+}
+function dispositionConfirmation(decision){
+  notify(decision.active?'已标记为不回复':'已撤销不回复标记');
+  if(!decision.active)return;
+  const undo=document.createElement('button');undo.className='undo-disposition';undo.type='button';undo.textContent='撤销';
+  undo.onclick=()=>changeDisposition(decision,'undo');$('toast').appendChild(undo);
+}
+async function changeDisposition(target,action){
+  if(dispositionBusy||busy||uploading||savePromise||bindingDraft)return;
+  const {thread_id:thread,message_id:message}=target;
+  if(!thread||!message)return;
+  const epoch=opening,originalTab=tab,mark=action==='no_reply';
+  const mutation={};dispositionBusy=mutation;updateSend();
+  try{
+    const payload={action};if(Number.isInteger(target.revision))payload.revision=target.revision;
+    const url='/review/threads/'+encodeURIComponent(thread)+'/messages/'+encodeURIComponent(message)+'/disposition';
+    const {disposition}=await api(url,'PUT',payload);
+    if(disposition?.thread_id!==thread||disposition.message_id!==message||!!disposition.active!==mark)throw Error('来信处置状态未能核实，请刷新列表');
+    ++listVersion;
+    const sameView=opening===epoch&&selected?.thread_id===thread&&latestMessageId(selected)===message;
+    const before=visibleRows(),at=before.findIndex(row=>(row.thread_id||row.id)===thread&&row.latest_customer_message_id===message);
+    const remove=(mark&&tab==='drafts')||(!mark&&tab==='archive'&&archiveFilter==='no_reply');
+    if(remove){
+      const oldLength=rows.length;
+      rows=rows.filter(row=>(row.thread_id||row.id)!==thread||row.latest_customer_message_id!==message);
+      mailboxTotal=Math.max(0,mailboxTotal-(oldLength-rows.length));
+    }else{
+      for(const row of rows){
+        if((row.thread_id||row.id)===thread&&row.latest_customer_message_id===message)row.disposition=disposition;
+      }
+    }
+    detailCache.delete('drafts:'+thread);detailCache.delete('saved-snapshot:'+thread);
+    if(sameView&&mark&&tab==='archive'){
+      ++opening;showNoReply(selected,disposition);
+    }else if(sameView&&(remove||!mark)){
+      const remaining=visibleRows(),adjacent=remove&&remaining[Math.min(Math.max(at,0),remaining.length-1)];
+      emptyQueueSelection();if(adjacent)void openRow(adjacent.thread_id||adjacent.id,adjacent);
+    }
+    dispositionBusy=false;updateSend();
+    renderList();showListProgress(mailboxTotal);dispositionConfirmation(disposition);
+    const emptyEpoch=opening;
+    await load(false,false,true);
+    if(!selected&&opening===emptyEpoch&&tab===originalTab&&tab==='drafts'){
+      const first=visibleRows()[0];if(first)void openRow(first.thread_id||first.id,first);
+    }
+  }catch(e){notify((mark?'标记失败：':'恢复失败：')+e.message)}
+  finally{if(dispositionBusy===mutation)dispositionBusy=false;updateSend()}
+}
+$('skip-reply').onclick=()=>{
+  if(!selected||selected.thread_id!==pendingThreadId)return;
+  void changeDisposition({thread_id:selected.thread_id,message_id:latestMessageId(selected)},'no_reply');
+};
+$('record-panel').addEventListener('click',event=>{
+  if(event.target.closest('[data-restore-reply]')&&selected?.disposition?.active)void changeDisposition(selected.disposition,'undo');
+});
+function showSignature(signature,origin){
+  const value=(signature||'').trim(), summary=value.replace(/\s+/g,' ');
+  $('signature-summary').textContent=value?(summary.length>40?summary.slice(0,39)+'…':summary):'无附加签名';
+  $('signature-preview').textContent=value||'本次发送不另加签名';
+  $('signature-origin').textContent=origin||'';
+}
+function clearSignaturePreview(){
+  $('signature-summary').textContent='';$('signature-origin').textContent='';$('signature-preview').textContent='';$('signature-details').open=false;
+}
+function renderComposer(){
+  const value=composerState;if(!value)return;
+  $('track-mail').checked=value.tracking;
+  $('upload-list').innerHTML=value.uploads.map(r=>'<span class="upload-chip"><button type="button" data-upload-preview="'+esc(r.id)+'" title="预览">'+esc(r.filename)+' · '+(r.size/1048576).toFixed(1)+' MB</button><button type="button" data-upload-remove="'+esc(r.id)+'" aria-label="移除 '+esc(r.filename)+'">×</button></span>').join('');
+  showSignature(value.signature,value.signatureOrigin);
+  document.querySelectorAll('[data-upload-remove]').forEach(b=>b.onclick=async()=>{if(busy||uploading)return;const id=b.dataset.uploadRemove;value.uploads=value.uploads.filter(r=>r.id!==id);renderComposer();markChanged();try{await api('/review/uploads/'+encodeURIComponent(id),'DELETE')}catch(e){notify(e.message)}});
+  document.querySelectorAll('[data-upload-preview]').forEach(b=>b.onclick=()=>openAttachment('upload',b.dataset.uploadPreview,0,b));
+  markChanged();
+}
+function markChanged(){count();updateSend();$('save-state').textContent=dirty()?'未保存 · 切换会丢弃修改':'已保存'}
+showDraft=function(view){
+  composerState=null;composerBaseline='';originalShowDraft(view);
+  $('compose-title').textContent=view.manual_supplement?'补充回复':'回复草稿';
+  document.querySelector('.rewrite-tools').classList.toggle('hidden',!!view.manual_supplement);
+  if(view.localReply){
+    composerTask=null;composerLoading=false;$('save-state').textContent=view.savedSnapshot?'已保存草稿 · 正在核对版本':'';
+    $('upload-list').innerHTML='';$('track-mail').checked=false;clearSignaturePreview();
+    return;
+  }
+  if(demo)return;
+  const id=view.id;clearSignaturePreview();$('signature-summary').textContent='正在读取…';composerLoading=true;updateSend();
+  composerTask=api('/review/drafts/'+encodeURIComponent(id)+'/composer').then(value=>{
+    if(selected!==view)return;
+    const oldSignature=view.saved_signature??signatureFromFooter(view.managed_footer||'');
+    const saved={ids:value.uploads.map(r=>r.id),signature:oldSignature,tracking:!!view.tracking_enabled};
+    composerState={uploads:value.uploads,signature:value.signature,tracking:value.tracking,signatureOrigin:view.composer_saved?'草稿已保存的签名':'当前生效的签名模板'};
+    composerBaseline=JSON.stringify(saved);
+    renderComposer();
+  }).catch(e=>{if(selected===view){$('signature-summary').textContent='未能读取';$('upload-status').textContent='附件与签名读取失败，请重新打开邮件。';notify(e.message)}})
+    .finally(()=>{if(selected===view){composerLoading=false;updateSend()}});
+};
+function signatureFromFooter(footer){return footer.startsWith('Files (download')?'':footer.split('\n\nFiles (download')[0]}
+$('track-mail').onchange=()=>{if(composerState){composerState.tracking=$('track-mail').checked;markChanged()}};
+save=async function(){
+  if(dispositionBusy)return false;
+  if(selected?.localReply)return bindLocalReply('save');
+  if(demo||!composerState)return originalSave();
+  if(savePromise)return savePromise;
+  if(!dirty())return true;
+  if(busy||uploading||composerLoading)return false;
+  const current=selected,body=$('editor').value;
+  if(!body.trim()){notify('请先填写回复正文');return false}
+  const snapshot={uploads:[...composerState.uploads],signature:composerState.signature,tracking:composerState.tracking};
+  const savedFingerprint=fingerprint();
+  savePromise=(async()=>{
+    try{
+      $('save-state').textContent='正在保存正文、附件和签名…';
+      const view=await api('/review/drafts/'+encodeURIComponent(current.id),'PUT',{
+        revision:current.revision,body,body_mode:'reply',upload_ids:snapshot.uploads.map(r=>r.id),signature:snapshot.signature,tracking:snapshot.tracking});
+      if(selected!==current)return false;
+      const metadataKeys=['internal_summary','evidence','learning_references','rag_status','attachment_readings'];
+      // Evidence omitted by the server is unrecorded; never promote a local preview to saved evidence.
+      selected={...view,...Object.fromEntries(metadataKeys.map(k=>[k,Object.hasOwn(view,k)?view[k]:current[k]]))};
+      composerBaseline=savedFingerprint;
+      // Do not overwrite text typed while the save request was in flight.
+      if($('editor').value===body)$('editor').value=view.reply_body??view.body;
+      detailCache.set('drafts:'+view.thread_id,selected);
+      $('attachments').textContent=(view.attachments||[]).filter(r=>!r.managed_id).map(r=>r.filename).join('、');
+      $('attachments-row').classList.toggle('hidden',!(view.attachments||[]).some(r=>!r.managed_id));
+      $('draft-quote-body').textContent=view.quoted_body||'';showQuality(selected);markChanged();return true;
+    }catch(e){if(selected!==current)return false;$('save-state').textContent='保存失败：'+e.message;$('save-state').classList.add('error');notify(e.message);return false}
+    finally{savePromise=null;updateSend()}
+  })();updateSend();return savePromise;
+};
+modal=function(view){
+  originalModal(view);
+  const names=(view.attachments||[]).map(a=>a.filename);
+  $('confirm-files').textContent=names.join('、')||'无普通附件';
+  $('confirm-files-row').classList.toggle('hidden',!names.length);
+};
+prepareSend=async function(){
+  if(dispositionBusy)return;
+  if(selected?.localReply)return bindLocalReply('preview');
+  if(!selected?.revision||busy||uploading||composerLoading||savePromise||!$('editor').value.trim())return;
+  const current=selected;
+  const snapshot={revision:current.revision,thread_revision:current.thread_revision,body:$('editor').value,body_mode:'reply'};
+  if(composerState)Object.assign(snapshot,{upload_ids:composerState.uploads.map(r=>r.id),signature:composerState.signature,tracking:composerState.tracking});
+  setBusy(true);
+  try{
+    if(demo){approval={draft:{...current,body:snapshot.body}};modal(approval.draft)}
+    else{approval=await api('/review/drafts/'+encodeURIComponent(current.id)+'/prepare-send','POST',snapshot);modal(approval.draft)}
+  }catch(e){notify(e.message)}finally{setBusy(false)}
+};
+$('send').onclick=prepareSend;
+function openDraftChoice(action=''){
+  if(!savedAlternative||savedAlternative.thread_id!==selected?.thread_id)return;
+  conflictAction=action;
+  $('opening-edited').textContent=$('editor').value;
+  $('opening-saved').textContent=savedAlternative.reply_body??savedAlternative.body;
+  if(!$('opening-conflict').open)$('opening-conflict').showModal();
+}
+async function useBoundDraft(draft,body,action){
+  savedAlternative=null;$('compare-existing').classList.add('hidden');
+  const request=++opening;showDraft(draft);$('editor').value=body;markChanged();
+  await composerTask;
+  if(request!==opening||selected!==draft)return false;
+  if(!composerState){$('save-state').textContent='回复选项尚未载入，请重新打开核对。';return false}
+  if(action==='save')return save();
+  if(action==='preview')return prepareSend();
+  return true;
+}
+async function bindLocalReply(action){
+  if(bindingDraft||busy)return false;
+  if(savedAlternative){openDraftChoice(action);return false}
+  const current=selected,thread=current.thread_id,message=current.latest_customer_message_id||current.turns?.findLast(t=>!t.is_support&&t.role!=='support')?.id;
+  if(!message){$('save-state').textContent='正在核对原邮件。可继续编辑，载入后即可保存或预览。';return false}
+  const request=++opening;
+  $('drafting-indicator').classList.add('hidden');
+  bindingDraft=request;updateSend();
+  try{
+    const result=await api('/review/threads/'+encodeURIComponent(thread)+'/manual-draft','POST',{confirmed:true,message_id:message});
+    if(request!==opening||selected?.thread_id!==thread)return false;
+    if(result.draft?.thread_id!==thread||(latestMessageId(result.draft)&&latestMessageId(result.draft)!==message))throw Error('草稿与选中的来信不一致，请重新载入');
+    if(result.existing&&(result.draft.reply_body??result.draft.body??'').trim()&&$('editor').value!==(result.draft.reply_body??result.draft.body)){
+      savedAlternative=result.draft;$('compare-existing').classList.remove('hidden');openDraftChoice(action);return false;
+    }
+    return await useBoundDraft(result.draft,$('editor').value,action);
+  }catch(e){if(request===opening)$('save-state').textContent=e.message+' · 当前编辑已保留';return false}
+  finally{if(bindingDraft===request)bindingDraft=false;updateSend()}
+}
+$('compare-existing').onclick=()=>openDraftChoice();
+$('opening-cancel').onclick=()=>$('opening-conflict').close();
+$('opening-use-saved').onclick=()=>{
+  $('opening-conflict').close();
+  if(savedAlternative?.thread_id!==selected?.thread_id)return;
+  const draft=savedAlternative;savedAlternative=null;$('compare-existing').classList.add('hidden');showDraft(draft);
+};
+$('opening-use-edited').onclick=async()=>{
+  $('opening-conflict').close();
+  if(savedAlternative?.thread_id!==selected?.thread_id)return;
+  await useBoundDraft(savedAlternative,$('editor').value,conflictAction);
+};
+async function cancelSendPreview(){
+  const token=modalMode==='send'?approval?.token:null;
+  $('confirmation').close();approval=null;
+  if(token)try{await api('/review/send-previews/'+encodeURIComponent(token),'DELETE')}catch{}
+}
+$('cancel').onclick=cancelSendPreview;
+$('confirmation').addEventListener('cancel',e=>{e.preventDefault();cancelSendPreview()});
+
+// A correction is another message in the same thread, independent of reminders.
+const originalShowReplied=showReplied;
+showReplied=function(view){originalShowReplied(view);updateSend()};
+$('supplement-reply').onclick=async()=>{
+  if(tab!=='mail'||!selected?.thread_id||busy)return;
+  if(demo)return notify('演示不创建真实补充回复');
+  const tid=selected.thread_id;setBusy(true);
+  try{
+    const value=await api('/review/threads/'+encodeURIComponent(tid)+'/supplement','POST',{confirmed:true});
+    showDraft(value.draft);$('board').classList.add('mobile-open');$('editor').focus();
+  }catch(e){notify(e.message)}finally{setBusy(false)}
+};
+function uploadOne(file,draftId,onProgress){
+  return new Promise((resolve,reject)=>{
+    const xhr=new XMLHttpRequest();xhr.open('POST','/review/drafts/'+encodeURIComponent(draftId)+'/uploads?filename='+encodeURIComponent(file.name));
+    xhr.withCredentials=true;xhr.timeout=180000;xhr.setRequestHeader('Content-Type','application/octet-stream');
+    xhr.upload.onprogress=e=>onProgress(e.lengthComputable?Math.round(e.loaded/e.total*100):null);
+    xhr.onerror=()=>reject(Error('上传连接失败，请检查网络。'));
+    xhr.ontimeout=()=>reject(Error('附件上传超时，请重试。'));
+    xhr.onload=()=>{let value;try{value=JSON.parse(xhr.responseText)}catch{return reject(Error('服务器未能接收附件。'))}if(xhr.status>=200&&xhr.status<300)resolve(value);else reject(Error(typeof value.detail==='string'?value.detail:'附件上传失败'))};
+    xhr.send(file);
+  });
+}
+async function uploadFiles(files){
+  if(!composerState||uploading||busy)return;
+  const list=[...files];if(!list.length)return;
+  if(list.length+composerState.uploads.length>20)return notify('每封最多 20 个附件');
+  if(list.reduce((n,f)=>n+f.size,0)+composerState.uploads.reduce((n,f)=>n+f.size,0)>50*1048576)return notify('附件合计不能超过 50 MB');
+  uploading=true;updateSend();const id=selected.id;
+  try{for(const file of list){const value=await uploadOne(file,id,p=>{$('upload-status').textContent='上传 '+file.name+' · '+(p===null?'进行中':p+'%')});if(selected?.id!==id)return;composerState.uploads.push(value);renderComposer()}}
+  catch(e){notify(e.message)}finally{uploading=false;$('upload-input').value='';$('upload-status').textContent='可拖入文件 · 合计 50 MB 内';updateSend()}
+}
+$('add-upload').onclick=()=>$('upload-input').click();
+$('upload-input').onchange=()=>uploadFiles($('upload-input').files);
+const composePanel=document.querySelector('.compose');
+composePanel.addEventListener('dragover',e=>{if(composerState&&!busy){e.preventDefault();composePanel.classList.add('drop-active')}});
+composePanel.addEventListener('dragleave',()=>composePanel.classList.remove('drop-active'));
+composePanel.addEventListener('drop',e=>{e.preventDefault();composePanel.classList.remove('drop-active');uploadFiles(e.dataTransfer.files)});
+
+// Settings writes use the revision returned for the selected scope.
+let settingsPage='',settingsView=0,settingsWrite=null;
+function trackingDefault(scope){
+  return settingsData[scope].tracking_default??settingsData.company.tracking_default??true;
+}
+function scopeSignature(scope){
+  return settingsData[scope].signature??(scope==='company'?'Best regards,\nIkarao Team':settingsData.effective_signature);
+}
+function showSettingsPage(page=''){
+  ++settingsView;settingsPage=page;
+  $('directory-home').classList.toggle('hidden',!!page);
+  $('directory-child').classList.toggle('hidden',!page);
+  $('directory-title').textContent=page==='signature'?'邮件签名':page==='tracking'?'邮件打开追踪':'工作台设置';
+  const back=$('settings-back');back.title=page?'返回工作台设置':'返回当前邮件';back.setAttribute('aria-label',back.title);
+  const admin=status.user?.role==='admin';
+  $('settings-admin-group').classList.toggle('hidden',!admin);
+  $('settings-knowledge').classList.toggle('hidden',!admin);$('manage-users').classList.toggle('hidden',!admin);
+  $('settings-scope-row').classList.toggle('hidden',!admin);
+  $('settings-scope').value='personal';$('settings-scope').querySelector('[value="company"]').disabled=!admin;
+  setSettingsSaving(false);
+  if(page){
+    $('sig-fields').classList.toggle('hidden',page!=='signature');$('track-fields').classList.toggle('hidden',page!=='tracking');
+    fillSettings();back.focus();
+  }else{
+    $('to-signature-summary').textContent=settingsData.personal.use_personal?'我的签名':'公司默认';
+    $('to-tracking-summary').textContent=trackingDefault('personal')?'已开启':'已关闭';
+  }
+}
+async function openSettings(){
+  if(demo)return notify('演示不保存设置');
+  const version=++settingsView;
+  try{
+    if(settingsWrite)await settingsWrite.catch(()=>{});
+    const data=await api('/review/settings');if(version!==settingsView)return;
+    settingsData=data;showSettingsPage();$('settings-dialog').showModal();$('open-settings').setAttribute('aria-expanded','true');
+  }catch(e){if(version===settingsView)notify(e.message)}
+}
+function fillSettings(){
+  const scope=$('settings-scope').value;
+  $('settings-signature').value=scopeSignature(scope);$('use-personal').checked=!!settingsData[scope].use_personal;
+  $('settings-tracking').checked=trackingDefault(scope);$('personal-signature-row').classList.toggle('hidden',scope==='company');
+  $('settings-error').textContent='';
+}
+function settingsBack(){
+  if(!settingsPage){$('settings-dialog').close();return}
+  const link=$('to-'+settingsPage);showSettingsPage();link.focus();
+}
+$('open-settings').onclick=openSettings;$('composer-settings').onclick=openSettings;
+$('to-signature').onclick=()=>showSettingsPage('signature');$('to-tracking').onclick=()=>showSettingsPage('tracking');
+$('settings-scope').onchange=fillSettings;
+$('settings-dialog').addEventListener('close',()=>$('open-settings').setAttribute('aria-expanded',String($('settings-dialog').open)));
+$('settings-dialog').addEventListener('cancel',event=>{if(settingsPage&&!settingsWrite){event.preventDefault();settingsBack()}});
+$('settings-back').onclick=settingsBack;$('settings-close').onclick=()=>$('settings-dialog').close();
+for(const [exit,back] of [['knowledge-exit','knowledge-close'],['team-exit','close-accounts']]){
+  $(exit).onclick=()=>{$(back).click();$('settings-dialog').close()};
+}
+function setSettingsSaving(saving){
+  for(const id of ['settings-back','settings-save','settings-scope','settings-signature','use-personal','settings-tracking'])$(id).disabled=saving;
+}
+$('settings-save').onclick=async()=>{
+  if(!settingsPage||settingsWrite)return;
+  const version=settingsView,page=settingsPage,scope=$('settings-scope').value,source=settingsData[scope],composer=composerState;
+  const signaturePage=page==='signature';
+  const payload={scope,section:page,revision:source.revision,
+    signature:signaturePage?$('settings-signature').value:scopeSignature(scope),
+    use_personal:signaturePage&&scope==='personal'?$('use-personal').checked:!!source.use_personal,
+    tracking_default:signaturePage?trackingDefault(scope):$('settings-tracking').checked};
+  $('settings-error').textContent='';setSettingsSaving(true);
+  try{
+    settingsWrite=api('/review/settings','PUT',payload);const updated=await settingsWrite;
+    if(signaturePage&&composer&&composer===composerState&&composer.signature!==updated.effective_signature){
+      composerState.signature=updated.effective_signature;composerState.signatureOrigin=updated.personal.use_personal?'个人签名':'公司默认签名';renderComposer();
+    }
+    if(version!==settingsView||!$('settings-dialog').open)return;
+    settingsData=updated;settingsBack();notify(signaturePage?'邮件签名已保存':'邮件打开追踪设置已保存');
+  }catch(e){if(version===settingsView)$('settings-error').textContent=e.message}
+  finally{settingsWrite=null;if(version===settingsView)setSettingsSaving(false)}
+};
+
+// Regeneration runs as an inspectable background job, independent of HTTP timeouts.
+function sameRewrite(snapshot){
+  return rewriteSnapshot===snapshot&&selected?.id===snapshot.draft.id&&selected?.revision===snapshot.draft.revision;
+}
+async function waitRewrite(job,snapshot){
+  for(let i=0;i<700&&sameRewrite(snapshot);i++){
+    const value=await api('/review/rewrite-jobs/'+encodeURIComponent(job.id));
+    if(!sameRewrite(snapshot))return null;
+    if(value.result?.attachment_readings)updateIncomingReadings({...snapshot.draft,attachment_readings:value.result.attachment_readings});
+    $('save-state').textContent=value.stage||'正在起草…';
+    if(value.status==='complete')return value.result;
+    if(value.status==='failed')throw Error(value.error||value.stage);
+    await new Promise(resolve=>setTimeout(resolve,1000));
+  }
+  if(sameRewrite(snapshot))throw Error('任务仍在处理中，可稍后查看。');
+  return null;
+}
+function compareRewrite(){
+  if(!rewriteResult||!rewriteSnapshot||!sameRewrite(rewriteSnapshot))return;
+  $('rewrite-old').textContent=$('editor').value;$('rewrite-new').textContent=rewriteResult.body;
+  $('view-rewrite').classList.add('hidden');$('rewrite-preview').showModal();
+}
+$('view-rewrite').onclick=compareRewrite;
+$('rewrite').onclick=async()=>{
+  if(demo)return notify('演示不会调用模型');
+  if(!selected?.revision||busy||uploading||rewritePending)return;
+  const snapshot={draft:selected,body:$('editor').value};
+  rewriteSnapshot=snapshot;rewriteResult=null;rewritePending=true;updateSend();
+  $('view-rewrite').classList.add('hidden');$('save-state').textContent='正在重新起草，可继续编辑正文…';
+  try{
+    const job=await api('/review/drafts/'+encodeURIComponent(selected.id)+'/rewrite-jobs','POST',{revision:selected.revision,reply_language:$('reply-language').value,confirmed:true});
+    const result=await waitRewrite(job,snapshot);
+    if(!result||!sameRewrite(snapshot))return;
+    rewriteResult=result;$('save-state').textContent='新回复已生成，可比较后采用';
+    if($('editor').value===snapshot.body&&!busy&&!document.querySelector('dialog[open]')?.open)compareRewrite();
+    else $('view-rewrite').classList.remove('hidden');
+  }catch(e){if(sameRewrite(snapshot)){$('save-state').textContent='重新起草失败：'+e.message;$('save-state').classList.add('error')}}
+  finally{if(rewriteSnapshot===snapshot){rewritePending=false;updateSend()}}
+};
+$('rewrite-keep').onclick=()=>{$('rewrite-preview').close();rewriteResult=null;markChanged()};
+$('rewrite-apply').onclick=()=>{
+  if(!rewriteResult||!sameRewrite(rewriteSnapshot)){$('rewrite-preview').close();return notify('当前邮件已切换，未替换正文。')}
+  $('editor').value=rewriteResult.body;selected={...selected,evidence:rewriteResult.evidence,learning_references:rewriteResult.learning_references,rag_status:rewriteResult.rag_status,...Object.fromEntries(['knowledge_references','knowledge_status','knowledge_models','knowledge_requires_version','erp_evidence','erp_status'].map(k=>[k,rewriteResult[k]])),internal_summary:rewriteResult.internal_summary,attachment_readings:rewriteResult.attachment_readings};
+  showQuality({...selected,...rewriteResult},'重新起草预览 · 尚未保存');$('rewrite-preview').close();rewriteResult=null;markChanged();
+};
+
+// Product evidence is classified by the server. A row is not a purchase count.
+const fieldNames={name:'姓名',language:'语言',phone:'电话',address:'地址',note:'备注',channel:'渠道',order_number:'订单号',serial_number:'SN',product:'型号'};
+const customerKeys=['product','serial_number','channel','order_number','phone'];
+const purchaseKeys=['product','serial_number','channel','order_number','address'];
+let customerRequest=0,customerSaving=false,productEditBase=null,customerTurnKey='',customerReading=false;
+const customerCurrent=(request,thread)=>request===customerRequest&&customerThread===thread&&selected?.thread_id===thread;
+const textField=value=>typeof value==='string'?value:'';
+const factText=value=>value===undefined||value===null||String(value).trim()===''?'<span class="customer-empty">—</span>':esc(String(value));
+function resetCustomer(){
+  clearTimeout(customerPollTimer);++erpReadVersion;erpBusy=false;erpError='';erpLinkEdits.clear();
+  ++customerRequest;customerData=null;customerThread='';customerTurnKey='';customerReading=false;customerEditing=false;customerSaving=false;productEditBase=null;
+  for(const id of ['customer-erp','consultation-models','customer-profile-view','customer-purchase-view','customer-background-fields','customer-candidates'])$(id).innerHTML='';
+  $('customer-erp').classList.add('hidden');$('profile-email').textContent='';
+  $('customer-edit-form').classList.add('hidden');$('customer-profile-panel').classList.remove('editing');
+  $('customer-sources').classList.add('hidden');$('customer-sources').open=false;
+  for(const id of ['inquiry-pending','customer-edit','customer-edit-cancel','customer-profile-save','customer-retry'])$(id).classList.add('hidden');
+  for(const key of customerKeys)$('customer-'+key).value='';
+  $('customer-profile-panel').classList.add('empty-facts');$('customer-heading').classList.add('hidden');$('customer-error').textContent='';$('customer-conflict-status').textContent='';
+  $('customer-auto-status').textContent='正在读取资料';$('customer-profile-panel').setAttribute('aria-busy','true');$('customer-profile-save').disabled=false;
+}
+function sourceText(source={}){
+  const stamp=typeof source.date==='number'?date(source.date):source.date||'';
+  const methods={llm_inquiry:'AI 识别本次咨询',customer_attachment_context:'客户提供的附件',manual_inquiry:'客服更正',current_customer_message:'本次客户来信',same_conversation_customer_context:'本次会话较早来信',manual:'人工修改',lingxing_readonly:'领星核对',customer_mail:'客户自述',attachment_ocr:'客户凭证 / OCR',forwarded_receipt:'客户提供的转发凭证'};
+  return [methods[source.method]||(source.attachment?'客户凭证 / OCR':'邮件线索'),['manual','manual_inquiry'].includes(source.method)?source.actor||'':'',stamp,source.message_id&&source.method!=='lingxing_readonly'?'邮件 '+source.message_id:'',source.attachment||''].filter(Boolean).join(' · ');
+}
+function fieldSourceBadge(source){return source?'<small class="customer-origin">'+esc(sourceText(source))+'</small>':''}
+function factRows(value,keys,sources={}){return '<dl class="customer-facts">'+keys.map(k=>'<div class="'+(['address','note'].includes(k)?'wide':'')+'"><dt>'+fieldNames[k]+'</dt><dd>'+factText(value?.[k])+fieldSourceBadge(sources[k])+'</dd></div>').join('')+'</dl>'}
+const recordKindNames={clue:'资料线索',order_identified:'已识别订单号',device_identified:'设备资料',erp_confirmed:'领星已核对订单',manual:'人工资料'};
+const ownershipNames={unknown:'归属待核对',customer_stated:'客户自述',receipt_provided:'客户提供凭证',erp_confirmed:'领星明确关联',manual:'人工记录'};
+function currentInquiry(){
+  const value=customerData?.inquiry;
+  return value?.thread_id===customerThread && value.email===customerData.email ? value : null;
+}
+function consultationModels(){
+  const names=new Map();
+  for(const raw of currentInquiry()?.models||[]){
+    const name=textField(raw).trim().replace(/\s+/g,' '),key=name.toLowerCase();
+    if(name&&!names.has(key))names.set(key,name);
+  }
+  return [...names.values()];
+}
+function conversationValues(){
+  const profile=customerData.profile, inquiry=currentInquiry();
+  const summary=inquiry&&profile.summary_scope==='current_inquiry'?profile.product_summary:{};
+  const values={product:consultationModels().join('、')};
+  for(const key of customerKeys){
+    if(key==='product'||!textField(summary?.[key]).trim())continue;
+    const source=profile.product_summary_sources?.[key];
+    if(source?.thread_id!==customerThread)continue;
+    if(['customer_mail','forwarded_receipt','manual'].includes(source.method)||
+       (source.method==='attachment_ocr'&&source.reading_status==='read'&&['text','high_confidence_ocr'].includes(source.reading_reliability)))values[key]=summary[key];
+  }
+  return values;
+}
+function renderCompactProduct(){
+  const inquiry=currentInquiry(), models=consultationModels(), values=conversationValues();
+  $('inquiry-pending').classList.toggle('hidden',inquiry?.resolution_status!=='pending');
+  const visible=customerKeys.filter(key=>key!=='product'&&textField(values[key]).trim());
+  $('customer-profile-panel').classList.toggle('empty-facts',!models.length&&!visible.length);
+  $('customer-heading').textContent='咨询设备';$('customer-heading').classList.toggle('hidden',!models.length);
+  const modelSource=sourceText(inquiry?.source||{});
+  const sources=customerData.profile.product_summary_sources||{};
+  $('consultation-models').innerHTML=models.map(name=>'<span class="consultation-chip" title="'+esc(name+' · '+modelSource)+'">'+esc(name)+'</span>').join('')+
+    (inquiry?.manual&&models.length?'<small class="customer-origin">客服更正</small>':'');
+  $('customer-profile-view').innerHTML=visible.map(key=>{
+    const source=sources[key],label=source.method==='manual'?'客服更正':['attachment_ocr','forwarded_receipt'].includes(source.method)?'客户凭证':'';
+    return '<div><dt>'+fieldNames[key]+'</dt><dd title="'+esc(values[key]+' · '+sourceText(source))+'">'+esc(values[key])+
+      (label?'<small class="inline-origin">'+label+'</small>':'')+'</dd></div>';
+  }).join('');
+  $('customer-edit').textContent=models.length||visible.length?'编辑':'补充资料';
+}
+function customerEditMode(enabled){
+  $('consultation-models').classList.toggle('hidden',enabled);
+  customerEditing=enabled;$('customer-profile-panel').classList.toggle('editing',enabled);
+  $('customer-profile-view').classList.toggle('hidden',enabled);$('customer-edit-form').classList.toggle('hidden',!enabled);
+  for(const key of customerKeys)$('customer-'+key).disabled=!enabled||customerSaving;
+  for(const id of ['customer-profile-save','customer-edit-cancel'])$(id).classList.toggle('hidden',!enabled);
+  $('customer-edit').classList.toggle('hidden',enabled||!customerData);$('customer-edit').disabled=customerSaving;
+  $('customer-profile-save').disabled=customerSaving;$('customer-edit-cancel').disabled=customerSaving;
+  $('extract-profile-files').disabled=enabled||customerSaving;
+}
+function startProductEdit(id=''){
+  if(!customerData||customerSaving)return;
+  const record=id?(customerData.profile.purchases||[]).find(r=>r.id===id):null;
+  if(id&&!record)return;
+  const value=record||conversationValues();
+  $('customer-heading').classList.remove('hidden');$('customer-heading').textContent=record?'编辑历史资料':'编辑本次会话资料';
+  $('model-edit-label').textContent=record?'记录型号':'咨询设备（多款用顿号分隔）';
+  $('customer-phone').closest('label').classList.toggle('hidden',!!record);
+  productEditBase={target:id,inquiryRevision:currentInquiry()?.revision,values:{}};
+  for(const key of customerKeys){
+    productEditBase.values[key]=textField(value[key]);
+    $('customer-'+key).value=productEditBase.values[key];
+  }
+  customerEditMode(true);$('customer-error').textContent='';$('customer-product').focus();
+}
+function fillCustomer(){
+  const p=customerData.profile;$('profile-email').textContent=customerData.email||'';
+  const records=p.purchases||[];
+  $('customer-background-fields').innerHTML=factRows(p.fields,['language','address','note'],p.sources);
+  $('customer-purchase-view').innerHTML=records.map(r=>'<article class="customer-order"><h4>'+esc(recordKindNames[r.record_kind]||'资料线索')+' · '+esc(r.order_number||r.serial_number||'待核对')+'</h4><p>'+esc(ownershipNames[r.ownership_status]||'归属待核对')+'；资料记录不表示购买次数或设备数量。</p>'+factRows(r,purchaseKeys,r.sources)+'<button type="button" class="button subtle" data-edit-product-record="'+esc(r.id)+'">编辑这条资料</button></article>').join('');
+  const clues=p.product_clues||[];
+  if(clues.length)$('customer-purchase-view').innerHTML+='<div id="customer-product-clues"><h4>资料线索 · 尚不代表已购产品</h4>'+clues.map(r=>'<article class="customer-order customer-clue"><h4>资料线索</h4>'+factRows(r,purchaseKeys,r.sources)+(r.evidence?.length?'<details><summary>原始证据</summary>'+r.evidence.map(e=>'<p>'+esc(fieldNames[e.field]||e.field||'线索')+'：'+esc(e.value||'')+'<br>'+esc(sourceText(e))+'</p>').join('')+'</details>':'')+'</article>').join('')+'</div>';
+  document.querySelectorAll('[data-edit-product-record]').forEach(b=>b.onclick=()=>{startProductEdit(b.dataset.editProductRecord);$('details-panel').classList.add('hidden');$('board').classList.remove('details-open');$('show-details').setAttribute('aria-expanded','false')});
+  $('customer-auto-status').textContent=(p.updated_at?'资料更新时间：'+date(p.updated_at):'暂无资料更新时间');
+  $('customer-conflict-status').textContent=p.conflicts?.length?'资料存在差异，保留各来源，待核对。':'';
+  $('customer-retry').classList.add('hidden');$('customer-sources').classList.remove('hidden');$('customer-profile-panel').setAttribute('aria-busy','false');
+  renderCompactProduct();customerEditMode(false);renderCandidates();renderErp();rememberCustomer();
+}
+function renderCandidates(){
+  const p=customerData.profile;
+  const provenance=Object.entries(p.sources||{}).map(([k,v])=>'<div class="customer-source">'+esc(fieldNames[k]||k)+'<small>'+esc(sourceText(v))+'</small></div>').join('');
+  const differences=(p.conflicts||[]).map(c=>'<p class="knowledge-warning">'+esc(fieldNames[c.field.split('.').at(-1)]||c.field)+'：原资料 '+factText(c.current)+'；新线索 '+factText(c.suggested)+'<br>'+esc(sourceText(c.source))+'</p>').join('');
+  const clues=[...(p.unassigned_candidates||[]),...(customerData.candidates||[])];
+  const values=conversationValues(), sources=p.product_summary_sources||{};
+  const inquiry=currentInquiry(), resolution={pending:'咨询设备正在识别',failed:'本次咨询识别失败，可核对邮件后补充',unconfigured:'模型未配置，仅可识别来信中明确的型号'}[inquiry?.resolution_status]||'';
+  const scoped=customerKeys.filter(k=>values[k]).map(k=>'<div class="customer-source">'+
+    esc(k==='product'?'咨询设备':fieldNames[k])+' · '+esc(values[k])+fieldSourceBadge(k==='product'?currentInquiry()?.source:sources[k])+'</div>').join('');
+  $('customer-candidates').innerHTML=(resolution?'<p class="feature-info">'+esc(resolution)+'</p>':'')+(scoped?'<h4>本次会话资料来源</h4>'+scoped:'')+provenance+differences+clues.map(r=>'<div class="candidate"><span>'+esc(fieldNames[r.field]||r.field)+'：'+esc(r.value)+'<small>'+esc(sourceText(r))+(r.purchase_order?' · 订单线索 '+esc(r.purchase_order):'')+'</small></span></div>').join('')||'<p class="feature-info">暂无来源记录</p>';
+}
+
+
+// ERP is prepared by the server. Only its confirmed order whitelist is rendered.
+const customerCache=new Map(),erpLinkEdits=new Map();
+let customerPollTimer=null,erpBusy=false,erpError='',erpReadVersion=0;
+function inquiryViewKey(view){
+  const turn=(view.turns||[]).findLast(t=>!t.is_support&&t.role!=='support');
+  const message=view.latest_customer_message_id||turn?.id;
+  const email=viewEmail(view);
+  return message&&email?JSON.stringify([status.mailbox,status.user?.id,view.thread_id,email,message]):'';
+}
+function rememberCustomer(){
+  if(!customerData||!customerTurnKey)return;
+  customerCache.set(customerTurnKey,JSON.parse(JSON.stringify(customerData)));
+  if(customerCache.size>50)customerCache.delete(customerCache.keys().next().value);
+}
+function viewEmail(view){
+  const mailbox=(status.mailbox||'').toLowerCase();
+  const one=value=>{const all=[...new Set((String(value||'').match(/[A-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi)||[]).map(e=>e.toLowerCase()))].filter(e=>e!==mailbox);return all.length===1?all[0]:''};
+  const latest=(view.turns||[]).findLast(t=>!t.is_support&&t.role!=='support');
+  return one(latest?.sender||latest?.from)||one(view.to);
+}
+const erpStatusNames={idle:'尚未准备关联资料',loading:'正在核对领星资料',ready:'关联资料已准备',partial:'部分关联资料可用',failed:'领星查询失败',not_configured:'领星连接尚未配置',no_identity:'客户身份待核对'};
+const snStatusNames={confirmed:'领星接口明确返回机器 SN',not_maintained:'已开放 SN 字段，但订单未维护机器 SN',not_exposed:'当前只读工具未开放订单与机器 SN 关系',permission_denied:'查询 SN 的权限被拒绝',query_failed:'SN 查询失败',unknown:'SN 维护或接口能力尚未确认'};
+const simpleText=value=>typeof value==='string'||typeof value==='number'?String(value):'';
+function erpTime(value){return typeof value==='number'?date(value):simpleText(value)}
+const matchBasisNames={exact_buyer_email:'准确买家邮箱匹配',exact_order_number:'订单号一致（关联线索）',platform_context:'平台上下文一致',human_verified:'人工核对客户归属'};
+const erpErrorNames={permission_denied:'权限不足',rate_limited:'请求受限',timeout:'查询超时',preparation_timeout:'准备超时',query_failed:'查询失败',not_supported:'当前不支持',unsupported:'当前不支持'};
+function auxiliarySummary(value,kind){
+  if(typeof value==='string')return value;
+  if(!value||typeof value!=='object')return '';
+  const labels={found:'已取得核对记录',not_found:'本次查询未找到相关记录',needs_confirmation:'相关记录需继续核对',needs_store_context:'缺少可核对店铺信息，未查询跨店记录',not_configured:'尚未配置',unavailable:'暂不可用',error:'查询失败',missing_params:'缺少查询线索',...erpErrorNames};
+  const rows=kind==='tracking'?value.tracking_records:value.work_orders;
+  const records=(Array.isArray(rows)?rows:[]).map(row=>{
+    const parts=kind==='tracking'?[row.carrier_name,row.tracking_number||row.query_no,row.status_name||(simpleText(row.status)?'状态代码 '+simpleText(row.status):''),row.last_event,row.last_event_time]:[row.work_order_no,row.type_name||row.type,row.status_name||(simpleText(row.status)?'状态代码 '+simpleText(row.status):'')];
+    return parts.map(simpleText).filter(Boolean).join(' · ');
+  }).filter(Boolean);
+  return [labels[value.status]||'状态待核对',...records,simpleText(value.message)].filter(Boolean).join('；');
+}
+function orderSourceText(source){
+  if(typeof source==='string')return source;
+  if(source?.method==='lingxing_readonly')return '领星只读核对'+(source.updated_at?' · '+erpTime(source.updated_at):'');
+  return '';
+}
+function renderErp(){
+  const node=$('customer-erp'),value=customerData?.erp;
+  node.classList.toggle('hidden',!value);node.classList.add('customer-erp');if(!value){node.innerHTML='';return}
+  if(value.identity_email&&value.identity_email.toLowerCase()!==(customerData.email||'').toLowerCase()){node.innerHTML='<p class="erp-error">关联资料身份不一致，请重新载入客户邮件。</p>';return}
+  const pending=['idle','loading','partial','no_identity'].includes(value.status),failed=['failed','not_configured'].includes(value.status);
+  const meta=[value.cached?'缓存资料':'',value.updated_at?'更新 '+erpTime(value.updated_at):'',value.retry_at?'可重试时间 '+erpTime(value.retry_at):''].filter(Boolean).join(' · ');
+  const orders=(value.orders||[]).filter(r=>['confirmed','manual_confirmed'].includes(r.match_status));
+  const candidates=(value.candidates||[]).filter(r=>r.match_status==='needs_confirmation');
+  node.innerHTML='<div class="erp-header"><h3>领星关联订单 <small class="erp-policy">售后由人工决定</small></h3><button type="button" class="button subtle" id="customer-erp-refresh" '+(erpBusy||(value.status==='loading'&&!erpError)?'disabled':'')+'>核对更新</button></div>'+
+    '<p class="erp-status '+(failed?'failed':pending?'pending':'')+'" role="status">'+esc(erpStatusNames[value.status]||'关联状态待核对')+(value.error_code?' · '+esc(erpErrorNames[value.error_code]||'查询异常'):'')+'</p>'+
+    '<p class="erp-meta">'+esc(meta||'尚无查询时间')+'</p><p class="erp-sn">'+esc(snStatusNames[value.sn?.status]||snStatusNames.unknown)+'</p>'+
+    orders.map((r,i)=>'<article class="erp-order"><h4>已关联订单 '+(i+1)+' · '+esc(r.order_number||'订单号未提供')+'</h4><p class="erp-meta">'+esc([r.platform,r.store_name,r.match_status==='manual_confirmed'?'人工核对关联':'已核实关联'].filter(Boolean).join(' · '))+'</p>'+
+      (r.match_basis?.length?'<p class="erp-basis">匹配依据：'+r.match_basis.map(v=>matchBasisNames[v]||simpleText(v)).filter(Boolean).map(esc).join('；')+'</p>':'')+
+      (r.items||[]).map(item=>'<div class="erp-item"><strong>'+esc(item.title||item.product_name||'产品名称未提供')+'</strong><small>'+esc([item.sku||item.seller_sku?'SKU '+(item.sku||item.seller_sku):'',item.asin?'ASIN '+item.asin:'',item.quantity||item.qty?'订单行数量 '+(item.quantity||item.qty):''].filter(Boolean).join(' · '))+'</small><small>型号：'+esc(item.product_mapping?.model||'待核对')+(item.product_mapping?.hardware_required?' · 硬件版本需核对，不猜版本':'')+(item.product_mapping?.source?' · '+esc(item.product_mapping.source==='active_product_knowledge_exact_alias'?'已启用产品规格的明确型号':'产品规格匹配'):'')+'</small></div>').join('')+
+      '<dl class="customer-facts"><div><dt>ERP 机器 SN</dt><dd>'+((r.serial_numbers||[]).map(simpleText).filter(Boolean).map(esc).join('、')||'<span class="customer-empty">未取得 · 不由 SKU / 订单号推算</span>')+'<small class="customer-origin">'+esc(snStatusNames[(r.serial_numbers||[]).length?'confirmed':r.sn_status]||'SN状态待核对')+'</small></dd></div><div><dt>订单状态</dt><dd>'+factText(r.order_status)+'</dd></div><div><dt>购买时间</dt><dd>'+factText(erpTime(r.purchase_time))+'</dd></div><div><dt>更新时间</dt><dd>'+factText(erpTime(r.updated_at))+'</dd></div><div class="wide"><dt>物流摘要</dt><dd>'+factText(auxiliarySummary(r.tracking,'tracking'))+'</dd></div><div class="wide"><dt>售后摘要</dt><dd>'+factText(auxiliarySummary(r.after_sales,'after_sales'))+'</dd></div></dl>'+
+      (r.sources?.length?'<p class="erp-basis">来源：'+r.sources.map(orderSourceText).filter(Boolean).map(esc).join(' · ')+'</p>':'')+'</article>').join('')+
+    (!orders.length?'<p class="erp-meta">暂无可展示的领星核对结果。</p>':'')+
+    '<details class="erp-limitations"><summary>查询范围与资料核实说明</summary><p class="erp-meta">'+esc(value.message||'只展示明确关联订单；未取得资料不代表客户未购买。')+'</p><p class="erp-meta">'+esc(value.sn?.message||'机器 SN 不由 SKU、ASIN、订单号或发货单编号推算。')+'</p><p class="erp-meta">客户邮件 / 凭证提取与领星核实分别记录。退款、换机、取消或补发由人工核实并最终决定；订单存在不代表批准售后，未提供的退款/保修政策不能推断。</p></details>'+
+    candidates.map(c=>{const edit=erpLinkEdits.get(c.id)||{};return '<details class="erp-candidate" data-erp-candidate="'+esc(c.id)+'" '+(edit.open?'open':'')+'><summary>待核对 · '+esc(c.order_number||'订单线索')+' · '+esc([c.platform,c.store_name].filter(Boolean).join(' / '))+'</summary><p>'+esc(c.reason||'关联依据不足，不能仅凭订单号认领。')+'</p><p class="erp-meta">确认前不显示或采用候选产品、地址、电话或 SN。</p><label>核对依据<textarea data-erp-reason maxlength="1000" placeholder="记录人工核实该订单与当前客户的依据">'+esc(edit.reason||'')+'</textarea></label><label class="check"><input type="checkbox" data-erp-verified '+(edit.verified?'checked':'')+'><span>我已核实订单属于当前客户，依据不只是客户提供的订单号。</span></label><div class="feature-actions"><button type="button" class="button" data-erp-action="reject" '+(erpBusy||value.status==='loading'?'disabled':'')+'>排除此候选</button><button type="button" class="button primary" data-erp-action="confirm" '+(erpBusy||value.status==='loading'?'disabled':'')+'>确认关联</button></div></details>'}).join('')+
+    '<p class="erp-error" role="alert" id="customer-erp-error">'+esc(erpError)+'</p>';
+  $('customer-erp-refresh').onclick=refreshErp;
+  node.querySelectorAll('[data-erp-candidate]').forEach(row=>{
+    const id=row.dataset.erpCandidate,state=erpLinkEdits.get(id)||{reason:'',verified:false,open:false};erpLinkEdits.set(id,state);
+    row.ontoggle=()=>{state.open=row.open};row.querySelector('[data-erp-reason]').oninput=e=>{state.reason=e.target.value};row.querySelector('[data-erp-verified]').onchange=e=>{state.verified=e.target.checked};
+    row.querySelectorAll('[data-erp-action]').forEach(button=>button.onclick=()=>linkErp(id,button.dataset.erpAction));
+  });
+}
+function acceptErp(value){
+  if(value.identity_email&&value.identity_email.toLowerCase()!==customerData.email.toLowerCase()){erpError='客户身份已变化，请重新打开邮件核对。';renderErp();return false}
+  customerData={...customerData,erp:value};rememberCustomer();renderErp();return true;
+}
+async function reconcileErpProfile(request,thread,readVersion=erpReadVersion){
+  const value=await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile');
+  if(!customerCurrent(request,thread)||readVersion!==erpReadVersion)return false;
+  const previousMessage=customerData.inquiry?.latest_message_id;
+  if(value.email!==customerData.email||(previousMessage&&value.inquiry?.latest_message_id&&value.inquiry.latest_message_id!==previousMessage)){
+    resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');
+    $('customer-error').textContent='当前来信已变化，请重新打开核对。';return false;
+  }
+  const changed=value.profile&&(value.profile.revision>customerData.profile.revision||value.inquiry?.revision>(customerData.inquiry?.revision??-1)||value.inquiry?.resolution_status!==customerData.inquiry?.resolution_status);
+  if(changed&&!customerEditing&&!customerSaving)customerData={...customerData,profile:value.profile,inquiry:value.inquiry,candidates:value.candidates||customerData.candidates};
+  else if(changed)$('customer-error').textContent='资料已有更新，当前编辑保留；保存时将核对版本，或取消并重新载入。';
+  if(value.erp){erpError='';acceptErp(value.erp)}
+  if(changed&&!customerEditing&&!customerSaving)fillCustomer();
+  return true;
+}
+function scheduleProfilePoll(request,thread,attempt=0){
+  clearTimeout(customerPollTimer);
+  if(!customerCurrent(request,thread))return;
+  const pendingInquiry=customerData?.inquiry?.resolution_status==='pending';
+  if(!pendingInquiry&&customerData?.erp?.status!=='loading')return;
+  if(pendingInquiry&&attempt>=8&&customerData.erp?.status!=='loading'){
+    $('inquiry-pending').classList.add('hidden');$('customer-error').textContent='咨询设备仍待确认，可稍后重新载入。';
+    $('customer-retry').classList.remove('hidden');return;
+  }
+  if(attempt>=40){erpError='查询仍在后台进行，可稍后核对更新。';renderErp();return}
+  const readVersion=erpReadVersion;
+  customerPollTimer=setTimeout(async()=>{
+    if(!customerCurrent(request,thread)||readVersion!==erpReadVersion)return;
+    if(document.hidden){scheduleProfilePoll(request,thread,attempt+1);return}
+    try{if(await reconcileErpProfile(request,thread,readVersion))scheduleProfilePoll(request,thread,attempt+1);
+    }catch(e){if(customerCurrent(request,thread)&&readVersion===erpReadVersion){erpError='更新失败，保留现有资料：'+e.message;renderErp()}}
+  },pendingInquiry?Math.min(1500*(attempt+1),6000):1500);
+}
+async function refreshErp(){
+  if(!customerData||erpBusy)return;
+  const thread=customerThread,request=customerRequest,email=customerData.email;++erpReadVersion;clearTimeout(customerPollTimer);erpBusy=true;erpError='';renderErp();
+  try{const value=await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile/erp-refresh','POST',{email});if(!customerCurrent(request,thread))return;acceptErp(value);if(value.status!=='loading')await reconcileErpProfile(request,thread);scheduleProfilePoll(request,thread)}
+  catch(e){if(customerCurrent(request,thread)){erpError=e.message;renderErp()}}
+  finally{if(customerCurrent(request,thread)){erpBusy=false;renderErp()}}
+}
+async function linkErp(id,action){
+  if(!customerData?.erp||erpBusy)return;
+  const edit=erpLinkEdits.get(id)||{};
+  if((edit.reason||'').trim().length<8||(action==='confirm'&&!edit.verified)){erpError='请填写至少 8 字的核对依据；确认关联前还需明确勾选已核实客户身份。';renderErp();return}
+  const thread=customerThread,request=customerRequest,email=customerData.email,revision=customerData.erp.revision;++erpReadVersion;clearTimeout(customerPollTimer);erpBusy=true;erpError='';renderErp();
+  try{const value=await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile/erp-links/'+encodeURIComponent(id),'PUT',{email,revision,action,reason:edit.reason.trim()});
+    if(!customerCurrent(request,thread))return;erpLinkEdits.delete(id);acceptErp(value);await reconcileErpProfile(request,thread);scheduleProfilePoll(request,thread);
+  }catch(e){if(customerCurrent(request,thread)){erpError=e.message;renderErp()}}
+  finally{if(customerCurrent(request,thread)){erpBusy=false;renderErp()}}
+}
+
+async function loadCustomer(view,force=false){
+  const thread=view.thread_id;if(!thread){resetCustomer('此记录没有可关联的客户线程');$('customer-profile-panel').setAttribute('aria-busy','false');return}
+  const viewKey=inquiryViewKey(view);
+  if(!force&&viewKey&&viewKey===customerTurnKey&&(customerData||customerReading))return;
+  resetCustomer();customerThread=thread;customerTurnKey=viewKey;customerReading=true;const request=customerRequest,readVersion=erpReadVersion;
+  const cached=customerCache.get(viewKey),expected=viewEmail(view),message=latestMessageId(view);
+  if(!force&&cached&&expected&&cached.email.toLowerCase()===expected){
+    customerData=JSON.parse(JSON.stringify(cached));if(customerData.erp)customerData.erp.cached=true;fillCustomer();
+    $('customer-auto-status').textContent+=' · 本页缓存，正在核对更新';$('customer-profile-panel').setAttribute('aria-busy','true');
+  }
+  if(!demo&&(!customerData||(!currentInquiry()?.manual&&!consultationModels().length)))$('inquiry-pending').classList.remove('hidden');
+  try{
+    if(demo){$('customer-auto-status').textContent='演示未连接客户档案';$('customer-profile-panel').setAttribute('aria-busy','false');return}
+    const value=await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile');
+    if(!customerCurrent(request,thread))return;
+    if((expected&&expected!==value.email?.toLowerCase())||(message&&value.inquiry?.latest_message_id&&message!==value.inquiry.latest_message_id)){
+      resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');
+      $('customer-error').textContent='当前来信已变化，请重新打开核对。';return;
+    }
+    if(readVersion!==erpReadVersion&&customerData)value.erp=customerData.erp;
+    if(customerData&&value.profile.revision<customerData.profile.revision)value.profile=customerData.profile;
+    if(customerData?.inquiry&&value.inquiry?.revision<customerData.inquiry.revision)value.inquiry=customerData.inquiry;
+    if(customerEditing||customerSaving){
+      customerData={...customerData,erp:value.erp};renderErp();rememberCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');
+      if(value.profile.revision!==customerData.profile.revision)$('customer-error').textContent='资料已有更新，当前编辑保留；保存时将核对版本，或取消并重新载入。';
+    }else{customerData=value;fillCustomer()}
+    scheduleProfilePoll(request,thread);
+  }catch(e){if(customerCurrent(request,thread)){$('inquiry-pending').classList.add('hidden');$('customer-auto-status').textContent=customerData?'更新失败，保留本页缓存资料':'资料暂未载入';$('customer-error').textContent=e.message;$('customer-retry').classList.remove('hidden');$('customer-profile-panel').setAttribute('aria-busy','false')}}
+  finally{if(request===customerRequest)customerReading=false}
+}
+async function retryAttachments(view){
+  const thread=view.thread_id,request=opening;
+  for(const btn of document.querySelectorAll('#thread-messages .file-retry')){
+    btn.disabled=true;btn.textContent='正在重试';
+  }
+  try{
+    const value=await api('/review/threads/'+encodeURIComponent(thread)+'/retry-attachments','POST',{confirmed:true});
+    if(request!==opening||selected?.thread_id!==thread)return;
+    selected.attachment_readings=value.attachment_readings;
+    renderAttachmentReadings(selected,value.attachment_readings);
+  }catch(e){
+    if(request!==opening||selected?.thread_id!==thread)return;
+    for(const btn of document.querySelectorAll('#thread-messages .file-retry')){
+      btn.textContent='重试';btn.disabled=false;btn.title=e.message;
+    }
+  }
+}
+function renderAttachmentReadings(view,readings){
+  if(selected?.thread_id!==view.thread_id||!Array.isArray(readings))return;
+  const files=new Map(readings.filter(r=>r.message_id&&Number.isInteger(r.index))
+    .map(r=>[JSON.stringify([r.message_id,r.index]),r]));
+  for(const btn of document.querySelectorAll('#thread-messages [data-file]')){
+    const reading=files.get(JSON.stringify([btn.dataset.message,Number(btn.dataset.file)]));
+    if(!reading)continue;
+    const node=btn.parentElement.querySelector('.inbound-reading');
+    const labels={read:'已读取',pending:'尚待读取',processing:'正在读取',unsupported:'不支持解析',retryable_error:'读取暂时失败',failed:'无法解析'};
+    node.dataset.state=reading.status;node.removeAttribute('title');
+    node.textContent=reading.status==='read'&&reading.used_for_draft===false?'已读取 · 起草时未使用':labels[reading.status]||'';
+    if(['failed','unsupported','retryable_error'].includes(reading.status)&&reading.error)node.title=reading.error;
+    if(reading.status==='retryable_error'&&reading.retryable===true){
+      const retry=document.createElement('button');retry.type='button';retry.className='button subtle file-retry';retry.textContent='重试';
+      retry.setAttribute('aria-label','重新读取附件 '+(reading.filename||''));retry.onclick=()=>retryAttachments(view);
+      node.append(' ',retry);
+    }
+  }
+}
+updateIncomingReadings=function(view){
+  if(selected?.thread_id===view.thread_id&&Array.isArray(view.attachment_readings)){
+    selected.attachment_readings=view.attachment_readings;renderAttachmentReadings(selected,view.attachment_readings);
+  }
+};
+showThread=function(view){originalShowThread(view);renderAttachmentReadings(view,view.attachment_readings);if(view.reply_state==='notice'||view.historical){resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false')}
+  else if(!view.fromList||customerCache.has(inquiryViewKey(view)))loadCustomer(view)};
+$('customer-retry').onclick=()=>selected&&loadCustomer(selected,true);
+$('customer-edit').onclick=()=>startProductEdit();
+$('customer-edit-cancel').onclick=()=>{if(!customerSaving){productEditBase=null;fillCustomer();$('customer-error').textContent=''}};
+$('customer-profile-save').onclick=async()=>{
+  if(!customerData||!customerEditing||customerSaving||!productEditBase)return;
+  const thread=customerThread,request=customerRequest,current=customerData,base=productEditBase;
+  const changed=Object.fromEntries(customerKeys.filter(k=>$('customer-'+k).value!==base.values[k]).map(k=>[k,$('customer-'+k).value]));
+  if(!Object.keys(changed).length){productEditBase=null;fillCustomer();return}
+  const fields=base.target?{}:Object.fromEntries(Object.entries(changed).filter(([key])=>key!=='product'));
+  const purchases=(current.profile.purchases||[]).map(row=>row.id===base.target?{id:row.id,...changed}:{id:row.id});
+  if(!Number.isInteger(base.inquiryRevision)){$('customer-error').textContent='请重新载入会话后再保存资料';$('customer-retry').classList.remove('hidden');return}
+  const payload={revision:current.profile.revision,inquiry_revision:base.inquiryRevision,confirmed:true,email:current.email,fields,purchases};
+  if(!base.target&&Object.hasOwn(changed,'product')){
+    if(!Number.isInteger(base.inquiryRevision)){$('customer-error').textContent='请重新载入会话后再更正咨询型号';$('customer-retry').classList.remove('hidden');return}
+    payload.inquiry={revision:base.inquiryRevision,models:changed.product.split(/[、,，\n]/).map(v=>v.trim()).filter(Boolean)};
+  }
+  customerSaving=true;customerEditMode(true);$('customer-error').textContent='';
+  try{
+    await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile','PUT',payload);
+    if(!customerCurrent(request,thread))return;
+    ++erpReadVersion;customerCache.delete(customerTurnKey);customerSaving=false;productEditBase=null;notify('资料已保存');
+    await loadCustomer(selected,true);
+  }catch(e){if(customerCurrent(request,thread)){$('customer-error').textContent=e.message+'；当前修改保留。';$('customer-retry').classList.remove('hidden')}}
+  finally{if(customerCurrent(request,thread)){customerSaving=false;customerEditMode(customerEditing)}}
+};
+$('extract-profile-files').onclick=async()=>{
+  if(!customerData||customerEditing||customerSaving)return;
+  const thread=customerThread,request=customerRequest;customerSaving=true;customerEditMode(false);
+  $('customer-error').textContent='正在读取当前线程附件并补充资料，已有信息和人工修改会保留…';
+  try{const value=await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile/extract','POST');if(!customerCurrent(request,thread))return;customerSaving=false;await loadCustomer(selected,true)}
+  catch(e){if(customerCurrent(request,thread))$('customer-error').textContent=e.message}
+  finally{if(customerCurrent(request,thread)){customerSaving=false;customerEditMode(false)}}
+};
+openRow=async function(id,rowHint=null){if(uploading)return notify('请等待附件上传完成');if(busy||navigating)return;resetCustomer();try{return await originalOpenRow(id,rowHint)}finally{if(!selected&&pendingThreadId===id){resetCustomer('客户对话未载入，请重新选择邮件');$('customer-profile-panel').setAttribute('aria-busy','false')}}};
+const originalChangeTab=changeTab;
+changeTab=async function(value){if(busy||navigating)return;resetCustomer('请选择客户邮件');$('customer-profile-panel').setAttribute('aria-busy','false');return originalChangeTab(value)};
+const originalRefresh=$('refresh').onclick;
+$('refresh').onclick=async()=>{if(busy)return;resetCustomer();return originalRefresh()};
+
+showRecord=function(view){
+  originalShowRecord(view);
+  for(const event of view.events||[]){if(event.action!=='sent')continue;
+    const tracking=event.data.tracking_status;
+    const text=!tracking?.active?'此邮件未启用工作台打开追踪':tracking.opened?'检测到打开 · '+date(tracking.opened)+' · '+tracking.count+' 次图片加载（不等同于阅读次数）':'尚未检测到打开（不代表未读）';
+    const node=document.createElement('div');node.className='tracking-status';node.textContent=text;$('record-panel').appendChild(node);
+  }
+};
+
+// Unified safe preview for incoming files and composer uploads.
+openAttachment=async function(thread,message,index,button){
+  if(demo)return notify('示例不包含真实附件');const version=++previewVersion;button.disabled=true;
+  const base=thread==='upload'?'/review/uploads/'+encodeURIComponent(message):'/review/threads/'+encodeURIComponent(thread)+'/messages/'+encodeURIComponent(message)+'/attachments/'+index;
+  try{const value=await api(base+'/preview');if(version!==previewVersion)return;
+    button.closest?.('.inbound-file')?.querySelector('.preview-feedback')?.replaceChildren();
+    $('attachment-name').textContent=value.filename;$('attachment-download').href=base;$('attachment-download').download=value.filename;
+    for(const key of ['attachment-text','attachment-image','attachment-pager','attachment-video'])$(key).classList.add('hidden');
+    $('attachment-video').pause();$('attachment-video').removeAttribute('src');
+    if(value.kind==='pdf'){pdfPreview={base,pages:value.pages,page:0};$('attachment-pager').classList.remove('hidden');showPdfPage()}
+    else if(value.kind==='video'){$('attachment-video').src=value.url;$('attachment-video').classList.remove('hidden')}
+    else if(['image','raster'].includes(value.kind)){$('attachment-image').src=base+(value.kind==='raster'?'/preview?page=0':'');$('attachment-image').classList.remove('hidden')}
+    else{$('attachment-text').textContent=value.text||'文件没有可显示的文字。';$('attachment-text').classList.remove('hidden')}
+    if(!$('attachment-dialog').open)$('attachment-dialog').showModal();
+  }catch(e){
+    if(version!==previewVersion)return;
+    const node=button.closest?.('.inbound-file')?.querySelector('.preview-feedback');
+    if(node){const link=document.createElement('a');link.href=base;link.download='';link.textContent='下载原文件';
+      node.replaceChildren('预览失败 · ',link);node.title=e.message;
+    }else notify(e.message);
+  }finally{button.disabled=false}
+};
+const originalCloseAttachment=closeAttachment;
+closeAttachment=()=>{$('attachment-video').pause();$('attachment-video').removeAttribute('src');originalCloseAttachment()};
+$('attachment-close').onclick=closeAttachment;
+
+$('tracking-help').onclick=()=>$('tracking-dialog').showModal();$('tracking-close').onclick=()=>$('tracking-dialog').close();
+$('current-user').onclick=()=>$('my-password').onclick();
+$('profile-logout').onclick=()=>{$('profile-dialog').close();$('logout').onclick()};
+
+// References live in processing details, not inside customer-facing prose.
+const originalQuality=showQuality;
+showQuality=function(view,extra=''){
+  originalQuality(view,extra);
+  const refs=view.knowledge_references||[];
+  const statuses={empty:'尚无启用的产品资料',model_unknown:'未识别到具体型号',no_relevant_fact:'资料中未找到直接相关的参数',unavailable:'产品资料暂不可用'};
+  const node=document.createElement('section');node.id='knowledge-references';
+  node.innerHTML='<h3>产品资料参考</h3>'+(view.knowledge_requires_version?'<p class="knowledge-warning">同一系列存在不同硬件版本，需核对型号代码，不能混用参数。</p>':'')+
+    (refs.length?'<p class="feature-info">以下资料用于本次起草，供人工核对；空白或 / 表示未确认，Android 不表示允许安装 APK。价格、库存和订单状态须查询实时来源。</p>'+refs.map(r=>'<details class="knowledge-reference"><summary>'+esc(r.product)+' · '+esc(r.label)+'</summary><pre>'+esc(r.value)+'</pre><a href="/review/product-knowledge/sources/'+encodeURIComponent(r.source_id)+'/file" download>'+esc(r.source)+' · '+esc(r.location)+' · v'+esc(r.version)+' · 下载原文件</a></details>').join(''):
+      '<p class="feature-info">'+esc(statuses[view.knowledge_status]||'未记录产品资料参考')+'，不能据此猜测功能。</p>');
+  $('draft-info').appendChild(node);
+  const prepared=view.erp_evidence;
+  if(prepared){
+    const evidence=document.createElement('section');evidence.id='draft-erp-evidence';
+    const orders=(prepared.orders||[]).filter(o=>['confirmed','manual_confirmed'].includes(o.match_status));
+    evidence.innerHTML='<h3>起草时的领星资料</h3><p class="feature-info">'+esc(erpStatusNames[prepared.status]||'当时关联状态待核对')+(prepared.updated_at?' · '+esc(erpTime(prepared.updated_at)):'')+' · '+orders.length+' 个已关联订单</p>'+
+      '<p class="feature-info">这是本次起草保留的资料快照；当前客户资料更新后，已有草稿不会自行改写。退款、换机等仍由人工决定。</p>'+
+      orders.map(o=>'<details class="knowledge-reference"><summary>'+esc(o.order_number)+' · '+esc(o.platform||'')+'</summary><p>'+esc((o.items||[]).map(i=>i.product_mapping?.model||i.title||i.product_name||i.sku||'待核对产品').join('、'))+'</p><p>机器 SN：'+esc((o.serial_numbers||[]).map(simpleText).filter(Boolean).join('、')||snStatusNames[o.sn_status]||'未取得')+'</p></details>').join('');
+    $('draft-info').appendChild(evidence);
+  }
+};
+
+let knowledgeSources=[],knowledgeSource=null,knowledgeNext=null,knowledgeFact=null,knowledgeLoading=false,knowledgeRequest=0;
+async function loadKnowledgeSources(){
+  knowledgeSources=(await api('/review/product-knowledge/sources')).sources;
+  $('knowledge-sources').innerHTML=knowledgeSources.map(s=>'<button class="knowledge-source '+(knowledgeSource?.id===s.id?'selected':'')+'" data-knowledge-source="'+esc(s.id)+'"><strong>'+esc(s.filename)+'</strong><small>v'+esc(s.version)+' · '+(s.active?'已启用':'未启用')+' · '+s.metadata.fact_count+' 条参数</small></button>').join('')||'<p class="feature-info">上传资料后检查参数，再确认启用。</p>';
+  document.querySelectorAll('[data-knowledge-source]').forEach(b=>b.onclick=()=>selectKnowledge(b.dataset.knowledgeSource));
+}
+async function selectKnowledge(id){
+  knowledgeSource=knowledgeSources.find(s=>s.id===id);if(!knowledgeSource)return;
+  knowledgeFact=null;knowledgeNext=null;++knowledgeRequest;
+  document.querySelectorAll('[data-knowledge-source]').forEach(b=>b.classList.toggle('selected',b.dataset.knowledgeSource===id));
+  $('knowledge-source-title').textContent=knowledgeSource.filename+' · v'+knowledgeSource.version;
+  $('knowledge-original').href='/review/product-knowledge/sources/'+encodeURIComponent(id)+'/file';$('knowledge-original').classList.remove('hidden');
+  $('knowledge-activate').textContent=knowledgeSource.active?'停用此资料':'确认启用资料';$('knowledge-activate').classList.remove('hidden');
+  const meta=knowledgeSource.metadata||{};
+  $('knowledge-warnings').innerHTML='<p>待核对 '+(meta.review_count||0)+' 项 · 未确认 '+(meta.unknown_count||0)+' 项'+(meta.image_count?' · 含 '+meta.image_count+' 张嵌入图片；图片识别结果须以导入警告为准，不能视为已读参数':'')+'</p>'+(meta.warnings||[]).map(w=>'<p>'+esc(w.location)+'：'+esc(w.reason)+'</p>').join('');
+  $('knowledge-query').value='';await loadKnowledgeFacts(0);
+}
+async function loadKnowledgeFacts(offset=0){
+  if(!knowledgeSource)return;
+  const source=knowledgeSource,request=++knowledgeRequest;
+  $('knowledge-facts').textContent='正在读取参数…';$('knowledge-more').classList.add('hidden');$('knowledge-error').textContent='';
+  const value=await api('/review/product-knowledge/sources/'+encodeURIComponent(source.id)+'/facts?offset='+offset+'&q='+encodeURIComponent($('knowledge-query').value));
+  if(request!==knowledgeRequest||knowledgeSource?.id!==source.id)return;
+  knowledgeNext=value.next_offset;
+  $('knowledge-facts').innerHTML='<p class="feature-info">共 '+value.total+' 条 · 按完整型号 / 硬件代码核对，勿合并不同版本</p>'+value.records.map(r=>'<article class="knowledge-fact"><strong>'+esc(r.model_name)+' · '+esc(r.label)+'</strong><pre>'+esc(r.value)+'</pre><small>'+esc(r.category)+' · '+esc(r.location)+'</small>'+(r.original_value!==undefined&&r.original_value!==r.value?'<details class="knowledge-original-value"><summary>原始参数值</summary><pre>'+esc(r.original_value)+'</pre></details>':'')+'<span class="knowledge-badge '+(r.status==='review'?'review':'')+'">'+({ready:'可用于起草',unknown:'来源未确认',review:'待核对，不用于起草'}[r.status])+(r.reason?' · '+esc(r.reason):'')+'</span> <button class="button subtle" data-knowledge-fact="'+esc(r.id)+'">修改</button></article>').join('');
+  $('knowledge-more').classList.toggle('hidden',knowledgeNext===null);
+  document.querySelectorAll('[data-knowledge-fact]').forEach(b=>b.onclick=()=>{
+    knowledgeFact=value.records.find(r=>r.id===b.dataset.knowledgeFact);$('knowledge-edit-label').textContent=knowledgeFact.model_name+' · '+knowledgeFact.label+' · '+knowledgeFact.location;
+    $('knowledge-edit-value').value=knowledgeFact.value;$('knowledge-edit-status').value=knowledgeFact.status;$('knowledge-edit-error').textContent='';$('knowledge-edit-dialog').showModal();
+  });
+}
+$('settings-knowledge').onclick=async()=>{
+  if(status.user?.role!=='admin')return;
+  $('knowledge-error').textContent='';$('knowledge-dialog').showModal();
+  try{await loadKnowledgeSources();if(knowledgeSources.length)await selectKnowledge(knowledgeSources.find(s=>s.active)?.id||knowledgeSources[0].id)}catch(e){$('knowledge-error').textContent=e.message}
+};
+$('knowledge-close').onclick=()=>{++knowledgeRequest;$('knowledge-dialog').close()};
+$('knowledge-search').onclick=()=>loadKnowledgeFacts(0).catch(e=>$('knowledge-error').textContent=e.message);
+$('knowledge-query').onkeydown=e=>{if(e.key==='Enter')$('knowledge-search').onclick()};
+$('knowledge-more').onclick=()=>loadKnowledgeFacts(knowledgeNext).catch(e=>$('knowledge-error').textContent=e.message);
+$('knowledge-refresh').onclick=async()=>{try{const id=knowledgeSource?.id;await loadKnowledgeSources();if(id)await selectKnowledge(id)}catch(e){$('knowledge-error').textContent=e.message}};
+$('knowledge-activate').onclick=async()=>{
+  if(status.user?.role!=='admin'||!knowledgeSource||knowledgeLoading)return;knowledgeLoading=true;$('knowledge-activate').disabled=true;
+  try{const value=await api('/review/product-knowledge/sources/'+encodeURIComponent(knowledgeSource.id)+'/active','PUT',{revision:knowledgeSource.revision,enabled:!knowledgeSource.active});await loadKnowledgeSources();await selectKnowledge(value.id);notify(value.active?'已启用；后续起草会检索该版本资料':'资料已停用，后续起草不再参考')}
+  catch(e){$('knowledge-error').textContent=e.message}finally{knowledgeLoading=false;$('knowledge-activate').disabled=false}
+};
+$('knowledge-edit-close').onclick=()=>$('knowledge-edit-dialog').close();
+$('knowledge-edit-save').onclick=async()=>{
+  if(status.user?.role!=='admin'||!knowledgeSource||!knowledgeFact)return;$('knowledge-edit-save').disabled=true;
+  try{knowledgeSource=await api('/review/product-knowledge/sources/'+encodeURIComponent(knowledgeSource.id)+'/facts/'+encodeURIComponent(knowledgeFact.id),'PUT',{
+    revision:knowledgeSource.revision,value:$('knowledge-edit-value').value,status:$('knowledge-edit-status').value});$('knowledge-edit-dialog').close();await loadKnowledgeFacts(0);notify('参数已更新，后续起草使用新内容')}
+  catch(e){$('knowledge-edit-error').textContent=e.message}finally{$('knowledge-edit-save').disabled=false}
+};
+$('knowledge-upload').onclick=()=>{if(status.user?.role==='admin')$('knowledge-file').click()};
+$('knowledge-file').onchange=async()=>{
+  const file=$('knowledge-file').files[0];if(status.user?.role!=='admin'||!file||knowledgeLoading)return;
+  if(file.size>20*1048576)return notify('资料每份最多 20 MB');
+  knowledgeLoading=true;$('knowledge-upload').disabled=true;$('knowledge-upload-status').textContent='正在上传并解析资料…';
+  try{const value=await new Promise((resolve,reject)=>{
+    const xhr=new XMLHttpRequest();xhr.open('POST','/review/product-knowledge/upload?filename='+encodeURIComponent(file.name)+'&product='+encodeURIComponent($('knowledge-product').value));xhr.withCredentials=true;xhr.timeout=600000;
+    xhr.setRequestHeader('Content-Type','application/octet-stream');xhr.upload.onprogress=e=>{$('knowledge-upload-status').textContent=e.lengthComputable&&e.loaded<e.total?'正在上传 '+Math.round(e.loaded/e.total*100)+'%':'正在完整读取资料，请稍候…'};
+    xhr.onerror=()=>reject(Error('连接失败，请检查网络'));
+    xhr.ontimeout=()=>reject(Error('解析等待超时，可稍后刷新资料列表；资料不会自动启用。'));
+    xhr.onload=()=>{try{const data=JSON.parse(xhr.responseText);xhr.status>=200&&xhr.status<300?resolve(data):reject(Error(data.detail||'资料上传失败'))}catch{reject(Error('服务器未返回有效结果'))}};xhr.send(file);
+  });await loadKnowledgeSources();await selectKnowledge(value.id);$('knowledge-upload-status').textContent='资料已读取，请检查参数后启用';
+  }catch(e){$('knowledge-error').textContent=e.message;$('knowledge-upload-status').textContent='上传未完成，可刷新查看结果'}finally{knowledgeLoading=false;$('knowledge-upload').disabled=false;$('knowledge-file').value=''}
+};
+}

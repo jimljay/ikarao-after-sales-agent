@@ -13,7 +13,7 @@ from email import policy
 from email.parser import BytesParser
 from email.utils import getaddresses
 
-from app.email_parser import html_to_plain_text
+from app.email_parser import html_to_plain_text, extract_email_address
 from app.reply_quality import review_quality
 from app.mail_display import with_display_fields
 
@@ -48,7 +48,8 @@ def _text(message) -> str:
 
 
 def _attachments(message) -> list[dict]:
-    return [{'filename': part.get_filename() or '未命名附件', 'mime_type': part.get_content_type()}
+    return [{'filename': part.get_filename() or '未命名附件', 'mime_type': part.get_content_type(),
+             'size':len(part.get_payload(decode=True) or b''),'managed_id':str(part.get('X-Ikarao-Upload-ID',''))}
             for part in message.walk()
             if part.get_content_disposition() == 'attachment' or part.get_filename()]
 
@@ -59,6 +60,10 @@ def _raw(client, draft_id: str) -> dict:
 
 def _conversation(client, thread_id: str) -> dict:
     thread = client.service.users().threads().get(userId='me', id=thread_id, format='full').execute()
+    return conversation_from_raw(client, thread)
+
+
+def conversation_from_raw(client, thread: dict, truncate: bool = True) -> dict:
     messages = [m for m in thread.get('messages', []) if 'DRAFT' not in m.get('labelIds', [])]
     turns = []
     latest_rfc_id = ''
@@ -75,9 +80,11 @@ def _conversation(client, thread_id: str) -> dict:
                 collect_files(child)
         collect_files(payload)
         turns.append({'id': message['id'], 'attachments': file_metadata, 'sender': headers.get('from', ''),
-                      'date': headers.get('date', ''), 'subject': headers.get('subject', ''),
-                      'body': body[:100000], 'truncated': len(body) > 100000,
-                      'is_support': 'SENT' in message.get('labelIds', [])})
+                      'reply_to':headers.get('reply-to',''), 'date': headers.get('date', ''), 'subject': headers.get('subject', ''),
+                      'body': body[:100000] if truncate else body, 'truncated': truncate and len(body) > 100000,
+                      'received_ms': int(message.get('internalDate') or 0),
+                      'is_support': 'SENT' in message.get('labelIds', []) or
+                          extract_email_address(headers.get('from','')) == getattr(client,'support_email','')})
     version = hashlib.sha256('\0'.join(m['id'] for m in messages).encode()).hexdigest()
     return with_display_fields({'turns': turns, 'thread_revision': version, 'latest_rfc_id': latest_rfc_id})
 
@@ -103,7 +110,7 @@ def list_drafts(client, page_token: str = '') -> dict:
     for item in items:
         batch.add(client.service.users().messages().get(
             userId='me', id=item['message']['id'], format='metadata',
-            metadataHeaders=['To', 'Cc', 'Subject', 'Date'],
+            metadataHeaders=['To', 'Cc', 'Subject', 'Date', 'X-Ikarao-Draft-Source'],
             fields='id,threadId,snippet,labelIds,payload(headers)',
         ), request_id=item['id'])
     if items:
@@ -117,6 +124,7 @@ def list_drafts(client, page_token: str = '') -> dict:
             continue
         headers = {h['name'].lower(): h['value'] for h in msg.get('payload', {}).get('headers', [])}
         rows.append({'id': item['id'], 'thread_id': msg.get('threadId', ''),
+                     'created_by_agent': headers.get('x-ikarao-draft-source') == 'agent-v1',
                      'subject': headers.get('subject', '（无主题）'), 'to': headers.get('to', ''),
                      'cc': headers.get('cc', ''), 'snippet': html.unescape(msg.get('snippet', '')),
                      'labels': [canonical.get(label_names.get(lid, lid), label_names.get(lid, lid)) for lid in msg.get('labelIds', [])]})
@@ -130,15 +138,34 @@ def read_draft(client, draft_id: str) -> dict:
     parent = str(message.get('In-Reply-To', '')).strip()
     stale = bool(parent and conversation['latest_rfc_id'] != parent)
     view = {'id': draft_id, 'thread_id': draft['message']['threadId'], 'revision': _revision(draft),
+            'created_by_agent': str(message.get('X-Ikarao-Draft-Source', '')) == 'agent-v1',
+            'manual_supplement':str(message.get('X-Ikarao-Draft-Source','')) in {'human-supplement-v1','human-reply-v1'},
+            'attachments_processed':str(message.get('X-Ikarao-Attachment-Processing',''))=='complete-v1',
             'to': str(message.get('To', '')), 'cc': str(message.get('Cc', '')),
             'bcc': str(message.get('Bcc', '')), 'subject': str(message.get('Subject', '')),
             'body': _text(message), 'attachments': _attachments(message),
             'stale': stale, 'thread_revision': conversation['thread_revision'],
             'turns': conversation['turns']}
-    return with_display_fields({**view, **review_quality(view)})
+    view = with_display_fields({**view, **review_quality(view)})
+    # Managed footer is visible separately, never editable as a second signature.
+    try:
+        footer = _decode(str(message.get('X-Ikarao-Managed-Footer', ''))).decode()
+    except (ValueError, UnicodeError):
+        footer = ''
+    if footer:
+        from app.mail_display import without_footer
+        view['reply_body']=without_footer(view.get('reply_body',''),footer)
+    view['managed_footer'] = footer
+    view['managed_upload_ids'] = str(message.get('X-Ikarao-Uploads','')).split(',') if message.get('X-Ikarao-Uploads') else []
+    view['tracking_enabled'] = bool(message.get('X-Ikarao-Tracking'))
+    view['composer_saved'] = bool(message.get('X-Ikarao-Composer'))
+    try:view['saved_signature']=_decode(str(message.get('X-Ikarao-Signature',''))).decode()
+    except (ValueError,UnicodeError):view['saved_signature']=''
+    return view
 
 
-def update_draft(client, draft_id: str, revision: str, body: str) -> dict:
+def render_draft(client, draft_id: str, revision: str, body: str, options: dict | None = None) -> dict:
+    """Build MIME without mutating Gmail; shared by Save and final human Send."""
     draft = _raw(client, draft_id)
     if _revision(draft) != revision:
         raise ReviewConflict('草稿已在其他页面修改，请重新载入后再编辑。')
@@ -167,9 +194,56 @@ def update_draft(client, draft_id: str, revision: str, body: str) -> dict:
                 part.set_content('<div>' + html.escape(body).replace('\n', '<br>') + '</div>', subtype='html')
             else:
                 part.set_content(body)
-    raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
-    client.service.users().drafts().update(userId='me', id=draft_id,
-        body={'message': {'raw': raw, 'threadId': draft['message']['threadId']}}).execute()
+    if options is not None:
+        # Replace only workbench-managed uploads; retain every original attachment.
+        def remove_managed(part):
+            if part.is_multipart():
+                part.set_payload([p for p in part.iter_parts() if not p.get('X-Ikarao-Upload-ID')])
+                for child in part.iter_parts(): remove_managed(child)
+        remove_managed(message)
+        for name in ('X-Ikarao-Managed-Footer','X-Ikarao-Uploads','X-Ikarao-Tracking','X-Ikarao-Composer','X-Ikarao-Signature'):
+            if name in message: del message[name]
+        footer=options.get('footer','')
+        message['X-Ikarao-Composer']='v1'
+        if options.get('signature'):message['X-Ikarao-Signature']=base64.urlsafe_b64encode(options['signature'].encode()).decode()
+        if footer:message['X-Ikarao-Managed-Footer']=base64.urlsafe_b64encode(footer.encode()).decode()
+        uploads=options.get('uploads',[])
+        if uploads:message['X-Ikarao-Uploads']=','.join(r['id'] for r in uploads)
+        # An HTML alternative is added for authenticated human-selected tracking.
+        pixel=options.get('pixel','')
+        def html_body():
+            content=html.escape(body).replace('\n','<br>')
+            content=re.sub(r'https?://[^\s<>]+',lambda m:'<a href="'+m.group()+'">'+m.group()+'</a>',content)
+            return '<div>'+content+'</div>'
+        def add_html(part):
+            if part.get_content_disposition()=='attachment' or part.get_filename():return
+            if part.is_multipart():
+                for child in list(part.iter_parts()): add_html(child)
+            elif part.get_content_type()=='text/html':
+                content=html_body()
+                if pixel:content+='<img src="'+html.escape(pixel,quote=True)+'" width="1" height="1" alt="">'
+                part.set_content(content,subtype='html')
+        if pixel:
+            message['X-Ikarao-Tracking']='pixel-v1'
+            if not any(p.get_content_type()=='text/html' for p in message.walk()):
+                plain=message.get_body(preferencelist=('plain',)) if message.is_multipart() else message
+                if plain is not None:plain.add_alternative(html_body(),subtype='html')
+        add_html(message)
+        from pathlib import Path
+        for row in uploads:
+            if row['mode']!='attachment':continue
+            major,minor=row['mime'].split('/',1)
+            message.add_attachment(Path(row['path']).read_bytes(),maintype=major,subtype=minor,filename=row['filename'])
+            list(message.iter_attachments())[-1]['X-Ikarao-Upload-ID']=row['id']
+    raw_bytes=message.as_bytes()
+    if len(raw_bytes)>34*1024*1024:raise ReviewConflict('邮件编码后过大，请将附件改为下载链接。')
+    raw = base64.urlsafe_b64encode(raw_bytes).decode()
+    return {'raw':raw,'threadId':draft['message']['threadId']}
+
+
+def update_draft(client, draft_id: str, revision: str, body: str, options: dict | None = None) -> dict:
+    rendered=render_draft(client,draft_id,revision,body,options)
+    client.service.users().drafts().update(userId='me', id=draft_id,body={'message':rendered}).execute()
     return read_draft(client, draft_id)
 
 
@@ -177,9 +251,13 @@ def validate_send(client, draft_id: str, revision: str, thread_revision: str) ->
     view = read_draft(client, draft_id)
     if view['revision'] != revision or view['thread_revision'] != thread_revision:
         raise ReviewConflict('草稿或邮件对话已更新，请重新审核后再发送。')
+    return validate_view(view)
+
+
+def validate_view(view:dict) -> dict:
     if view['stale']:
         raise ReviewConflict('草稿生成后对话已有新回复，请先在 Gmail 核查并更新草稿。')
-    recipients = getaddresses([view['to'], view['cc'], view['bcc']])
+    recipients = getaddresses([value for value in (view['to'],view['cc'],view['bcc']) if value.strip()])
     if not view['to'].strip() or not recipients or any(
         not re.fullmatch(r'[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+', address)
         for _, address in recipients
@@ -188,6 +266,63 @@ def validate_send(client, draft_id: str, revision: str, thread_revision: str) ->
     if not view['body'].strip() or re.search(r'\[INTERNAL NOTE\s*:', view['body'], re.I):
         raise ReviewConflict('请先删除内部备注并确认正文完整。')
     return view
+
+
+def prepare_snapshot(client,draft_id,revision,thread_revision,body,options=None):
+    view=read_draft(client,draft_id)
+    if view['revision']!=revision or view['thread_revision']!=thread_revision:
+        raise ReviewConflict('草稿或邮件对话已更新，请重新审核。')
+    files=view['attachments']
+    if options is not None:
+        files=[a for a in files if not a.get('managed_id')]+[
+            {'filename':r['filename'],'mime_type':r['mime'],'size':r['size'],'managed_id':r['id']}
+            for r in options.get('uploads',[]) if r['mode']=='attachment']
+    preview=validate_view({**view,'body':body,'attachments':files})
+    if options is not None:preview.update(tracking_enabled=bool(options.get('pixel')),managed_footer=options.get('footer',''))
+    rendered=render_draft(client,draft_id,revision,body,options)
+    return {'view':preview,'raw':rendered['raw']}
+
+
+def send_snapshot(client,draft_id,revision,thread_revision,raw):
+    view=read_draft(client,draft_id)
+    if view['revision']!=revision or view['thread_revision']!=thread_revision or view['stale']:
+        raise ReviewConflict('邮件或草稿已变化，已停止发送，请重新审核。')
+    message=BytesParser(policy=policy.default).parsebytes(_decode(raw))
+    if any(str(message.get(k,''))!=view[k.lower()] for k in ('To','Cc','Bcc','Subject')):
+        raise ReviewConflict('发送预览的收件人或主题不匹配，已停止发送。')
+    validate_view({**view,'body':_text(message)})
+    # Gmail supports supplying updated MIME in drafts.send. There is no prior
+    # drafts.update call, so cancelling the preview cannot overwrite a draft.
+    result=client.service.users().drafts().send(userId='me',body={
+        'id':draft_id,'message':{'raw':raw,'threadId':view['thread_id']}}).execute()
+    return {'message_id':result['id'],'thread_id':result.get('threadId','')}
+
+
+def prepare_supplement(client,thread_id,pending=False,expected_message_id=None):
+    """Explicit human action: reopen an existing supplement or create a blank one."""
+    from email.message import EmailMessage
+    from app.customer_history import identity
+    view=read_thread(client,thread_id)
+    if not view['turns'] or bool(view['turns'][-1].get('is_support'))==pending:
+        raise ReviewConflict('会话状态已有更新，请刷新后处理。')
+    if pending and view['turns'][-1].get('id')!=expected_message_id:
+        raise ReviewConflict('会话已有更新，请重新打开最新来信。')
+    recipient=identity(view,client.support_email)
+    parent=view.get('latest_rfc_id','')
+    if not recipient or not parent:raise ReviewConflict('无法确认收件人或原邮件线程，请人工核查。')
+    message_id='<ikarao-supplement-'+hashlib.sha256((thread_id+'\0'+parent).encode()).hexdigest()+'@ikarao.com>'
+    drafts=client.service.users().drafts().list(userId='me',q='rfc822msgid:'+message_id,maxResults=10).execute()
+    for row in drafts.get('drafts',[]):
+        existing=read_draft(client,row['id'])
+        if existing['thread_id']==thread_id and not existing['stale']:return existing
+    message=EmailMessage()
+    message['To']=recipient;message['Subject']=view.get('subject','') if view.get('subject','').lower().startswith('re:') else 'Re: '+view.get('subject','')
+    message['Message-ID']=message_id;message['In-Reply-To']=parent;message['References']=parent
+    message['X-Ikarao-Draft-Source']='human-reply-v1' if pending else 'human-supplement-v1'
+    message.set_content('')
+    result=client.service.users().drafts().create(userId='me',body={'message':{
+        'raw':base64.urlsafe_b64encode(message.as_bytes()).decode(),'threadId':thread_id}}).execute()
+    return read_draft(client,result['id'])
 
 
 def send_draft(client, draft_id: str, revision: str, thread_revision: str) -> dict:
@@ -222,7 +357,7 @@ def search_threads(client, query: str = '', page_token: str = '') -> dict:
         thread = results.get(item['id'])
         if not thread:
             continue
-        messages = [m for m in thread.get('messages', []) if 'DRAFT' not in m.get('labelIds', [])]
+        messages = [m for m in thread.get('messages', []) if 'DRAFT' not in m.get('labelIds', []) and 'SENT' not in m.get('labelIds', [])]
         if not messages:
             continue
         headers = {h['name'].lower(): h['value'] for h in messages[-1].get('payload', {}).get('headers', [])}

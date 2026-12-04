@@ -57,9 +57,84 @@ class ReviewArchive:
                  json.dumps(snapshot, ensure_ascii=False)))
 
     def event(self, thread_id: str, draft_id: str, action: str, data: dict):
+        identifier=uuid.uuid4().hex
         with self.connection() as db:
             db.execute('INSERT INTO review_events VALUES (?,?,?,?,?,?)',
-                (uuid.uuid4().hex, thread_id, draft_id, action, time.time(), json.dumps(data, ensure_ascii=False)))
+                (identifier, thread_id, draft_id, action, time.time(), json.dumps(data, ensure_ascii=False)))
+        return identifier
+
+    def saved_reply(self,thread_id,message_id):
+        """Local first paint only, Gmail revision checks still govern save and send."""
+        with self.connection() as db:
+            row=db.execute("SELECT action,data FROM review_events WHERE thread_id=? AND action IN ('edited','sent','generated') ORDER BY created_at DESC LIMIT 1",(thread_id,)).fetchone()
+        if not row or row['action']!='edited':return None
+        data=json.loads(row['data'])
+        if data.get('parent_message_id')==message_id:return data.get('reply_body')
+        return None
+
+    def legacy_preview(self, view, language='auto'):
+        """None = genuine saved draft; empty dict = verified obsolete machine text."""
+        from app.quick_reply import is_generic_reply
+        if (view.get('composer_saved') or view.get('manual_supplement') or
+                not is_generic_reply(view.get('reply_body') or view.get('body',''))):
+            return None
+        with self.connection() as db:
+            edited=db.execute("SELECT 1 FROM review_events WHERE draft_id=? AND action='edited' LIMIT 1",(view['id'],)).fetchone()
+            if edited:
+                return None
+            generated=db.execute("SELECT data FROM review_events WHERE draft_id=? AND action='generated' ORDER BY created_at DESC LIMIT 1",(view['id'],)).fetchone()
+            recorded=json.loads(generated[0]).get('draft_reply','') if generated else ''
+            if recorded:
+                # Gmail edits outside the workbench may retain the agent MIME
+                # header. A different body has no proven machine provenance.
+                text=' '.join((view.get('reply_body') or view.get('body','')).split())
+                if ' '.join(recorded.split())!=text:
+                    return None
+            elif not view.get('created_by_agent'):
+                return None
+            rows=db.execute("SELECT data FROM review_events WHERE draft_id=? AND action='replacement_preview' ORDER BY created_at DESC",(view['id'],))
+            for row in rows:
+                data=json.loads(row[0])
+                if (data['base_revision']==view.get('revision') and data['thread_revision']==view.get('thread_revision') and
+                        (language=='auto' or data['target_reply_language']==language)):
+                    return data
+        return {}
+
+    def machine_signature(self,view):
+        """Only an unedited Gmail draft identical to its recorded generation is eligible."""
+        from app.mail_display import split_generated_signature,split_quoted_content
+        if view.get('composer_saved') or view.get('manual_supplement'):
+            return ''
+        body=split_quoted_content(view.get('body',''))[0].strip().replace('\r\n','\n')
+        _,footer=split_generated_signature(body)
+        if not footer:return ''
+        with self.connection() as db:
+            row=db.execute("""SELECT action,data FROM review_events WHERE thread_id=? AND draft_id=?
+                AND action IN ('generated','edited') ORDER BY created_at DESC LIMIT 1""",(view['thread_id'],view['id'])).fetchone()
+        if not row or row['action']!='generated':return ''
+        recorded=json.loads(row['data']).get('draft_reply','').strip().replace('\r\n','\n')
+        original=view.get('body','').strip().replace('\r\n','\n')
+        return footer if original==recorded else ''
+
+    def draft_evidence(self,draft_id):
+        """Only committed generations/saves describe the saved Gmail draft."""
+        with self.connection() as db:
+            rows=db.execute("SELECT data FROM review_events WHERE draft_id=? AND action IN ('generated','edited') ORDER BY created_at DESC",(draft_id,)).fetchall()
+        for row in rows:
+            data=json.loads(row[0])
+            evidence={k:v for k,v in data.items() if k.startswith('knowledge_') or k in {'attachment_readings','erp_evidence','erp_status','reply_focus_review','target_reply_language','language_repair'}}
+            if evidence:return evidence
+        return {}
+
+    def adopted_preview(self,draft_id,revision,body,actor,actor_id=None):
+        with self.connection() as db:
+            rows=db.execute("SELECT data FROM review_events WHERE draft_id=? AND action IN ('generated_preview','replacement_preview') ORDER BY created_at DESC",(draft_id,)).fetchall()
+        for row in rows:
+            data=json.loads(row[0]);preview=data.get('preview_body','').strip()
+            same_actor=data.get('actor_id')==actor_id if actor_id and data.get('actor_id') else data.get('actor')==actor
+            if data.get('base_revision')==revision and (same_actor or data.get('generated_replacement') is True) and preview and body.strip()==preview:
+                return {k:v for k,v in data.items() if k.startswith('knowledge_') or k in {'attachment_readings','erp_evidence','erp_status','reply_focus_review','target_reply_language','language_repair'}}
+        return {}
 
     def generated_drafts(self, draft_ids: list[str]) -> set[str]:
         if not draft_ids:
@@ -72,16 +147,19 @@ class ReviewArchive:
     def get_thread(self, thread_id: str) -> dict | None:
         with self.connection() as db:
             row = db.execute('SELECT snapshot FROM conversations WHERE id=?', (thread_id,)).fetchone()
-            events = db.execute('SELECT id,draft_id,action,created_at,data FROM review_events WHERE thread_id=? ORDER BY created_at DESC LIMIT 100', (thread_id,)).fetchall()
-        if not row:
+            events = db.execute("SELECT id,draft_id,action,created_at,data FROM review_events WHERE thread_id=? AND action IN ('generated','generated_preview','edited','sent') ORDER BY created_at DESC LIMIT 100", (thread_id,)).fetchall()
+        if not row or not events:
             return None
         return {**json.loads(row['snapshot']), 'events': [dict(e, data=json.loads(e['data'])) for e in events]}
 
-    def search(self, query: str = '', offset: int = 0, limit: int = 25) -> dict:
+    def search(self, query: str = '', offset: int = 0, limit: int = 25, sent_only: bool = False) -> dict:
         query = query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
         with self.connection() as db:
-            rows = db.execute("SELECT id,subject,customer,updated_at FROM conversations WHERE search_text LIKE ? ESCAPE '\\' ORDER BY updated_at DESC LIMIT ? OFFSET ?", ('%' + query + '%', limit + 1, offset)).fetchall()
-            total = db.execute("SELECT COUNT(*) FROM conversations WHERE search_text LIKE ? ESCAPE '\\'", ('%' + query + '%',)).fetchone()[0]
+            where = "search_text LIKE ? ESCAPE '\\' AND EXISTS (SELECT 1 FROM review_events e WHERE e.thread_id=conversations.id AND e.action IN ('generated','generated_preview','edited','sent'))"
+            if sent_only:
+                where += " AND EXISTS (SELECT 1 FROM review_events s WHERE s.thread_id=conversations.id AND s.action='sent')"
+            rows = db.execute('SELECT id,subject,customer,updated_at FROM conversations WHERE ' + where + ' ORDER BY ' + ("(SELECT MAX(created_at) FROM review_events s WHERE s.thread_id=conversations.id AND s.action='sent')" if sent_only else 'updated_at') + ' DESC LIMIT ? OFFSET ?', ('%' + query + '%', limit + 1, offset)).fetchall()
+            total = db.execute('SELECT COUNT(*) FROM conversations WHERE ' + where, ('%' + query + '%',)).fetchone()[0]
         return {'records': [dict(r) for r in rows[:limit]], 'total': total,
                 'next_offset': offset + limit if len(rows) > limit else None}
 
@@ -93,4 +171,6 @@ class ReviewArchive:
                           'customer': context.get('sender', '')})
         self.event(context['thread_id'], draft_id, 'generated', {
             k: result[k] for k in ('draft_reply', 'internal_summary', 'evidence', 'tool_calls',
-                                   'status_label', 'detected_category', 'llm_provider', 'llm_model') if k in result})
+                                   'status_label', 'detected_category', 'llm_provider', 'llm_model', 'attachment_readings',
+                                   'knowledge_references','knowledge_status','knowledge_models','knowledge_requires_version',
+                                   'erp_evidence','erp_status','human_decision_guarded','reply_focus_review','inquiry_devices','target_reply_language','language_repair') if k in result})

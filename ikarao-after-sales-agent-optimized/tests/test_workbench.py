@@ -49,6 +49,7 @@ class TestWorkbench(unittest.TestCase):
         self.gmail.prepare_review_send=MagicMock(side_effect=lambda *a:dict(self.data))
         self.gmail.send_review_draft=MagicMock(return_value={'message_id':'sent1','thread_id':'t1'})
         self.gmail.read_review_thread=MagicMock(return_value=self.data)
+        self.gmail.read_archived_thread=MagicMock(return_value=self.data)
         self.gmail.search_review_threads=MagicMock(return_value={'threads':[self.data], 'next_page_token':''})
     def tearDown(self):
         self.env.stop();test_api.TestAPI.tearDown(self)
@@ -64,9 +65,17 @@ class TestWorkbench(unittest.TestCase):
         ticket=self.client.post('/review/start-link',headers=test_api.HEADERS).json()['path'].split('=')[1]
         self.assertEqual(self.client.post('/review/connect',headers={'Origin':'https://evil.example'},json={'bootstrap':ticket}).status_code,403)
         self.assertEqual(self.client.post('/review/connect',headers={'Origin':'http://testserver'},json={'bootstrap':ticket}).status_code,200)
+        self.assertEqual(self.client.get('/review/drafts').status_code,401)
+        self.assertEqual(self.client.post('/review/setup',headers={'Origin':'http://testserver'},json={
+            'username':'admin.test','name':'Test Admin','password':'synthetic-password-123'}).status_code,200)
+        self.assertEqual(self.client.post('/review/connect',headers={'Origin':'http://testserver'},json={
+            'username':'admin.test','password':'synthetic-password-123'}).status_code,200)
         self.assertEqual(self.client.get('/review/drafts').status_code,200)
-        self.assertEqual(self.client.post('/review/connect',headers={'Origin':'http://testserver'},json={'bootstrap':ticket}).status_code,401)
-        self.assertEqual(self.client.put('/review/drafts/r1',headers={'Origin':'https://evil.example'},json={'revision':REV,'body':'New'}).status_code,403)
+        # Launch links can never bypass configured username/password accounts.
+        self.client.post('/review/disconnect',headers={'Origin':'http://testserver'})
+        self.assertTrue(self.client.post('/review/connect',headers={'Origin':'http://testserver'},json={'bootstrap':ticket}).json()['login_required'])
+        self.assertEqual(self.client.get('/review/drafts').status_code,401)
+        self.assertEqual(self.client.put('/review/drafts/r1',headers={**test_api.HEADERS,'Origin':'https://evil.example'},json={'revision':REV,'body':'New'}).status_code,403)
     def test_edit_persists_before_after_and_history_search(self):
         response=self.client.put('/review/drafts/r1',headers=test_api.HEADERS,json={'revision':REV,'body':'Updated reply'})
         self.assertEqual(response.status_code,200)
@@ -109,10 +118,12 @@ class TestWorkbench(unittest.TestCase):
         self.assertNotIn('__NONCE__',response.text)
         self.assertIn('esc(t.display_body',response.text)
         self.assertIn('esc(t.quoted_body)',response.text)
-    def test_mail_search_and_open_saves_snapshot_without_model(self):
+    def test_mail_search_and_open_does_not_archive_unprocessed_mail(self):
         self.assertEqual(self.client.get('/review/mail?q=older@example.com',headers=test_api.HEADERS).status_code,200)
         self.assertEqual(self.client.get('/review/threads/t1',headers=test_api.HEADERS).status_code,200)
-        self.assertEqual(self.client.get('/review/history?q=IKA1234',headers=test_api.HEADERS).json()['total'],1)
+        self.assertEqual(self.client.get('/review/history?q=IKA1234',headers=test_api.HEADERS).json()['total'],0)
+        self.client.get('/review/drafts/r1',headers=test_api.HEADERS)
+        self.assertEqual(self.client.get('/review/history',headers=test_api.HEADERS).json()['total'],0)
         self.runner.process_ticket.assert_not_called()
     def test_generated_draft_preserves_internal_audit(self):
         self.gmail.contexts['t1'].update(thread_id='t1',turns=[{'role':'customer','body':'Order IKA1234'}])
@@ -138,6 +149,8 @@ class TestWorkbench(unittest.TestCase):
 
     def test_sources_do_not_claim_all_existing_gmail_drafts_are_ai(self):
         data=self.client.get('/review/drafts',headers=test_api.HEADERS).json()
+        self.assertEqual(data['drafts'],[])
+        data=self.client.get('/review/drafts?scope=all',headers=test_api.HEADERS).json()
         self.assertEqual(data['drafts'][0]['draft_source'],'gmail')
         store=ReviewArchive(str(Path(self.settings.operations_db_path).parent/'review-history.db'))
         store.event('t1','r1','generated',{'draft_reply':'Synthetic original'})
@@ -177,7 +190,7 @@ class TestWorkbench(unittest.TestCase):
         self.runner.process_ticket.assert_not_called()
         self.runner.process_ticket.return_value={'processing_error':True}
         self.assertEqual(self.client.post(path,headers=test_api.HEADERS,json=payload).status_code,502)
-        self.runner.process_ticket.return_value={'draft_reply':'Complete synthetic response.'}
+        self.runner.process_ticket.return_value={'draft_reply':'Hi Alex, please share your order number so we can check this issue.'}
         self.gmail.read_review_draft.side_effect=[view(),{**view(),'thread_revision':'e'*64}]
         self.assertEqual(self.client.post(path,headers=test_api.HEADERS,json=payload).status_code,409)
         self.gmail.update_review_draft.assert_not_called();self.gmail.send_review_draft.assert_not_called()
@@ -223,7 +236,9 @@ class TestReviewMime(unittest.TestCase):
 class TestArchiveAndConcurrency(unittest.TestCase):
     def test_archive_survives_reopen_and_searches_body_safely(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path=str(Path(tmp)/'archive.db');ReviewArchive(path).save_thread(view())
+            path=str(Path(tmp)/'archive.db');store=ReviewArchive(path);store.save_thread(view())
+            self.assertEqual(store.search()['total'],0)
+            store.event('t1','r1','edited',{'after':'Synthetic reply'})
             reopened=ReviewArchive(path)
             self.assertEqual(reopened.search('IKA1234')['total'],1)
             self.assertEqual(reopened.search("%' OR 1=1 --")['total'],0)

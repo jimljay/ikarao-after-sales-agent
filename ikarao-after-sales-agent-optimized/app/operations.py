@@ -86,7 +86,7 @@ class OperationsStore:
             "last_job_id": None, "page_token": "",
         }
 
-    def configure_auto_scan(self, mailbox: str, enabled: bool, interval: int, limit: int) -> dict:
+    def configure_auto_scan(self, mailbox: str, enabled: bool, interval: int, limit: int, workbench: bool = False, reply_language: str | None = None) -> dict:
         def update(old):
             now = time.time()
             old = old or {}
@@ -94,6 +94,11 @@ class OperationsStore:
             value = {**old, "kind": "auto_scan", "enabled": enabled,
                      "interval_seconds": interval, "max_threads": limit,
                      "updated_at": now}
+            if workbench:
+                value['workbench_initialized'] = True
+                value.setdefault('reply_language','en')
+                if reply_language is not None:
+                    value['reply_language']=reply_language
             if starting:
                 # Resume starts a new window; paused backlog is never imported.
                 value.update(received_after_ms=int(now * 1000), generation=uuid.uuid4().hex,
@@ -112,6 +117,26 @@ class OperationsStore:
             old.update(values)
             return old, True
         return self._atomic("auto-scan:" + mailbox, update)
+
+    def initialize_workbench_auto(self, mailbox: str) -> dict:
+        """Explicit workbench launch enables new-mail drafts once, never on GET.
+
+        Preserve subsequent administrator pauses and the original cutoff on
+        repeated launches. Atomic across two launchers and process restarts.
+        """
+        def update(old):
+            old = old or {}
+            if old.get('workbench_initialized'):
+                return None, old
+            now = time.time()
+            value = {**old, 'kind': 'auto_scan', 'enabled': True,
+                     'interval_seconds': 60, 'max_threads': 3,
+                     'workbench_initialized': True, 'reply_language': old.get('reply_language','en'), 'updated_at': now}
+            if not old.get('enabled'):
+                value.update(received_after_ms=int(now*1000), generation=uuid.uuid4().hex,
+                             page_token='', last_job_id=None, next_run_at=now+60)
+            return value, value
+        return self._atomic('auto-scan:' + mailbox, update)
 
     def acquire(self, key: str, owner: str, ttl: int = 120) -> bool:
         def update(old):
@@ -151,6 +176,29 @@ class OperationsStore:
                   "available_at": now, "owner": "", "lease_until": 0, "result": None, "error": None}
         return self._atomic("job:" + job_id, lambda old: (record if old is None else None, (old or record, old is None)))
 
+    def skip_selected_jobs(self, mailbox, thread_id, message_id):
+        """Complete queued selections for this exact message. Running workers recheck at commit."""
+        terms={'status':'queued','type':'workbench_prepare','payload.mailbox':mailbox,
+               'payload.thread_id':thread_id,'payload.message_id':message_id}
+        if self.backend=='firestore':
+            query=self._collection
+            for field,value in terms.items():
+                query=query.where(field,'==',value)
+            keys=[row.id for row in query.stream()]
+        else:
+            where=' AND '.join("json_extract(data,'$."+field+"')=?" for field in terms)
+            with self._lock:
+                keys=[row[0] for row in self._conn.execute(
+                    "SELECT key FROM operations WHERE kind='job' AND "+where,tuple(terms.values()))]
+        def skip(old):
+            if not old or old['status']!='queued':
+                return None,False
+            old.update(status='completed',updated_at=time.time(),result={
+                'failed':0,'succeeded':0,'results':[{'action':'skipped','reason':'no_reply',
+                                                     'thread_id':thread_id,'message_id':message_id}]})
+            return old,True
+        return sum(self._atomic(key,skip) for key in keys)
+
     def jobs(self, limit: int = 100) -> list[dict]:
         limit = max(1, min(100, limit))
         if self.backend == "firestore":
@@ -181,9 +229,9 @@ class OperationsStore:
         """Read-only preflight: idle workers never acquire/write a mailbox lease."""
         return bool(self._due_jobs(limit=1))
 
-    def claim(self, owner: str, max_attempts: int, ttl: int = 120) -> dict | None:
-        records = self._due_jobs()
-        for job in sorted(records, key=lambda row: row["created_at"]):
+    def claim(self, owner: str, max_attempts: int, ttl: int = 120, selected_id: str = '') -> dict | None:
+        records = [{'id':selected_id}] if selected_id else self._due_jobs()
+        for job in records:
             def update(old):
                 now = time.time()
                 if not old or old["status"] not in ("queued", "running"):
@@ -211,6 +259,16 @@ class OperationsStore:
             old.update(lease_until=time.time() + ttl)
             return old, True
         return self._atomic("job:" + job_id, update)
+
+    def abandon(self, job_id: str, owner: str) -> bool:
+        """Graceful shutdown only, after in-flight Gmail calls have settled."""
+        def update(old):
+            if not old or old['status']!='running' or old['owner']!=owner:
+                return None,False
+            old.update(status='queued',owner='',lease_until=0,available_at=time.time(),updated_at=time.time(),
+                       attempts=max(0,old['attempts']-1))
+            return old,True
+        return self._atomic('job:'+job_id,update)
 
     def finish(self, job_id: str, owner: str, result: dict) -> bool:
         def update(old):
@@ -247,15 +305,20 @@ class OperationsStore:
             return old, old
         return self._atomic("job:" + job_id, update)
 
-    def prepare_human_send(self, mailbox: str, draft_id: str, revision: str, thread_revision: str) -> dict | None:
+    def prepare_human_send(self, mailbox: str, draft_id: str, revision: str, thread_revision: str, content_preview: bool=False) -> dict | None:
         """A single pending approval per draft; an uncertain send is never retried automatically."""
         key = 'human-send:' + hashlib.sha256((mailbox + ':' + draft_id).encode()).hexdigest()
         def update(old):
             if old and old.get('state') in ('sending', 'unknown', 'sent'):
                 return None, None
             value = {'kind': 'human_send', 'state': 'ready', 'token': uuid.uuid4().hex,
-                     'draft_id': draft_id, 'revision': revision, 'thread_revision': thread_revision,
+                     'draft_id': draft_id, 'revision': revision, 'thread_revision': thread_revision,'content_preview':content_preview,
                      'expires_at': time.time() + 300, 'updated_at': time.time()}
+            if content_preview:
+                # Old servers must fail closed after rollback instead of sending
+                # the previously saved draft in place of a pending edited preview.
+                value['source_revision']=revision
+                value['revision']=hashlib.sha256(('content-preview:'+value['token']).encode()).hexdigest()
             return value, value
         return self._atomic(key, update)
 

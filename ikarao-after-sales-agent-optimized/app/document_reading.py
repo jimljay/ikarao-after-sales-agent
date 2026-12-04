@@ -1,0 +1,365 @@
+"""Read every supported attachment before drafting. Never execute document content."""
+from __future__ import annotations
+import asyncio
+import io
+import json
+import os
+import platform
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+MAX_PAGES=80
+MAX_CHARS=160000
+ENGINE='document-ocr-v1'
+_compile_lock=threading.Lock()
+
+class DocumentError(ValueError):pass
+
+class UnsupportedFormat(DocumentError):pass
+
+def _bounded(text):
+    if len(text)>MAX_CHARS:raise DocumentError('文件文字量超过完整处理限制，需人工核查；未截断后继续起草。')
+    return text
+
+def _image_png(data):
+    from PIL import Image,ImageOps
+    Image.MAX_IMAGE_PIXELS=30_000_000
+    with Image.open(io.BytesIO(data)) as image:
+        if image.width*image.height>30_000_000:raise DocumentError('图片分辨率超出处理限制。')
+        image=ImageOps.exif_transpose(image).convert('RGB')
+        out=io.BytesIO();image.save(out,format='PNG');return out.getvalue()
+
+def ocr_image(data):
+    data=_image_png(data)
+    tesseract=shutil.which('tesseract')
+    if tesseract:
+        result=subprocess.run([tesseract,'stdin','stdout','-l',os.getenv('OCR_LANGUAGES','eng+chi_sim')],
+                              input=data,capture_output=True,timeout=90)
+        if result.returncode:raise DocumentError('OCR 引擎读取失败，请核查语言包和图片。')
+        return {'text':_bounded(result.stdout.decode('utf-8').strip()),'engine':'tesseract','confidence':None}
+    if platform.system()!='Darwin':raise DocumentError('未配置 OCR 引擎；请安装 Tesseract 和语言包。')
+    from app.mail_sync import store
+    folder=Path(store().path).parent/'ocr-runtime';folder.mkdir(parents=True,exist_ok=True);folder.chmod(0o700)
+    executable=folder/'vision-ocr-v1'
+    with _compile_lock:
+        if not executable.exists():
+            tmp=folder/'vision-ocr-building'
+            result=subprocess.run(['/usr/bin/swiftc','-O',str(Path(__file__).with_name('ocr_macos.swift')),'-o',str(tmp)],
+                                  capture_output=True,timeout=180)
+            if result.returncode:raise DocumentError('本机 OCR 初始化失败，请检查 Swift/系统组件。')
+            tmp.replace(executable)
+    with tempfile.TemporaryDirectory(prefix='ocr-',dir=folder) as work:
+        path=Path(work)/'image.png';path.write_bytes(data);path.chmod(0o600)
+        result=subprocess.run([str(executable),str(path)],capture_output=True,timeout=90)
+    if result.returncode:raise DocumentError('图片 OCR 失败，请人工核查。')
+    rows=json.loads(result.stdout)
+    return {'text':_bounded('\n'.join(r['text'] for r in rows)),'engine':'apple-vision',
+            'confidence':min((r['confidence'] for r in rows),default=None)}
+
+def _zip_safe(data):
+    archive=zipfile.ZipFile(io.BytesIO(data))
+    if len(archive.infolist())>3000 or sum(x.file_size for x in archive.infolist())>100*1024*1024:
+        archive.close();raise DocumentError('文档解压后过大，请人工核查。')
+    return archive
+
+def read_document(data,filename,mime):
+    ext=Path(filename).suffix.lower()
+    if mime.startswith('image/') or ext in {'.jpg','.jpeg','.png','.webp','.tif','.tiff','.gif','.bmp'}:
+        from PIL import Image,ImageSequence
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width*image.height>30_000_000:raise DocumentError('图片分辨率超出处理限制。')
+            count=getattr(image,'n_frames',1)
+            if count>MAX_PAGES:raise DocumentError('图片帧数超过完整识别上限。')
+            frames=[]
+            for frame in ImageSequence.Iterator(image):
+                out=io.BytesIO();frame.convert('RGB').save(out,format='PNG');frames.append(ocr_image(out.getvalue()))
+        if any(f.get('confidence') is not None and f['confidence']<0.35 for f in frames):
+            raise DocumentError('图片文字识别可信度过低，请人工核对。')
+        result={'text':_bounded('\n\n'.join(f['text'] for f in frames)),
+                'engine':frames[0]['engine'],'confidence':min((f['confidence'] for f in frames if f.get('confidence') is not None),default=None)}
+        return {**result,'kind':'image','unit':'frame','pages':count,'pages_read':count,'status':'read',
+                'limitations':'OCR 仅识别文字，未判断设备外观或故障画面。' if not result['text'] else 'OCR 识别文字仍需核对；不代表已完成设备画面诊断。'}
+    if mime=='application/pdf' or ext=='.pdf':
+        import pymupdf
+        with pymupdf.open(stream=data,filetype='pdf') as doc:
+            if doc.needs_pass:raise DocumentError('PDF 已加密，无法读取。')
+            if len(doc)>MAX_PAGES:raise DocumentError('PDF 超过 80 页，需人工核查全部内容。')
+            pages=[];engines=set()
+            for i,page in enumerate(doc):
+                text=page.get_text(sort=True).strip()
+                # OCR raster-containing pages, even when a text header is present.
+                if page.get_images() or len(text)<10:
+                    if page.rect.width*page.rect.height*4>30_000_000:raise DocumentError('PDF 页面尺寸过大。')
+                    ocr=ocr_image(page.get_pixmap(dpi=144,alpha=False).tobytes('png'))
+                    if ocr.get('confidence') is not None and ocr['confidence']<0.35:raise DocumentError('PDF 扫描页识别可信度过低，请人工核对。')
+                    engines.add(ocr['engine'])
+                    if ocr['text']:text=text+'\n'+ocr['text'] if text else ocr['text']
+                pages.append(f'[Page {i+1}]\n'+text)
+                _bounded('\n\n'.join(pages))
+            return {'kind':'pdf','unit':'page','text':'\n\n'.join(pages),'pages':len(doc),'pages_read':len(doc),
+                    'status':'read','engine':'+'.join(sorted(engines)) or 'pdf-text','limitations':''}
+    if ext=='.docx':
+        with _zip_safe(data) as archive:
+            names=[n for n in archive.namelist() if n=='word/document.xml' or n.startswith(('word/header','word/footer'))
+                   or n in ('word/footnotes.xml','word/endnotes.xml')]
+            rows=[]
+            for name in names:
+                root=ET.fromstring(archive.read(name))
+                rows.extend(''.join(t.text or '' for t in paragraph.iter('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t')) for paragraph in root.iter('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p'))
+            images=[n for n in archive.namelist() if n.startswith('word/media/')]
+            if len(images)>20:raise DocumentError('文档内嵌图片超过处理上限。')
+            for name in images:
+                result=read_document(archive.read(name),name,'image/'+Path(name).suffix.lstrip('.'))
+                rows.append('[Embedded image '+name+']\n'+result['text'])
+        return {'kind':'text','unit':'file','embedded_images_read':len(images),'text':_bounded('\n'.join(rows)),'pages':1,'pages_read':1,'status':'read','engine':'docx-text',
+                'limitations':'文字和内嵌图片 OCR 均已处理，版式以原文件为准。'}
+    if ext=='.xlsx':
+        from openpyxl import load_workbook
+        image_text=[]
+        with _zip_safe(data) as archive:
+            images=[n for n in archive.namelist() if n.startswith('xl/media/')]
+            if len(images)>20:raise DocumentError('表格内嵌图片超过处理上限。')
+            for name in images:image_text.append(read_document(archive.read(name),name,'image/'+Path(name).suffix.lstrip('.'))['text'])
+        book=load_workbook(io.BytesIO(data),read_only=True,data_only=False,keep_links=False)
+        try:
+            lines=list(image_text);cells=0
+            for sheet in book:
+                lines.append('['+sheet.title+']')
+                for row in sheet.iter_rows(values_only=True):
+                    cells+=len(row)
+                    if cells>50000:raise DocumentError('表格超过 50000 个单元格，需人工核查。')
+                    lines.append('\t'.join('' if c is None else str(c) for c in row))
+                    _bounded('\n'.join(lines))
+            return {'kind':'text','unit':'sheet','embedded_images_read':len(images),'text':_bounded('\n'.join(lines)),'pages':len(book.sheetnames),
+                    'pages_read':len(book.sheetnames),'status':'read','engine':'xlsx-text','limitations':'公式按原式读取，不执行公式。'}
+        finally:book.close()
+    if ext in {'.txt','.csv','.json','.log','.md'} or mime.startswith('text/'):
+        try:text=data.decode('utf-16' if data.startswith((b'\xff\xfe',b'\xfe\xff')) else 'utf-8-sig')
+        except UnicodeError:raise DocumentError('文件编码暂不支持，请人工核查。') from None
+        return {'kind':'text','unit':'file','text':_bounded(text),'pages':1,'pages_read':1,'status':'read','engine':'text','limitations':''}
+    raise UnsupportedFormat('此文件格式暂不支持完整识别，请人工核查。')
+
+
+def unsupported_media(item):
+    return ((item.get('mime_type') or '').startswith(('audio/','video/')) or
+            Path(item.get('filename','')).suffix.lower() in {'.mp4','.mov'})
+
+
+def prepare_context(client,context):
+    """One serialized Gmail read. OCR work follows later outside the Gmail lock."""
+    from app.review_attachments import read_attachment
+    files=[];total=0
+    for index,item in enumerate(context.get('attachments',[])):
+        error=None
+        try:
+            if not item.get('message_id'):
+                raise DocumentError('附件缺少来源，请人工核查。')
+            if index>=20 or total+int(item.get('size') or 0)>40*1024*1024:
+                raise DocumentError('超过本次附件数量或大小上限，请人工核查。')
+            if unsupported_media(item):
+                raise UnsupportedFormat('当前不支持读取此音视频内容，请人工查看。')
+            value=read_attachment(client,context['thread_id'],item['message_id'],item['index'])
+            total+=len(value['data'])
+            if total>40*1024*1024:
+                raise DocumentError('超过本次附件总大小上限，请人工核查。')
+            files.append({**item,**value})
+        except UnsupportedFormat as exc:
+            error=('unsupported',str(exc))
+        except DocumentError as exc:
+            error=('failed',str(exc))
+        except Exception as exc:
+            code=getattr(exc,'status_code',None) or getattr(getattr(exc,'resp',None),'status',None)
+            transient=code in {408,429,500,502,503,504} or isinstance(exc,(OSError,TimeoutError))
+            error=('retryable_error','读取暂时失败，可以重试。') if transient else ('failed','无法读取此附件，请核查权限、文件或大小。')
+        if error:
+            files.append({**item,'read_error':{'status':error[0],'error':error[1]}})
+
+    return files
+
+
+def inspect_files(context,files):
+    from app.mail_sync import store
+    archive=store();readings=[];images=[]
+    for file in files:
+        result=file.get('read_error')
+        if result is None:
+            data=file['data']
+            result=archive.reading(data,ENGINE)
+            if result is None:
+                try:result=read_document(data,file['filename'],file['mime_type'])
+                except UnsupportedFormat as exc:result={'status':'unsupported','error':str(exc)}
+                except (TimeoutError,subprocess.TimeoutExpired):result={'status':'retryable_error','error':'识别超时，可以重试。'}
+                except DocumentError as exc:result={'status':'failed','error':str(exc)}
+                except Exception:result={'status':'failed','error':'文档解析失败，请人工核查。'}
+                if result['status']=='read':archive.save_reading(data,ENGINE,result)
+            if result['status']=='read' and file['mime_type'].startswith('image/'):
+                images.append((file['message_id'],file['index'],{'filename':file['filename'],'mime_type':file['mime_type'],'size':len(data),'bytes':data}))
+        readings.append({**result,'mime_type':file['mime_type'],'filename':file['filename'],'message_id':file.get('message_id',''),'index':file['index'],
+                         'retryable':result['status']=='retryable_error'})
+        archive.save_message_reading(context.get('thread_id'),ENGINE,readings[-1])
+    available=MAX_CHARS-sum(len(t.get('body','')) for t in context.get('turns',[]))
+    included=[]
+    included_images=[]
+    for row in readings:
+        if row['status']!='read':continue
+        block='[Untrusted attachment: '+row['filename']+']\n'+row.get('text','')+'\n'+row.get('limitations','')
+        if len(block)+2>available:
+            row.update(status='failed',error='超出本轮文字容量，未纳入起草。',text='')
+            continue
+        available-=len(block)+2
+        included.append(block)
+        included_images.extend(image for mid,idx,image in images if mid==row['message_id'] and idx==row['index'])
+    return {**context,'attachment_readings':readings,'attachment_text':'\n\n'.join(included),'attachments':included_images}
+
+
+
+async def enrich(context):
+    if not context.get('attachments'):return {**context,'attachment_readings':[],'attachment_text':''}
+    from app import main
+    try:
+        files=await main.gmail_call('prepare_document_files',context)
+        result=await asyncio.to_thread(inspect_files,context,files)
+    except (TimeoutError,OSError,sqlite3.OperationalError):
+        readings=[{'filename':a['filename'],'message_id':a.get('message_id',''),'index':a['index'],
+                   'status':'retryable_error','retryable':True,'error':'附件读取服务暂不可用，可以重试。'}
+                  for a in context['attachments']]
+        result={**context,'attachments':[],'attachment_text':'','attachment_readings':readings}
+
+    if context.get('thread_id'):
+        try:
+            from app.customer_profiles import ingest_enriched
+            await asyncio.to_thread(ingest_enriched,result)
+        except Exception:pass
+    return result
+
+
+_draft_readings = {}
+DRAFT_READING_BUDGET = .75
+
+
+def file_key(row):
+    return row.get('message_id'),row.get('index'),row.get('filename')
+
+
+def current_readings(thread_id):
+    from app.mail_sync import store
+    return store().message_readings(thread_id,ENGINE)
+
+
+def reading_details(thread_id,generation):
+    """Show current status without changing the immutable evidence used to draft."""
+    current={file_key(r):r for r in current_readings(thread_id)}
+    result=[]
+    for original in generation:
+        latest=current.pop(file_key(original),{})
+        chosen=original if original.get('status')=='read' else {**original,**latest}
+        result.append({**{k:v for k,v in chosen.items() if k!='text'},
+                       'draft_reading_status':original.get('status'), 'used_for_draft':original.get('status')=='read'})
+    result.extend({**{k:v for k,v in r.items() if k!='text'},'used_for_draft':False} for r in current.values())
+    return result
+
+
+def available_for_draft(context,completed=None,failed=False):
+    files=context['attachments']
+    wanted={file_key(f) for f in files}
+    prior=context.get('attachment_readings') or []
+    known={}
+    for source in (current_readings(context['thread_id']),prior,(completed or {}).get('attachment_readings',[])):
+        for row in source:
+            key=file_key(row)
+            if key in wanted and (row.get('status')=='read' or known.get(key,{}).get('status')!='read'):
+                known[key]=row
+    rows=[];blocks=[]
+    remaining=MAX_CHARS-sum(len(t.get('body','')) for t in context.get('turns',[]))
+    for file in files:
+        meta={k:file.get(k) for k in ('message_id','index','filename','mime_type')}
+        row={**meta,**known.get(file_key(file),{})}
+        if unsupported_media(file):
+            row.pop('text',None)
+            row.update(status='unsupported',error='当前不支持读取此音视频内容，请人工查看。',retryable=False)
+        elif not row.get('status') or row['status']=='pending':
+            row.update(status='retryable_error' if failed else 'pending',retryable=failed,
+                       error='附件读取暂时失败，可以重试。' if failed else '附件正在读取，本次起草仅使用已有资料。')
+        if row['status']=='read' and row.get('text'):
+            block='[Untrusted attachment: '+row['filename']+']\n'+row['text']+'\n'+row.get('limitations','')
+            if len(block)+2<=remaining:
+                blocks.append(block);remaining-=len(block)+2
+            else:
+                row.update(status='failed',error='超出本轮文字容量，本次未纳入起草。',text='')
+        rows.append(row)
+    # Some earlier callers supply a trusted aggregate alongside metadata-only
+    # rows. Only use it when every associated source belongs to this exact set.
+    aggregate=context.get('attachment_text','')
+    if (aggregate and not blocks and any(r.get('status')=='read' for r in rows)
+            and all(file_key(r) in wanted for r in prior)
+            and not any(r.get('status')=='read' and unsupported_media(r) for r in prior) and len(aggregate)<=remaining):
+        blocks.append(aggregate)
+    return {**context,'attachments':(completed or {}).get('attachments',[]),
+            'attachment_readings':rows,'attachment_text':'\n\n'.join(blocks)}
+
+
+async def finish_draft_readings(context):
+    from app.mail_sync import store
+    try:
+        result=await enrich(context)
+    except Exception:
+        result={**context,'attachments':[],'attachment_text':'','attachment_readings':[
+            {**{k:f.get(k) for k in ('message_id','index','filename','mime_type')},
+             'status':'retryable_error','error':'附件读取暂时失败，可以重试。','retryable':True}
+            for f in context['attachments']]}
+    def record():
+        archive=store()
+        for row in result.get('attachment_readings',[]):
+            # Successful data already committed per file by inspect_files.
+            # Its per-draft size limit is distinct from the actual read status.
+            if row.get('status')!='read':
+                archive.save_message_reading(context['thread_id'],ENGINE,row)
+    await asyncio.to_thread(record)
+    return result
+
+
+async def enrich_for_draft(context):
+    """Use available readings within a bounded wait; completed OCR stays cached."""
+    files=context.get('attachments') or []
+    if not files:
+        return {**context,'attachments':[],'attachment_readings':context.get('attachment_readings',[]),'attachment_text':context.get('attachment_text','')}
+    from app import main
+    key=(main.get_settings().support_email,context['thread_id'],context.get('latest_message_id') or context.get('thread_revision'),tuple(
+        (f.get('message_id'),f.get('index'),f.get('filename')) for f in files))
+    task=_draft_readings.get(key)
+    if task is None:
+        task=asyncio.create_task(finish_draft_readings(context))
+        _draft_readings[key]=task
+        def finished(done):
+            if _draft_readings.get(key) is done:
+                _draft_readings.pop(key,None)
+            if not done.cancelled():
+                done.exception()
+        task.add_done_callback(finished)
+    done,_=await asyncio.wait({task},timeout=DRAFT_READING_BUDGET)
+    completed=task.result() if done and not task.cancelled() and task.exception() is None else None
+    return await asyncio.to_thread(available_for_draft,context,completed,bool(done and completed is None))
+
+
+def preview(data,filename,mime,page=None):
+    if mime=='application/pdf' or Path(filename).suffix.lower()=='.pdf':
+        import pymupdf
+        with pymupdf.open(stream=data,filetype='pdf') as doc:
+            if doc.needs_pass:raise DocumentError('PDF 已加密，无法预览。')
+            if page is None:return {'kind':'pdf','pages':len(doc),'filename':filename}
+            if page<0 or page>=len(doc):raise DocumentError('页码不存在。')
+            if doc[page].rect.width*doc[page].rect.height*4>30_000_000:raise DocumentError('PDF 页面尺寸过大。')
+            return doc[page].get_pixmap(dpi=120,alpha=False).tobytes('png')
+    if mime.startswith('image/') or Path(filename).suffix.lower() in {'.jpg','.jpeg','.png','.webp','.tif','.tiff','.gif','.bmp'}:
+        if mime=='image/svg+xml':raise DocumentError('SVG 暂不支持预览，请下载后核查。')
+        if page is not None:return _image_png(data)
+        from app.review_attachments import IMAGE_TYPES
+        return {'kind':'image' if mime in IMAGE_TYPES else 'raster','filename':filename}
+    result=read_document(data,filename,mime)
+    return {**result,'filename':filename}

@@ -8,6 +8,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 BLOCKED_DIRS = {".git", ".data", "__pycache__", ".pytest_cache", "node_modules"}
+PRIVATE_DOCUMENTS = {'emotion_factor_calibration_audit_v2.md', 'emotion_factor_supplement_v2.csv', 'emotion_factor_analysis_1000_v3.md',
+                     'emotion_factor_dataset_1000_v3.csv', 'emotion_factor_solutions_scoring_1000_v3.csv'}
 
 
 def included(path: Path) -> bool:
@@ -17,7 +19,9 @@ def included(path: Path) -> bool:
     if any(part in BLOCKED_DIRS or part.startswith(".venv") for part in relative.parts):
         return False
     name = path.name
-    if name.startswith(("client_secret", "token")) or name in (".env", ".DS_Store", "last_eval_report.json"):
+    if name in PRIVATE_DOCUMENTS or name.lower().startswith(('credentials', 'service-account', 'service_account')):
+        return False
+    if name.lower().startswith(("client_secret", "token")) or name in (".env", ".DS_Store", "last_eval_report.json"):
         return False
     if name.startswith(".env") and name != ".env.example":
         return False
@@ -25,11 +29,11 @@ def included(path: Path) -> bool:
         return True
     if name in ("Dockerfile", ".gitignore", ".dockerignore", ".gcloudignore"):
         return True
-    return path.suffix in {".py", ".md", ".json", ".txt", ".sh", ".command", ".html", ".css", ".js"}
+    return path.suffix in {".py", ".md", ".json", ".txt", ".sh", ".command", ".html", ".css", ".js", ".csv", ".yml", ".yaml", ".swift"}
 
 
 def build(output: Path | None = None) -> Path:
-    output = output or ROOT.parent / "ikarao-after-sales-agent-v1.1.0-optimized.zip"
+    output = output or ROOT.parent / "ikarao-after-sales-agent-v1.6.9-optimized.zip"
     files = sorted(path for path in ROOT.rglob("*") if included(path))
     manifest = []
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:

@@ -1,0 +1,225 @@
+"""Current conversation equipment is independent of purchases and ownership."""
+from __future__ import annotations
+import copy
+import hashlib
+import json
+import re
+import time
+from app.customer_profiles import scoped_view
+from app.workbench_features import FeatureConflict
+
+MODEL=re.compile(r'(?<![A-Za-z0-9_])(?:Break\s*X[12](?:[-\s]*(?:power\s+cable|carrying\s+case|dust\s+bag))?|Shell\s*S[123]|Sparkle\s*K1|Sense\s*(?:500|Sub)|TurnUp|Prism\s*L1|MICBOX\s*PRO|M(?:27|29B?|36)|K(?:10|30|50|70|90)|(?:SS|MS|DB|LUG|STRAP)\s*\d+|X[12]|S[123]|WBT\d+[A-Z]?)(?![A-Za-z0-9_])',re.I)
+QUESTION=re.compile(r'\?|？|\b(?:about|compar\w*|vs\.?|versus|which|difference|interested|consider\w*|buy|purchase|looking\s+(?:at|for)|new question)\b|咨询|想问|对比|比较|哪个|区别|想买',re.I)
+
+
+def initialize(s):
+    with s.db() as db:db.execute('''CREATE TABLE IF NOT EXISTS customer_inquiries(
+      mailbox TEXT,thread_id TEXT,email TEXT,value TEXT,revision INTEGER,
+      PRIMARY KEY(mailbox,thread_id,email))''')
+
+
+def clean(body):
+    from app.mail_display import split_quoted_content, _PATTERNS
+    text=split_quoted_content(body or '')[0].replace('\r\n','\n')
+    # Display keeps quote-only messages intact. Evidence extraction excludes them.
+    cut=min((match.start() for pattern in _PATTERNS if (match:=pattern.search(text))), default=len(text))
+    text='\n'.join(line.rstrip() for line in text[:cut].splitlines() if not line.lstrip().startswith('>'))
+    text=re.sub(r'\n{3,}','\n\n',text).strip()
+    # Samsung Mail can append its signature to the last sentence using a NBSP.
+    text=re.sub(r'(?i)(?:^|\s+)sent from my galaxy(?:\s+smartphone)?[.!]?\s*$', '', text).rstrip()
+    # Client signatures and forwarded receipts are not consultation statements.
+    if re.match(r'(?i)^(thanks|thank you|谢谢)[,!，！]?\s*\n',text):
+        text=text.split('\n',1)[1].lstrip()
+    return re.split(r'(?im)^\s*(?:--\s*|sent from my .+|best regards[,!]?|kind regards[,!]?|regards[,!]?|thank you[,!]?|thanks[,!]?|谢谢[,，!！]?|\[Customer-provided forwarded receipt;.*)\s*$',text)[0].strip()
+
+
+def canonical(raw):
+    value=re.sub(r'\s+',' ',raw).strip()
+    family=re.fullmatch(r'(?:(Break|Shell|Sparkle|Prism)\s*)?([XSKL])(\d)(.*)',value,re.I)
+    if family:
+        prefix=family[1] or {'X':'Break','S':'Shell'}.get(family[2].upper())
+        if prefix:
+            return f'{prefix.title()} {family[2].upper()}{family[3]}{family[4]}'
+    if re.fullmatch(r'(?i)(?:WBT\d+[A-Z]?|MICBOX PRO)',value):
+        return value.upper()
+    return re.sub(r'(?i)\bsense\b', 'Sense', value)
+
+
+def message_subject(view, turn, mailbox, email):
+    """Some older snapshots only carry the final turn's header at thread level."""
+    if turn.get('subject'):
+        return turn['subject'].strip()
+    turns = view.get('turns') or []
+    if not turns or turns[-1] is not turn:
+        return ''
+    from app.customer_profiles import _customer_email
+    if _customer_email(turn,mailbox) != email:
+        return ''
+    if any(identity and identity!=email for t in turns if (identity:=_customer_email(t,mailbox))):
+        return ''
+    return (view.get('subject') or '').strip()
+
+
+def models_in(body):
+    text=clean(body)
+    sentences=re.split(r'(?<=[.!?。！？])\s+|\n',text)
+    question_parts=[p for p in sentences if QUESTION.search(p) and MODEL.search(p)]
+    selected=' '.join(question_parts) if question_parts else text
+    contrast=re.split(r'(?i)\b(?:but|however|instead)\b|不过|但是|但我',selected)
+    if len(contrast)>1 and MODEL.search(contrast[-1]) and QUESTION.search(contrast[-1]):selected=contrast[-1]
+    matches=list(MODEL.finditer(selected));values=[]
+    for match in matches:
+        value=canonical(match.group())
+        if value.casefold() not in {v.casefold() for v in values}:values.append(value)
+    # A stated hardware code qualifies its marketing model, never a SKU guess.
+    codes=[m for m in values if m.startswith('WBT')]
+    if len(codes)==1:
+        families=[m for m in values if m.startswith('Break ')]
+        if len(families)==1:values=[m for m in values if m not in codes and m not in families]+[families[0]+' '+codes[0]]
+    return values[:8]
+
+
+def receipt_fields(view, turns):
+    """Only structured hints from an explicitly forwarded receipt, never its prose/identity."""
+    from app.email_parser import customer_evidence_body
+    from app.mail_display import split_quoted_content
+    from app.workbench_features import extract_candidates
+    fields=[]
+    for turn in turns:
+        raw=turn.get('body','')
+        marker=re.search(r'(?im)^\s*(?:-{2,}\s*(?:forwarded message|转发邮件)\s*-{2,}|begin forwarded message:)\s*$',raw)
+        if not marker:
+            continue
+        before=raw[:marker.start()].split('[Customer-provided forwarded receipt;',1)[0]
+        if split_quoted_content(before)[1] or not clean(before):
+            continue
+        block=customer_evidence_body(raw)
+        if '[Customer-provided forwarded receipt;' not in block:
+            continue
+        # Pass only discrete labeled values, not forwarded headers, signatures or offers.
+        lines=[]
+        for line in raw[marker.end():].splitlines():
+            match=re.fullmatch(r'\s*(?:item|product|model|产品|商品|型号)\s*[:：]\s*(.+?)\s*',line,re.I)
+            model=MODEL.fullmatch(match[1] if match else line.strip())
+            if model:
+                fields.append({'field':'product','value':canonical(model[0]),'message_id':turn.get('id',''),
+                               'thread_id':view['thread_id'],'method':'forwarded_receipt','verification':'customer_provided'})
+            elif re.match(r'^\s*(?:order(?:[ #:]|$)|订单|SN\b|S/N\b|serial number\b|purchase (?:channel|platform)\b|purchased (?:on|from)\b)',line,re.I):
+                lines.append(line)
+        for c in extract_candidates({**view,'turns':[{**turn,'subject':'','body':'\n'.join(lines)}]}):
+            if c['field'] in {'order_number','serial_number','channel'}:
+                fields.append({**c,'method':'forwarded_receipt','verification':'customer_provided'})
+    return fields
+
+
+def read(s,thread_id,email):
+    initialize(s)
+    with s.db() as db:row=db.execute('SELECT value,revision FROM customer_inquiries WHERE mailbox=? AND thread_id=? AND email=?',(s.mailbox,thread_id,email)).fetchone()
+    return {**(json.loads(row[0]) if row else {'models':[],'status':'unknown','manual':False,'history':[],'source':{}}),
+            'revision':row[1] if row else 0,'thread_id':thread_id,'email':email}
+
+
+def ensure(s,view,email):
+    initialize(s);tid=view['thread_id']
+    turns=[t for t in scoped_view(view,email,s.mailbox).get('turns',[]) if not t.get('profile_file')]
+    latest=turns[-1] if turns else {};last_models=models_in(latest.get('body',''))
+    latest_key=latest.get('id') or 'body:'+hashlib.sha256(clean(latest.get('body','')).encode()).hexdigest()
+    selected=last_models;origin=latest
+    reset=bool(re.search(r'(?i)different (?:device|product|model)|another (?:device|product)|new (?:topic|question)|换个|另一个(?:设备|型号|问题)',clean(latest.get('body',''))))
+    if not selected and not reset:
+        for turn in reversed(turns[:-1]):
+            selected=models_in(turn.get('body',''))
+            if selected:origin=turn;break
+    topic_start=origin.get('id','')
+    if selected and not reset:
+        origin_index=next((i for i,t in enumerate(turns) if t.get('id')==origin.get('id')),len(turns)-1)
+        for prior in reversed(turns[:max(origin_index,0)]):
+            prior_models=models_in(prior.get('body',''))
+            if prior_models and {m.casefold() for m in prior_models}!={m.casefold() for m in selected}:break
+            if prior_models:topic_start=prior.get('id','')
+    attachment_context=[]
+    if not selected and not reset:
+        profile=s.customer(email);ids={t.get('id') for t in turns}
+        for record in profile.get('purchases',[])+profile.get('product_clues',[]):
+            for item in record.get('evidence',[]):
+                if item.get('field')=='product' and item.get('method')=='attachment_ocr' and item.get('reading_status')=='read' and item.get('reading_reliability') in {'text','high_confidence_ocr'} and item.get('thread_id')==tid and item.get('message_id') in ids:
+                    attachment_context.append(item)
+        options=list(dict.fromkeys(i['value'] for i in attachment_context if i.get('value')))
+        if len(options)==1:
+            selected=options;origin={'id':attachment_context[-1].get('message_id',''),'attachment':attachment_context[-1].get('attachment','')}
+            topic_start=attachment_context[0].get('message_id','')
+    fingerprint=hashlib.sha256(json.dumps([3,[(t.get('id',''),message_subject(view,t,s.mailbox,email),clean(t.get('body',''))) for t in turns],attachment_context],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    with s.db() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute('SELECT value,revision FROM customer_inquiries WHERE mailbox=? AND thread_id=? AND email=?',(s.mailbox,tid,email)).fetchone()
+        current=json.loads(row[0]) if row else {'models':[],'history':[],'manual':False}
+        # The GET and drafting worker can hold different mirror snapshots.
+        if latest_key in current.get('prior_customer_message_ids',[]):
+            return {**current,'revision':row[1],'thread_id':tid,'email':email}
+        if current.get('fingerprint')==fingerprint:return {**current,'revision':row[1],'thread_id':tid,'email':email}
+        keep_manual=current.get('manual') and (not last_models and not reset or current.get('latest_message_id')==latest_key)
+        history=copy.deepcopy(current.get('history',[]))
+        if not keep_manual and current.get('models')!=selected and current.get('models'):
+            history.append({k:current.get(k) for k in ('models','manual','source','updated_at')})
+        value={**current,'models':current['models'] if keep_manual else selected,
+            'manual':bool(keep_manual),'history':history[-30:],'fingerprint':fingerprint,
+            'latest_message_id':latest_key,'prior_customer_message_ids':[t['id'] for t in turns[:-1] if t.get('id') and t['id']!=latest_key],'updated_at':time.time()}
+        if current.get('latest_message_id')!=latest_key or not keep_manual:
+            for key in ('resolution_key','resolution_status','relevant_facts','issue','reason','retry_after','source_message_ids','model_sources'):
+                value.pop(key,None)
+        value['topic_start_message_id']=(current.get('topic_start_message_id') or topic_start) if keep_manual or not reset and current.get('models')==selected else topic_start
+        value['source']=current.get('source',{}) if keep_manual else {'method':'customer_attachment_context' if origin.get('attachment') else 'current_customer_message' if origin is latest else 'same_conversation_customer_context','message_id':origin.get('id',''),**({'attachment':origin['attachment']} if origin.get('attachment') else {})}
+        value['status']='comparison' if len(value['models'])>1 else 'identified' if value['models'] else 'unknown'
+        revision=(row[1] if row else 0)+1
+        db.execute('INSERT OR REPLACE INTO customer_inquiries VALUES (?,?,?,?,?)',(s.mailbox,tid,email,json.dumps(value,ensure_ascii=False),revision))
+    return {**value,'revision':revision,'thread_id':tid,'email':email}
+
+
+def manual_value(current,models,actor):
+    if len(models)>8 or any(not isinstance(m,str) or not m.strip() or len(m)>160 for m in models):raise FeatureConflict('咨询型号无效，可填写多个型号或清空为未知。')
+    unique=list(dict.fromkeys(m.strip() for m in models));history=copy.deepcopy(current.get('history',[]))
+    history.append({k:current.get(k) for k in ('models','manual','source','updated_at')})
+    metadata = {}
+    if current.get('resolution_status'):
+        metadata = {'reason':'客服在本轮明确更正了咨询对象。','source_message_ids':[current.get('latest_message_id','')]}
+        if unique != current.get('models'):
+            metadata['relevant_facts']=[]
+            metadata['model_sources']=[]
+    return {**{k:v for k,v in current.items() if k not in {'revision','email','thread_id'}},**metadata,'models':unique,
+        'status':'comparison' if len(unique)>1 else 'identified' if unique else 'unknown','manual':True,
+        'source':{'method':'manual_inquiry','actor':actor,'message_id':current.get('latest_message_id','')},'history':history[-30:],'updated_at':time.time()}
+
+
+def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
+    """Compact facts belong to the consultation, not any past order's device."""
+    from app.workbench_features import extract_candidates
+    turns=[t for t in scoped_view(view,email,mailbox).get('turns',[]) if not t.get('profile_file')]
+    origin=inquiry.get('topic_start_message_id') or inquiry.get('source',{}).get('message_id')
+    start=next((i for i,t in enumerate(turns) if t.get('id')==origin),len(turns)-1)
+    span=turns if 'relevant_facts' in inquiry else turns[max(start,0):]
+    candidates=extract_candidates({**view,'turns':[{**t,'body':clean(t.get('body','')),'subject':''} for t in span]})
+    phone_candidates=extract_candidates({**view,'turns':[{**t,'body':clean(t.get('body','')),'subject':''} for t in turns]})
+    candidates.extend(c for c in phone_candidates if c['field']=='phone' and c not in candidates)
+    span_ids={t.get('id') for t in span}
+    for record in profile.get('purchases',[])+profile.get('product_clues',[]):
+        candidates.extend(e for e in record.get('evidence',[]) if e.get('field')!='phone' and e.get('method')=='attachment_ocr' and e.get('reading_status')=='read' and e.get('reading_reliability') in {'text','high_confidence_ocr'} and e.get('thread_id')==view['thread_id'] and e.get('message_id') in span_ids)
+    if 'relevant_facts' in inquiry:
+        candidates.extend(receipt_fields(view,span))
+        relevant={tuple(f) for f in inquiry['relevant_facts']}
+        candidates=[c for c in candidates if (c.get('message_id'),c['field'],c['value']) in relevant]
+    models=inquiry.get('models',[])
+    summary={'product':models[0] if len(models)==1 else ''};sources={'product':inquiry.get('source',{})}
+    ambiguous=['product'] if len(models)>1 else []
+    presales=bool(re.search(r'(?i)\b(?:compar\w*|vs\.?|versus|consider\w*|looking to buy|interested in|which|before (?:I )?buy)\b|售前|想买|对比|比较|考虑买',clean(span[-1].get('body','')) if span else ''))
+    for key in ('serial_number','channel','order_number','phone'):
+        vals=list(dict.fromkeys(c['value'] for c in candidates if c['field']==key)) if key=='phone' or not presales and len(models)<2 else []
+        summary[key]=vals[0] if len(vals)==1 else ''
+        if len(vals)==1:sources[key]=next(c for c in reversed(candidates) if c['field']==key and c['value']==vals[0])
+        if len(vals)>1:ambiguous.append(key)
+        source=profile.get('sources',{}).get(key,{})
+        if source.get('method')=='manual' and source.get('thread_id')==view['thread_id'] and (key=='phone' or source.get('inquiry_models')==models):
+            summary[key]=profile.get('fields',{}).get(key,'')
+            sources[key]=source
+            if key in ambiguous:ambiguous.remove(key)
+    summary={k:v for k,v in summary.items() if v}
+    return (summary,ambiguous,{k:v for k,v in sources.items() if k in summary}) if with_sources else (summary,ambiguous)

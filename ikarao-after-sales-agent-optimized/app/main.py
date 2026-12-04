@@ -23,6 +23,7 @@ from app.gmail_client import GmailServiceClient
 from app.operations import OperationsStore
 from app.simulation import EXAMPLES, SimulateTicketRequest, build_context
 from app.state_store import build_state_store
+from app.version import VERSION
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("ikarao.after_sales")
@@ -33,6 +34,7 @@ _agent_runner = None
 _operations = None
 _mailbox_operations = None
 _gmail_lock = asyncio.Lock()
+_document_lock = asyncio.Lock()
 _wake_worker = asyncio.Event()
 _last_checks: dict = {}
 
@@ -96,10 +98,28 @@ def get_gmail_client():
     return _gmail_client
 
 
+# Serialize only the final check/create, never hold this lock during OCR/model calls.
+@contextlib.asynccontextmanager
+async def draft_create_lock(thread_id, *, phase='create', wait_seconds=10, ttl=180):
+    ops=get_mailbox_operations()
+    key='draft-'+phase+':'+get_settings().support_email+':'+thread_id
+    owner=uuid.uuid4().hex
+    for _ in range(wait_seconds*5):
+        if await asyncio.to_thread(ops.acquire,key,owner,ttl):
+            break
+        await asyncio.sleep(.2)
+    else:
+        raise HTTPException(409,detail='此来信的草稿仍在处理中，可以重试。')
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(ops.release,key,owner)
+
+
 async def gmail_call(method: str, *args, **kwargs):
     # The discovery client/httplib2 connection is not thread-safe. Serialize it and
     # finish an in-flight write before releasing the worker lease on shutdown.
-    async with _gmail_lock:
+    async with (_document_lock if method=='prepare_document_files' else _gmail_lock):
         call = asyncio.create_task(asyncio.to_thread(lambda: getattr(get_gmail_client(), method)(*args, **kwargs)))
         try:
             return await asyncio.shield(call)
@@ -141,7 +161,8 @@ def automatic_scan_active(payload: dict) -> bool:
                 and state.get("received_after_ms") == payload.get("received_after_ms"))
 
 
-async def handle_thread(thread_id: str, dry_run: bool = False, auto_payload: dict | None = None) -> dict:
+async def handle_thread(thread_id: str, dry_run: bool = False, auto_payload: dict | None = None,
+                        workbench_prepare: bool = False, expected_message_id: str = '', requested_language: str='auto') -> dict:
     ctx = await gmail_call("fetch_thread_context", thread_id)
     if ctx.get("skip"):
         return {"thread_id": thread_id, "action": "skipped", "reason": ctx.get("reason")}
@@ -151,41 +172,103 @@ async def handle_thread(thread_id: str, dry_run: bool = False, auto_payload: dic
         if int(ctx.get("latest_received_ms", 0)) <= auto_payload["received_after_ms"]:
             return {"thread_id": thread_id, "action": "skipped", "reason": "before_automatic_scan_start"}
     message_id = ctx["latest_message_id"]
+    if workbench_prepare and message_id != expected_message_id:
+        raise RuntimeError('conversation_changed')
     if dry_run:
         return {"thread_id": thread_id, "message_id": message_id, "action": "preview",
                 "subject": ctx["subject"], "sender": ctx["sender"],
                 "manual_review_reason": ctx.get("manual_review_reason", ""),
                 "attachment_count": len(ctx.get("attachments", [])), "order_id_hints": ctx.get("order_id_hints", [])}
+    # Clicks, scheduled scans and manual retries for the same inbound message share
+    # one generation lock. Different selected messages can proceed independently.
+    async with draft_create_lock(thread_id+':'+message_id,phase='generate',wait_seconds=360,ttl=390):
+        async with asyncio.timeout(360):
+            return await _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,auto_payload,requested_language)
+
+
+async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,auto_payload,requested_language):
+    from app.mail_disposition import active as marked_no_reply
+    ignored={'thread_id':thread_id,'message_id':message_id,'action':'skipped','reason':'no_reply'}
+    if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
+        return ignored
     if ctx.get("manual_review_reason"):
         await gmail_call("label_thread_for_review", thread_id)
         return {"thread_id": thread_id, "message_id": message_id, "action": "needs_manual",
                 "reason": ctx["manual_review_reason"], "status_label": "AI-Escalation"}
     store = get_state_store()
-    if await asyncio.to_thread(store.is_processed, message_id):
+    if not workbench_prepare and await asyncio.to_thread(store.is_processed, message_id):
         return {"thread_id": thread_id, "action": "skipped", "reason": "already_processed"}
     rfc_id = ctx.get("rfc_message_id", "")
     if not rfc_id:
         raise RuntimeError("missing_rfc_message_id")
-    if await gmail_call("thread_has_draft_for_rfc_id", thread_id, rfc_id):
+    from app.reply_quality import target_language,batch_reply_choice
+    requested=batch_reply_choice(auto_payload) if auto_payload else requested_language
+    reply_language=target_language(ctx.get('turns',[]),requested)
+    previous=None
+    if workbench_prepare:
+        existing = await gmail_call('find_workbench_draft', thread_id, rfc_id)
+        if existing and get_settings().state_backend=='sqlite':
+            from app.review_routes import archive
+            if await asyncio.to_thread(archive().legacy_preview,existing,reply_language)=={}:
+                previous=existing
+        if existing and previous is None:
+            if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
+                return ignored
+            return {'thread_id': thread_id, 'message_id': message_id, 'action': 'draft_available', 'draft_id': existing['id']}
+    elif await gmail_call("thread_has_draft_for_rfc_id", thread_id, rfc_id):
         await asyncio.to_thread(store.mark_processed, message_id, thread_id, "existing-draft")
         return {"thread_id": thread_id, "action": "skipped", "reason": "draft_already_exists"}
-    result = await get_agent_runner().process_ticket(ctx)
+    from app.document_reading import enrich_for_draft as enrich, DocumentError
+    if sum(len(t.get('body','')) for t in ctx.get('turns',[])) > 160000:
+        return {'thread_id':thread_id,'action':'needs_manual','reason':'完整线程超过模型处理上限，未截断后起草。'}
+    try:
+        ctx = await enrich({**ctx, 'thread_id':thread_id})
+    except (DocumentError, ValueError):
+        return {'thread_id':thread_id,'action':'needs_manual','reason':'附件未完整读取，请在处理详情核查文件格式、大小和 OCR 配置。'}
+    if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
+        return ignored
+    result = await get_agent_runner().process_ticket({**ctx, 'reply_language': reply_language})
+    if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
+        return ignored
+    result['attachment_readings']=[{k:v for k,v in r.items() if k!='text'} for r in ctx.get('attachment_readings',[])]
     if result.get("processing_error"):
         raise RuntimeError("model_generation_failed")
+    from app.reply_quality import draft_readiness_error
+    problem = draft_readiness_error(result.get('draft_reply', ''), reply_language)
+    if problem:
+        raise RuntimeError(problem)
     # Do not attach an outdated reply after a customer/support reply arrives.
     fresh_id = await gmail_call("get_latest_message_id", thread_id)
     if fresh_id != message_id:
         raise RuntimeError("conversation_changed")
     if auto_payload and not automatic_scan_active(auto_payload):
         return {"thread_id": thread_id, "action": "skipped", "reason": "automatic_scan_paused"}
-    draft_id = await gmail_call(
-        "create_thread_draft_and_label", thread_id=thread_id, to_email=ctx["sender"],
-        subject=ctx["subject"], rfc_message_id=rfc_id,
-        reply_body=result["draft_reply"], status_label=result["status_label"],
-    )
+    async with draft_create_lock(thread_id):
+        if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
+            return ignored
+        if workbench_prepare:
+            existing=await gmail_call('find_workbench_draft',thread_id,rfc_id)
+            if existing:
+                if (previous and existing.get('revision') and existing['revision']==previous.get('revision') and
+                        existing['id']==previous['id'] and existing.get('thread_revision')==previous.get('thread_revision') and
+                        await asyncio.to_thread(archive().legacy_preview,existing,reply_language)=={}):
+                    await asyncio.to_thread(archive().event,thread_id,existing['id'],'replacement_preview',
+                        {**{k:v for k,v in result.items() if k.startswith('knowledge_') or k in {'language_repair','erp_status','erp_evidence','attachment_readings'}},
+                         'base_revision':existing['revision'],'thread_revision':existing.get('thread_revision'),
+                         'target_reply_language':reply_language,'generated_replacement':True,'preview_body':result['draft_reply']})
+                return {'thread_id':thread_id,'message_id':message_id,'action':'draft_available','draft_id':existing['id']}
+        elif await gmail_call('thread_has_draft_for_rfc_id',thread_id,rfc_id):
+            return {'thread_id':thread_id,'action':'skipped','reason':'draft_already_exists'}
+        draft_id = await gmail_call(
+            "create_thread_draft_and_label", thread_id=thread_id, to_email=ctx["sender"],
+            subject=ctx["subject"], rfc_message_id=rfc_id,
+            reply_body=result["draft_reply"], status_label=result["status_label"],
+            **({"partial_attachments":True} if any(r.get("status")!="read" for r in ctx.get("attachment_readings",[])) else {}),
+        )
     if get_settings().state_backend == "sqlite":
-        from app.review_routes import archive
+        from app.review_routes import archive, invalidate_review_cache
         await asyncio.to_thread(archive().save_generated, {**ctx, "thread_id": thread_id}, result, draft_id)
+        invalidate_review_cache()
     await asyncio.to_thread(store.mark_processed, message_id, thread_id, result["status_label"])
     return {"thread_id": thread_id, "message_id": message_id, "action": "draft_created",
             "draft_id": draft_id, "status_label": result["status_label"],
@@ -284,32 +367,44 @@ async def process_notification(payload: dict) -> dict:
 
 
 async def execute_job(job: dict) -> dict:
+    if job['type'] == 'workbench_prepare':
+        await verify_mailbox()
+        payload = job['payload']
+        row = await handle_thread(payload['thread_id'], workbench_prepare=True,
+                                  expected_message_id=payload['message_id'],requested_language=payload.get('reply_language','auto'))
+        return {'results': [row], 'failed': 0, 'succeeded': int(row['action'] in ('draft_created', 'draft_available'))}
     if job["type"] == "notification":
         return await process_notification(job["payload"])
     return await scan_unprocessed_inbox(job["payload"])
 
 
-async def run_one_job() -> bool:
+async def run_one_job(selected_id: str='') -> bool:
     ops = get_operations()
-    if not await asyncio.to_thread(ops.has_due_jobs):
+    if not selected_id and not await asyncio.to_thread(ops.has_due_jobs):
         return False
     mailbox_ops = get_mailbox_operations()
     owner = uuid.uuid4().hex
     # One mailbox writer across processes/replicas, including scan/push/retry.
-    if not await asyncio.to_thread(mailbox_ops.acquire, "mailbox-work", owner, 900):
+    if not selected_id and not await asyncio.to_thread(mailbox_ops.acquire, "mailbox-work", owner, 900):
         return False
     job = None
     heartbeat = None
     execution = None
+    cancelled = False
     try:
-        job = await asyncio.to_thread(ops.claim, owner, get_settings().job_max_attempts, 900)
+        claiming=asyncio.create_task(asyncio.to_thread(ops.claim,owner,get_settings().job_max_attempts,900,selected_id))
+        try:
+            job=await asyncio.shield(claiming)
+        except asyncio.CancelledError:
+            job=await claiming
+            raise
         if not job:
             return False
 
         async def renew():
             while True:
                 await asyncio.sleep(30)
-                ok = await asyncio.to_thread(mailbox_ops.acquire, "mailbox-work", owner, 900)
+                ok = selected_id or await asyncio.to_thread(mailbox_ops.acquire, "mailbox-work", owner, 900)
                 renewed = await asyncio.to_thread(ops.renew, job["id"], owner, 900)
                 if not ok or not renewed:
                     raise RuntimeError("worker_lease_lost")
@@ -330,7 +425,8 @@ async def run_one_job() -> bool:
             # page safely instead of losing the failed-thread list.
             await asyncio.to_thread(ops.set_scan_page, get_settings().support_email, result.get("next_page_token", ""))
     except asyncio.CancelledError:
-        # A claimed job is recovered after lease expiry if process exits here.
+        # Requeue only in finally, after all in-flight operations have settled.
+        cancelled = True
         raise
     except Exception as exc:
         logger.warning("Job processing failed (%s)", type(exc).__name__)
@@ -342,7 +438,9 @@ async def run_one_job() -> bool:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
-        await asyncio.to_thread(mailbox_ops.release, "mailbox-work", owner)
+        if cancelled and job:
+            await asyncio.to_thread(ops.abandon, job["id"], owner)
+        if not selected_id:await asyncio.to_thread(mailbox_ops.release, "mailbox-work", owner)
     return job is not None
 
 
@@ -386,9 +484,10 @@ async def automatic_scan_tick() -> dict | None:
             return None  # No unbounded accumulation if processing is slow.
         require_gmail()
         require_llm()
+        from app.reply_quality import batch_reply_choice
         payload = {"dry_run": False, "max_threads": min(state["max_threads"], s.max_scan_threads),
                    "auto_generation": state["generation"], "received_after_ms": state["received_after_ms"],
-                   "page_token": state.get("page_token", "")}
+                   "page_token": state.get("page_token", ""), 'reply_language': batch_reply_choice(state)}
         dedupe = f"auto:{s.support_email}:{state['generation']}:{state['next_run_at']}"
         job, _ = await asyncio.to_thread(ops.enqueue, "auto_scan", payload, dedupe)
         await asyncio.to_thread(ops.update_auto_scan, s.support_email, state["generation"],
@@ -417,7 +516,21 @@ async def lifespan(app):
         raise RuntimeError("Cloud Run requires Firestore for durable jobs; use requirements-cloud.txt")
     worker = asyncio.create_task(worker_loop()) if s.worker_enabled else None
     scheduler = asyncio.create_task(automatic_scan_loop()) if s.worker_enabled else None
+    from app.mail_sync import loop as archive_loop
+    mirror = asyncio.create_task(archive_loop()) if s.worker_enabled else None
+    from app.customer_profiles import loop as profile_loop
+    profiles=asyncio.create_task(profile_loop()) if s.worker_enabled else None
     yield
+    from app.feature_routes import tasks as feature_tasks
+    for task in list(feature_tasks):task.cancel()
+    if feature_tasks:await asyncio.gather(*list(feature_tasks),return_exceptions=True)
+    if profiles:
+        profiles.cancel()
+        with contextlib.suppress(asyncio.CancelledError):await profiles
+    if mirror:
+        mirror.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await mirror
     if scheduler:
         scheduler.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -429,7 +542,7 @@ async def lifespan(app):
 
 
 app = FastAPI(
-    title="Ikarao 售后草稿 Agent", version="1.2.2-local", lifespan=lifespan,
+    title="Ikarao 售后草稿 Agent", version=VERSION, lifespan=lifespan,
     description="先检查状态，再模拟邮件，最后预览/处理真实邮箱。仅创建草稿，发送由人工完成。私有接口需填写 x-cron-secret。",
     openapi_tags=[{"name": "1 · 服务状态"}, {"name": "2 · 模拟邮件"},
                   {"name": "3 · 邮箱扫描与任务"}, {"name": "4 · 自动邮件通知"},
@@ -445,6 +558,11 @@ class LimitBody:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        # Authenticated composer uploads stream directly to a bounded private
+        # staging file. The upload handler enforces 50 MB, even for chunked input.
+        import re
+        if scope.get('method')=='POST' and re.fullmatch(r'/review/drafts/[^/]+/uploads',scope.get('path','')):
+            return await self.app(scope,receive,send)
         parts = []
         size = 0
         while True:
@@ -508,7 +626,7 @@ async def healthz():
         components[name]["last_check"] = check
         if not components[name]["missing"]:
             components[name]["status"] = check["status"]
-    return {"status": "ok", "version": "1.2.2-local", "support_email": s.support_email,
+    return {"status": "ok", "version": VERSION, "support_email": s.support_email,
             "llm_provider": s.llm_provider, "llm_model": s.llm_model,
             "llm_configured": not components["llm"]["missing"],
             "supports_images": s.llm_supports_vision or s.llm_provider == "gemini",
@@ -781,3 +899,8 @@ async def gmail_pubsub_webhook(payload: PubSubEnvelope):
 # Human review endpoints are separate from all automatic model tools/jobs.
 from app.review_routes import router as review_router
 app.include_router(review_router)
+from app.feature_routes import router as feature_router, public as public_mail_router
+app.include_router(feature_router)
+app.include_router(public_mail_router)
+from app.knowledge_routes import router as knowledge_router
+app.include_router(knowledge_router)

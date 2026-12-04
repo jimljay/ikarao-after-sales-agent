@@ -1,0 +1,182 @@
+"""Durable mailbox mirror, separate from human-review audit and model jobs.
+
+SQLite belongs on the server's persistent volume. It is not an in-memory cache,
+nor does a local file imply that a cloud deployment/backup has happened.
+"""
+from __future__ import annotations
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+from app import mail_disposition
+import time
+import zlib
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+CUTOFF_MS = int(datetime.fromisoformat('2026-12-02T00:00:00+08:00').timestamp()*1000)
+
+_schema_lock=threading.Lock()
+
+class MailArchive:
+    def __init__(self, path, mailbox):
+        self.path=str(path);self.mailbox=mailbox.lower()
+        Path(path).parent.mkdir(parents=True,exist_ok=True)
+        with _schema_lock,self.connection() as db:
+            db.executescript('''PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS mail_threads(
+              mailbox TEXT, id TEXT, subject TEXT, customer TEXT, state TEXT, latest_ms INTEGER,
+              recent INTEGER, summary TEXT, snapshot BLOB, updated REAL, PRIMARY KEY(mailbox,id));
+            CREATE INDEX IF NOT EXISTS mail_list ON mail_threads(mailbox,recent,state,latest_ms DESC);
+            CREATE TABLE IF NOT EXISTS mail_people(mailbox TEXT,email TEXT,thread_id TEXT,
+              PRIMARY KEY(mailbox,email,thread_id));
+            CREATE TABLE IF NOT EXISTS mail_sync(mailbox TEXT PRIMARY KEY,state TEXT);
+            CREATE TABLE IF NOT EXISTS message_file_readings(mailbox TEXT,thread_id TEXT,message_id TEXT,part_index INTEGER,
+              filename TEXT,engine TEXT,status TEXT,value BLOB,PRIMARY KEY(mailbox,thread_id,message_id,part_index,filename,engine));
+            CREATE TABLE IF NOT EXISTS file_readings(mailbox TEXT,hash TEXT,engine TEXT,value BLOB,
+              PRIMARY KEY(mailbox,hash,engine));
+            CREATE TABLE IF NOT EXISTS mail_raw(mailbox TEXT,id TEXT,value BLOB,PRIMARY KEY(mailbox,id));''')
+            db.executescript(mail_disposition.SCHEMA)
+            db.execute('CREATE TABLE IF NOT EXISTS mail_migrations(mailbox TEXT,name TEXT,PRIMARY KEY(mailbox,name))')
+            migration='classify_shopify_payout_v1'
+            if db.execute('SELECT 1 FROM mail_migrations WHERE mailbox=? AND name=?',(self.mailbox,migration)).fetchone() is None:
+                from app.email_parser import shopify_notice
+                db.execute('BEGIN IMMEDIATE')
+                for tid,raw in db.execute("SELECT id,summary FROM mail_threads WHERE mailbox=? AND state='pending' AND customer LIKE '%@shopify.com%'",(self.mailbox,)).fetchall():
+                    summary=json.loads(raw)
+                    if shopify_notice({'from':summary.get('sender',''),'subject':summary.get('subject','')}):
+                        summary.update(reply_state='notice',notice_reason='shopify_payout',has_agent_draft=False)
+                        db.execute('UPDATE mail_threads SET state=?,summary=? WHERE mailbox=? AND id=?',('notice',json.dumps(summary,ensure_ascii=False),self.mailbox,tid))
+                db.execute('INSERT OR IGNORE INTO mail_migrations VALUES (?,?)',(self.mailbox,migration))
+        os.chmod(self.path,0o600)
+    @contextmanager
+    def connection(self):
+        db=sqlite3.connect(self.path,timeout=30);db.row_factory=sqlite3.Row
+        try:
+            with db:yield db
+        finally:db.close()
+    def state(self):
+        with self.connection() as db:row=db.execute('SELECT state FROM mail_sync WHERE mailbox=?',(self.mailbox,)).fetchone()
+        return json.loads(row[0]) if row else {'phase':'recent','token':'','history_id':'','pages':0,'synced_threads':0}
+    def update_state(self, **values):
+        with self.connection() as db:
+            row=db.execute('SELECT state FROM mail_sync WHERE mailbox=?',(self.mailbox,)).fetchone()
+            state=json.loads(row[0]) if row else self.state()
+            state.update(values,updated_at=time.time())
+            db.execute('INSERT OR REPLACE INTO mail_sync VALUES (?,?)',(self.mailbox,json.dumps(state)))
+        return state
+    def save(self, view, summary, people, raw=None):
+        turns=view.get('turns') or []
+        latest=max((int(t.get('received_ms',0)) for t in turns),default=0)
+        recent=int(any(int(t.get('received_ms',0))>=CUTOFF_MS for t in turns))
+        value={**view,'source':'mail_archive','archived_at':time.time()}
+        summary={**summary,'id':view['thread_id'],'thread_id':view['thread_id'],'received_ms':latest}
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            mid=summary.get('latest_customer_message_id') or (turns[-1].get('id') if turns else '')
+            if mid:summary.setdefault('latest_customer_message_id',mid)
+            old=db.execute('SELECT latest_ms,summary FROM mail_threads WHERE mailbox=? AND id=?',
+                           (self.mailbox,view['thread_id'])).fetchone()
+            # Both copies must represent the same Gmail snapshot. When available,
+            # historyId also orders equal-timestamp changes (labels, deletions).
+            version=int((raw or {}).get('historyId') or 0)
+            old_summary=json.loads(old['summary']) if old else {}
+            previous=int(old_summary.get('gmail_history_id') or 0)
+            if old and ((version and previous and version<previous)
+                        or (latest<old['latest_ms'] and not (version and previous and version>previous))):
+                return False
+            if version:
+                summary['gmail_history_id']=version
+            decision=mail_disposition.current(db,self.mailbox,view['thread_id'],mid)
+            summary=mail_disposition.apply(summary,decision)
+            if raw is not None:
+                db.execute('INSERT OR REPLACE INTO mail_raw VALUES (?,?,?)',
+                           (self.mailbox,view['thread_id'],zlib.compress(json.dumps(raw,ensure_ascii=False).encode())))
+            db.execute('INSERT OR REPLACE INTO mail_threads VALUES (?,?,?,?,?,?,?,?,?,?)',
+                (self.mailbox,view['thread_id'],view.get('subject',''),summary.get('customer',''),
+                 summary.get('reply_state','notice'),latest,recent,json.dumps(summary,ensure_ascii=False),
+                 zlib.compress(json.dumps(value,ensure_ascii=False).encode()),time.time()))
+            db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,view['thread_id']))
+            db.executemany('INSERT OR IGNORE INTO mail_people VALUES (?,?,?)',
+                          [(self.mailbox,p.lower(),view['thread_id']) for p in set(people)])
+        return True
+    def remove(self, tid):
+        with self.connection() as db:
+            db.execute('DELETE FROM mail_threads WHERE mailbox=? AND id=?',(self.mailbox,tid))
+            db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
+            db.execute('DELETE FROM mail_raw WHERE mailbox=? AND id=?',(self.mailbox,tid))
+    def get(self, tid):
+        with self.connection() as db:
+            row=db.execute('SELECT snapshot,summary,state FROM mail_threads WHERE mailbox=? AND id=?',(self.mailbox,tid)).fetchone()
+        if not row:return None
+        value=json.loads(zlib.decompress(row['snapshot']))
+        if row['state']=='no_reply':
+            value.update(reply_state='no_reply',disposition=json.loads(row['summary'])['disposition'])
+        return value
+    def list_filter(self,state,query,scope):
+        where='t.mailbox=?';args=[self.mailbox]
+        if scope=='recent':where+=' AND t.recent=1'
+        if state!='all':where+=' AND t.state=?';args.append(state)
+        if query.strip():
+            where+=' AND (instr(lower(t.subject),lower(?))>0 OR instr(lower(t.customer),lower(?))>0 OR instr(lower(t.summary),lower(?))>0)'
+            args.extend([query]*3)
+        return where,args
+
+    def search(self,state='all',query='',offset=0,limit=100,scope=None):
+        scope=scope or ('archive' if state=='no_reply' else 'recent')
+        if state=='no_reply':return mail_disposition.search(self,query,offset,limit,scope)
+        where,args=self.list_filter(state,query,scope)
+        with self.connection() as db:
+            total=db.execute('SELECT COUNT(*) FROM mail_threads t WHERE '+where,args).fetchone()[0]
+            rows=db.execute('SELECT summary FROM mail_threads t WHERE '+where+' ORDER BY latest_ms DESC,id LIMIT ? OFFSET ?',
+                            [*args,limit,offset]).fetchall()
+        return {'threads':[json.loads(row[0]) for row in rows],'total':total,
+                'next_offset':offset+len(rows) if offset+len(rows)<total else None}
+    def customer(self,email,offset=0):
+        with self.connection() as db:
+            rows=db.execute('''SELECT t.summary FROM mail_threads t JOIN mail_people p
+              ON t.mailbox=p.mailbox AND t.id=p.thread_id WHERE p.mailbox=? AND p.email=?
+              ORDER BY t.latest_ms DESC,t.id LIMIT 100 OFFSET ?''',(self.mailbox,email.lower(),offset)).fetchall()
+        return [json.loads(r[0]) for r in rows]
+    def customer_page(self,email,offset=0):
+        rows=self.customer(email,offset)
+        with self.connection() as db:
+            total=db.execute('SELECT COUNT(*) FROM mail_people WHERE mailbox=? AND email=?',
+                             (self.mailbox,email.lower())).fetchone()[0]
+        return rows,offset+len(rows) if offset+len(rows)<total else None
+
+    def status(self):
+        with self.connection() as db:
+            total,recent=db.execute('SELECT COUNT(*),COALESCE(SUM(recent),0) FROM mail_threads WHERE mailbox=?',(self.mailbox,)).fetchone()
+        return {**self.state(),'cutoff':'2026-12-02T00:00:00+08:00','cutoff_ms':CUTOFF_MS,
+                'total_threads':total,'recent_threads':recent,'storage':'persistent_disk',
+                'cloud_verified':os.getenv('ARCHIVE_STORAGE_CONFIRMED','')=='server-volume','storage_bytes':Path(self.path).stat().st_size+sum(p.stat().st_size for p in [Path(self.path+'-wal')] if p.exists()),'older_archive':'complete' if self.state().get('older_complete') else 'in_progress' if os.getenv('MAIL_ARCHIVE_OLDER','').lower()=='true' else 'awaiting_server_configuration'}
+    def save_message_reading(self,tid,engine,row):
+        if not tid or not row.get('message_id') or not isinstance(row.get('index'),int):
+            return
+        payload=zlib.compress(json.dumps(row,ensure_ascii=False).encode())
+        with self.connection() as db:
+            db.execute("""INSERT INTO message_file_readings VALUES (?,?,?,?,?,?,?,?)
+                ON CONFLICT(mailbox,thread_id,message_id,part_index,filename,engine) DO UPDATE
+                SET value=excluded.value,status=excluded.status
+                WHERE message_file_readings.status!='read' OR excluded.status='read'""",
+                (self.mailbox,tid,row['message_id'],row['index'],row['filename'],engine,row['status'],payload))
+
+    def message_readings(self,tid,engine):
+        with self.connection() as db:
+            rows=db.execute("SELECT value FROM message_file_readings WHERE mailbox=? AND thread_id=? AND engine=? ORDER BY message_id,part_index",
+                            (self.mailbox,tid,engine))
+            return [json.loads(zlib.decompress(row[0])) for row in rows]
+
+    def reading(self,content,engine):
+        key=hashlib.sha256(content).hexdigest()
+        with self.connection() as db:
+            row=db.execute('SELECT value FROM file_readings WHERE mailbox=? AND hash=? AND engine=?',(self.mailbox,key,engine)).fetchone()
+        return json.loads(zlib.decompress(row[0])) if row else None
+    def save_reading(self,content,engine,value):
+        key=hashlib.sha256(content).hexdigest()
+        with self.connection() as db:
+            db.execute('INSERT OR REPLACE INTO file_readings VALUES (?,?,?,?)',
+                       (self.mailbox,key,engine,zlib.compress(json.dumps(value,ensure_ascii=False).encode())))

@@ -11,3 +11,8 @@ mcp==1.26.0
 python-dotenv>=1.0.1
 # Optional: uncomment if STATE_BACKEND=firestore on Cloud Run
 # google-cloud-firestore>=2.19.0
+
+# Mail document parsing and preview / image OCR preprocessing
+PyMuPDF==1.27.2.3
+Pillow==12.3.0
+openpyxl==3.1.5

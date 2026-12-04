@@ -181,32 +181,15 @@ class LingxingClient:
             res_json = resp.json()
 
         orders = (res_json.get("data") or {}).get("list") or []
+        if res_json.get('code') not in (0,200,'0','200') or not isinstance(res_json.get('data'),dict) or not isinstance(res_json['data'].get('list'),list):
+            return {'status':'query_failed','message':'OpenAPI lookup failed or returned an unrecognized response; cannot conclude not found.'}
         if not orders:
             return {"status": "not_found", "message": "No matching order found in Lingxing ERP."}
 
-        simplified: List[Dict[str, Any]] = []
-        for o in orders:
-            simplified.append(
-                {
-                    "platform": o.get("platform_name"),
-                    "store_name": o.get("store_name"),
-                    "platform_order_no": o.get("platform_order_no"),
-                    "order_status": o.get("order_status_name"),
-                    "purchase_time": o.get("global_purchase_time"),
-                    "destination_country": o.get("receiver_country_code") or o.get("country_code"),
-                    "tracking_numbers": o.get("tracking_nos") or [],
-                    "items": [
-                        {
-                            "sku": item.get("local_sku"),
-                            "asin": item.get("asin"),
-                            "title": item.get("product_name"),
-                            "qty": item.get("quantity"),
-                        }
-                        for item in (o.get("item_list") or [])
-                    ],
-                }
-            )
-        return {"status": "found", "orders": simplified}
+        from app.lingxing_mcp_service import sanitize_multiplatform_order
+        simplified=[sanitize_multiplatform_order({**o,'reference_no':o.get('platform_order_no') or o.get('reference_no'),
+                    'status_name':o.get('order_status_name') or o.get('status_name'),'order_item':o.get('item_list') or o.get('order_item') or []}) for o in orders if isinstance(o,dict)]
+        return {"status": "found", "orders": simplified,'coverage_complete':len(orders)<10 and (res_json['data'].get('total',len(orders))<=len(orders))}
 
     async def query_logistics_tracking(self, tracking_number: str) -> Dict[str, Any]:
         """Query parcel tracking milestones via Lingxing logistics tracking API."""

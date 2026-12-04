@@ -1,0 +1,156 @@
+"""Mailbox mirror and cutoff tests, synthetic mail only."""
+import asyncio
+import base64
+from dataclasses import replace
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+import test_api
+import test_workbench
+from app import main
+from app.mail_archive import MailArchive,CUTOFF_MS
+from app.mail_sync import save_raw,store,tick
+from app.customer_history import identity
+
+class TestHistoryStore(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.path=Path(self.tmp.name)/'archive.db'
+        self.store=MailArchive(self.path,'support@example.com')
+    def tearDown(self):self.tmp.cleanup()
+    def save(self,tid,ms,state='pending',email='customer@example.com'):
+        self.store.save({'thread_id':tid,'subject':'Question','turns':[{'id':tid,'received_ms':ms,'body':'Full email'}]},
+                        {'reply_state':state,'customer':email},[email])
+    def test_exact_cutoff_and_old_context_access_without_old_list_backfill(self):
+        self.save('old',CUTOFF_MS-1);self.save('today',CUTOFF_MS)
+        self.assertEqual([t['id'] for t in self.store.search()['threads']],['today'])
+        self.assertEqual(self.store.get('old')['turns'][0]['body'],'Full email')
+        self.assertEqual(len(self.store.customer('customer@example.com')),2)
+    def test_all_mail_includes_notices_pending_excludes_and_customer_reopens(self):
+        self.save('receipt',CUTOFF_MS,'notice');self.save('customer',CUTOFF_MS,'replied')
+        self.assertEqual(self.store.search('all')['total'],2)
+        self.assertEqual(self.store.search('pending')['total'],0)
+        self.save('customer',CUTOFF_MS+1,'pending')
+        self.assertEqual(self.store.search('pending')['total'],1)
+    def test_pagination_persistence_mailbox_separation_and_deletion(self):
+        for i in range(105):self.save(str(i),CUTOFF_MS+i)
+        self.assertEqual(self.store.search()['next_offset'],100)
+        self.assertEqual(len(self.store.search(offset=100)['threads']),5)
+        self.assertEqual(MailArchive(self.path,'other@example.com').search()['total'],0)
+        self.assertEqual(MailArchive(self.path,'support@example.com').search()['total'],105)
+        self.store.remove('3');self.assertIsNone(self.store.get('3'))
+    def test_old_thread_new_message_includes_a_year_of_context(self):
+        self.store.save({'thread_id':'long','subject':'Question','turns':[
+            {'id':'year-old','received_ms':CUTOFF_MS-365*86400000,'body':'Earlier promise'},
+            {'id':'new','received_ms':CUTOFF_MS+1,'body':'Follow-up'}]},
+            {'reply_state':'pending','customer':'customer@example.com'},['customer@example.com'])
+        self.assertEqual(self.store.search()['total'],1)
+        self.assertEqual(len(self.store.get('long')['turns']),2)
+    def test_exact_email_identity_not_same_name_or_gmail_query_injection(self):
+        self.assertEqual(identity({'turns':[{'sender':'Alex <alex@example.com>'}]},'support@example.com'),'alex@example.com')
+        self.assertEqual(identity({'turns':[{'sender':'Alex'}]},'support@example.com'),'')
+        self.assertEqual(identity({'turns':[{'sender':'bad OR from:someone@example.com'}]},'support@example.com'),'')
+
+class TestHistoryAPI(unittest.TestCase):
+    ready=test_api.TestAPI.ready
+    setUp=test_workbench.TestWorkbench.setUp
+    tearDown=test_workbench.TestWorkbench.tearDown
+    def test_all_recent_mail_recorded_separate_from_review_events(self):
+        archive=store()
+        archive.save({'thread_id':'recent','subject':'Original question','turns':[{'id':'m','received_ms':CUTOFF_MS,'body':'Question'}]},
+                     {'reply_state':'pending','customer':'customer@example.com'},['customer@example.com'])
+        self.assertEqual(self.client.get('/review/mailbox',headers=test_api.HEADERS).json()['total'],1)
+        self.assertEqual(self.client.get('/review/mailbox?state=all',headers=test_api.HEADERS).json()['total'],1)
+        self.assertEqual(self.client.get('/review/threads/recent',headers=test_api.HEADERS).json()['turns'][0]['body'],'Question')
+        self.assertEqual(self.client.get('/review/history',headers=test_api.HEADERS).json()['total'],0)
+        self.runner.process_ticket.assert_not_called();self.gmail.send_review_draft.assert_not_called()
+    def test_profile_returns_server_permissions_and_no_password_data(self):
+        self.assertEqual(self.client.get('/review/profile').status_code,401)
+        response=self.client.get('/review/profile',headers=test_api.HEADERS).json()
+        self.assertTrue(response['permissions']['manage_accounts'])
+        self.client.post('/review/users',headers=test_api.HEADERS,json={'username':'staff','name':'Staff','role':'staff','password':'1234'})
+        origin={'Origin':'http://testserver'}
+        self.client.post('/review/connect',headers=origin,json={'username':'staff','password':'1234'})
+        response=self.client.get('/review/profile').json()
+        self.assertTrue(response['permissions']['edit_drafts']);self.assertFalse(response['permissions']['manage_accounts'])
+        self.assertFalse(any('password' in k for k in response['user']))
+    def test_sync_page_does_not_invoke_model_and_only_advances_after_success(self):
+        self.gmail.archive_sync_page=MagicMock(return_value={'count':3,'next_page_token':'page2'})
+        asyncio.run(tick(force=True));state=store().state()
+        self.assertEqual(state['token'],'page2');self.assertEqual(state['phase'],'recent')
+        self.gmail.archive_sync_page.side_effect=TimeoutError()
+        asyncio.run(tick(force=True));self.assertEqual(store().state()['token'],'page2')
+        self.runner.process_ticket.assert_not_called();self.assertEqual(self.gmail.created,[])
+
+class TestCustomerArchiveFallback(TestHistoryAPI):
+    def test_archived_older_mail_survives_unavailable_gmail_search(self):
+        from app.customer_history import search
+        archive=store()
+        archive.save({'thread_id':'current','subject':'Now','turns':[{'id':'m','sender':'Alex <alex@example.com>','received_ms':CUTOFF_MS}]},
+                     {'thread_id':'current','reply_state':'pending','customer':'alex@example.com'},['alex@example.com'])
+        archive.save({'thread_id':'old','subject':'One year ago','turns':[{'id':'oldm','sender':'alex@example.com','received_ms':CUTOFF_MS-365*86400000}]},
+                     {'thread_id':'old','reply_state':'replied','customer':'alex@example.com'},['alex@example.com'])
+        client=MagicMock();client.support_email='support@ikarao.com'
+        client.service.users.return_value.threads.return_value.list.return_value.execute.side_effect=TimeoutError()
+        value=search(client,'current')
+        self.assertTrue(value['gmail_unavailable'])
+        self.assertIn('old',[t['thread_id'] for t in value['threads']])
+    def test_recent_full_sync_complete_then_incremental_uses_initial_history(self):
+        self.gmail.archive_sync_page=MagicMock(return_value={'count':2,'next_page_token':''})
+        asyncio.run(tick(force=True))
+        self.assertEqual(store().state()['phase'],'incremental')
+        self.gmail.archive_history_changes=MagicMock(return_value={'history_id':'123','token':''})
+        asyncio.run(tick(force=True))
+        self.gmail.archive_history_changes.assert_called_once_with('100','')
+        self.assertEqual(store().state()['history_id'],'123')
+        self.runner.process_ticket.assert_not_called()
+
+    def test_graceful_worker_restart_does_not_leave_a_fifteen_minute_running_job(self):
+        async def scenario():
+            started=asyncio.Event()
+            async def execute(job):
+                started.set();await asyncio.Event().wait()
+            job,_=self.ops.enqueue('scan',{'dry_run':True})
+            with patch.object(main,'execute_job',side_effect=execute):
+                task=asyncio.create_task(main.run_one_job())
+                await started.wait();task.cancel()
+                with self.assertRaises(asyncio.CancelledError):await task
+            self.assertEqual(self.ops.get('job:'+job['id'])['status'],'queued')
+            self.assertEqual(self.ops.get('job:'+job['id'])['attempts'],0)
+        asyncio.run(scenario())
+
+    def test_low_disk_space_pauses_sync_before_any_gmail_call(self):
+        with patch('app.mail_sync.shutil.disk_usage',return_value=type('Disk',(),{'free':100})()):
+            asyncio.run(tick(force=True))
+        self.assertEqual(store().state()['error'],'storage_low')
+        self.runner.process_ticket.assert_not_called()
+    def test_cloud_storage_status_requires_explicit_deployment_confirmation(self):
+        with patch.dict('os.environ',{'ARCHIVE_STORAGE_CONFIRMED':'server-volume'}):
+            self.assertTrue(store().status()['cloud_verified'])
+        with patch.dict('os.environ',{'ARCHIVE_STORAGE_CONFIRMED':''}):
+            self.assertFalse(store().status()['cloud_verified'])
+
+    def test_gmail_rate_limit_backs_off_without_advancing_page(self):
+        import time
+        class QuotaError(Exception):
+            resp=type('Reply',(),{'status':403})()
+            content=b'{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}'
+        self.gmail.archive_sync_page=MagicMock(side_effect=QuotaError())
+        before=time.time();asyncio.run(tick(force=True));first=store().state()
+        self.assertEqual(first['error'],'gmail_rate_limited');self.assertGreaterEqual(first['next_sync'],before+59)
+        self.assertEqual(first.get('token',''),'')
+        before=time.time();asyncio.run(tick(force=True));second=store().state()
+        self.assertGreaterEqual(second['next_sync'],before+119)
+
+class TestSmallGmailBatches(unittest.TestCase):
+    def test_batch_concurrency_is_bounded(self):
+        from app.gmail_batch import read_many
+        client=MagicMock();sizes=[]
+        def batch(callback):
+            b=MagicMock();items=[]
+            b.add.side_effect=lambda request,request_id:items.append(request_id)
+            b.execute.side_effect=lambda:sizes.append(len(items))
+            return b
+        client.service.new_batch_http_request.side_effect=batch
+        read_many(client,[{'id':str(i)} for i in range(12)],lambda i:i,lambda *args:None)
+        self.assertEqual(sizes,[5,5,2])

@@ -30,7 +30,10 @@ OFFICIAL_IKARAO_DOC_IDS = (
 )
 
 # Common reply quote headers across Gmail, Apple Mail, Outlook, etc.
+from app.mail_display import MOBILE_ORIGINAL_HEADER
+
 QUOTE_CUTOFF_PATTERNS = [
+    MOBILE_ORIGINAL_HEADER,
     re.compile(r"(?im)^\s*on\s.+?wrote:\s*$"),
     re.compile(r"(?im)^\s*-{2,}\s*original message\s*-{2,}\s*$"),
     re.compile(r"(?im)^\s*-{2,}\s*forwarded message\s*-{2,}\s*$"),
@@ -100,12 +103,33 @@ def extract_email_address(header_value: str) -> str:
     return addr.strip().lower()
 
 
+def shopify_notice(headers):
+    sender=extract_email_address(headers.get('from',''))
+    if sender not in {'mailer@shopify.com','payments@shopify.com','payouts@shopify.com'}:
+        return ''
+    subject=headers.get('subject','').strip()
+    if re.fullmatch(r'(?i)your [^?\r\n]{1,80} payout is on its way[.!]?',subject):
+        return 'shopify_payout'
+    if re.match(r'(?i)^(?:\d{4}年\s*\d{1,2}月\s*\d{1,2}日\s*的\s*(?:交易|收入)款项|(?:your |shopify payments? )?payout (?:for|of|has been|is on|was sent|is scheduled|on its way)\b|已更改付款设置$)',subject):
+        return 'shopify_payout'
+    return ''
+
+
+def thread_notice(view):
+    turns=view.get('turns') or []
+    latest=turns[-1] if turns else {}
+    return shopify_notice({'from':latest.get('sender') or latest.get('from') or view.get('sender',''),
+                          'subject':latest.get('subject') or view.get('subject','')})
+
+
 def is_website_support_form(headers: Dict[str, str]) -> bool:
     """Detect Ikarao official website support form emails (e.g., PowerfulForm)."""
     lowered = {k.lower(): (v or "").strip() for k, v in headers.items()}
     sender_addr = extract_email_address(lowered.get("from", ""))
     # A reply subject never proves that the current sender is the form gateway.
     domain = sender_addr.rpartition("@")[2]
+    if sender_addr=='mailer@shopify.com' and re.match(r'(?i)^(?:new customer message(?: on| from|$)|new message from (?:your online store|a customer)|来自客户的新消息|新的客户消息)',lowered.get('subject','')):
+        return True
     return any(domain == trusted or domain.endswith("." + trusted) for trusted in POWERFULFORM_SENDERS)
 
 
@@ -118,6 +142,21 @@ def valid_customer_email(value: str, support_email: str = "") -> str:
     return address
 
 
+def form_recipient(headers, form, mailbox):
+    """Shopify contact notices may identify the customer in Reply-To."""
+    address=valid_customer_email(form.get('customer_email',''),mailbox)
+    if extract_email_address(headers.get('from',''))!='mailer@shopify.com' or not is_website_support_form(headers):
+        return address
+    from email.utils import getaddresses
+    targets=getaddresses([headers.get('reply-to','')])
+    reply_to=valid_customer_email(targets[0][1],mailbox) if len(targets)==1 else ''
+    if reply_to.endswith('@shopify.com'):
+        reply_to=''
+    if address and reply_to and address!=reply_to:
+        return ''
+    return address or reply_to
+
+
 def should_skip_message(headers: Dict[str, str], support_email: str) -> Tuple[bool, str]:
     """
     Deterministic pre-filter that prevents bot-to-bot reply loops and skips
@@ -125,6 +164,8 @@ def should_skip_message(headers: Dict[str, str], support_email: str) -> Tuple[bo
     Website support forms (e.g. no-reply@powerfulform.com) are allowed through.
     """
     lowered = {k.lower(): (v or "").strip() for k, v in headers.items()}
+    if notice:=shopify_notice(lowered):
+        return True,notice
     is_web_form = is_website_support_form(lowered)
 
     # 1. Auto-reply / OOO headers
@@ -152,6 +193,9 @@ def should_skip_message(headers: Dict[str, str], support_email: str) -> Tuple[bo
     if not is_web_form and any(token in sender_addr for token in IGNORED_SENDER_SUBSTRINGS):
         return True, f"ignored_sender:{sender_addr}"
 
+    if sender_addr.endswith('@stripe.com') and any(x in lowered.get('subject','').lower() for x in ('receipt', 'invoice', 'payment')):
+        return True, 'automated_payment_receipt'
+
     # 3. Subject auto-reply heuristics
     subject_l = lowered.get("subject", "").lower()
     if any(
@@ -161,6 +205,19 @@ def should_skip_message(headers: Dict[str, str], support_email: str) -> Tuple[bo
         return True, "auto_reply_subject"
 
     return False, ""
+
+
+def customer_evidence_body(text: str) -> str:
+    """Preserve explicitly forwarded receipts as unverified customer evidence.
+
+    Ordinary quoted replies remain excluded. Forwarded From/To headers never
+    establish the identity of the person currently contacting support.
+    """
+    value=text or ''
+    marker=re.search(r'(?im)^\s*(?:-{2,}\s*(?:forwarded message|转发邮件)\s*-{2,}|begin forwarded message:)\s*$',value)
+    if marker and re.search(r'(?i)receipt|invoice|order|订单|收据|凭证|发票',value[marker.start():]):
+        return strip_quoted_reply(value[:marker.start()],max_chars=len(value))+ '\n\n[Customer-provided forwarded receipt; identity and contents unverified]\n'+value[marker.start():]
+    return strip_quoted_reply(value,max_chars=max(4000,len(value)))
 
 
 def strip_quoted_reply(text: str, max_chars: int = 4000) -> str:
@@ -254,6 +311,8 @@ def parse_website_form_submission(body: str) -> Dict[str, Any]:
         body,
         re.MULTILINE,
     )
+    if not desc_match:
+        desc_match=re.search(r'(?ims)^\s*(?:body|comment|message|留言|消息)\s*[:：]\s*(.+?)\s*\Z',body)
     if desc_match:
         desc = re.sub(r"\s+\n", "\n", desc_match.group(1)).strip()
         if desc:

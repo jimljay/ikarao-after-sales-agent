@@ -96,6 +96,19 @@ class TestAPI(unittest.TestCase):
         self.tmp.cleanup()
 
     def ready(self):
+        # API fixtures use fake credentials. Keep semantic analysis local like Gmail.
+        async def analyze(**kw):
+            from types import SimpleNamespace
+            from app.customer_inquiry import models_in
+            data=json.loads(kw['user_prompt'])
+            turn=data['latest']
+            return SimpleNamespace(raw_text=json.dumps({'models':[{'name':m,'message_id':turn['message_id']}
+                for m in models_in(turn['text'])],'issue':'fixture current question','reason':'fixture current text',
+                'fact_ids':list(data['facts'])}))
+        from types import SimpleNamespace
+        probe=patch('app.inquiry_resolution.build_llm_provider',return_value=SimpleNamespace(generate_with_tools=analyze))
+        probe.start()
+        self.addCleanup(probe.stop)
         main._settings = replace(self.settings, llm_api_key="test-model", gmail_client_id="id", gmail_client_secret="secret",
                                  gmail_refresh_token="refresh", worker_enabled=True)
 

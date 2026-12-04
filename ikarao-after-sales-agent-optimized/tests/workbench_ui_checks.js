@@ -10,7 +10,7 @@ function element(id) {
   if (!elements.has(id)) {
     const classes = new Set();
     elements.set(id, {id, value:'', innerHTML:'', textContent:'', disabled:false, checked:false, open:false,
-      selectedOptions:[{textContent:'跟随客户语言'}],
+      selectedOptions:[{textContent:'跟随客户语言'}], style:{setProperty(){}}, dataset:{}, addEventListener(){}, setAttribute(){}, appendChild(){},
       classList:{add(...c){c.forEach(v=>classes.add(v))},remove(...c){c.forEach(v=>classes.delete(v))},
         toggle(c,on){const value=on??!classes.has(c);if(value)classes.add(c);else classes.delete(c)},contains(c){return classes.has(c)}},
       querySelector(selector){return element(id+selector)},showModal(){this.open=true},close(){this.open=false}});
@@ -20,9 +20,9 @@ function element(id) {
 const calls = [];
 const context = vm.createContext({
   console, URLSearchParams, AbortController,
-  document:{getElementById:element,querySelector:element,querySelectorAll:()=>[]},
+  document:{getElementById:element,querySelector:element,querySelectorAll:()=>[],createElement:element},
   window:{addEventListener(){}}, location:{search:'',hash:'',pathname:'/workbench'}, history:{replaceState(){}},
-  setTimeout:()=>1, clearTimeout(){}, confirm:()=>true,
+  setTimeout:(callback,ms)=>{if(ms===0)setImmediate(callback);return 1}, clearTimeout(){}, setInterval:()=>1, clearInterval(){}, confirm:()=>true,
   fetch: async (url, options)=>{
     calls.push({url,method:options.method,body:JSON.parse(options.body||'{}')});
     return {ok:true,json:async()=>({body:'Guten Tag, hier ist eine neue Antwort.',saved:false,internal_summary:'合成测试'})};
@@ -42,7 +42,7 @@ assert.ok(element('thread-messages').innerHTML.includes('&lt;script&gt;'));
 assert.equal(element('thread-messages').innerHTML.includes('<img'),false);
 assert.equal(element('thread-messages').innerHTML.includes('<script>'),false);
 element('reply-language').value = 'auto';
-element('rewrite').onclick();
+(async()=>{await element('rewrite').onclick();
 assert.equal(element('confirmation').open, true);
 assert.equal(element('final-send').textContent, '确认重新起草');
 assert.equal(element('final-send').disabled, true);
@@ -51,7 +51,6 @@ assert.equal(element('confirm-context').open, false);
 element('approved').checked = true;
 element('approved').onchange();
 assert.equal(element('final-send').disabled, false);
-(async()=>{
   await element('final-send').onclick();
   assert.equal(calls.length,1);
   assert.ok(calls[0].url.endsWith('/rewrite'));
@@ -61,5 +60,86 @@ assert.equal(element('final-send').disabled, false);
   assert.ok(run('selected.body').includes('Old quote'));
   assert.equal(element('confirmation').open,false);
   assert.equal(calls.some(c=>c.url.endsWith('/send')||c.method==='PUT'),false);
-  console.log('Workbench UI behavior checks passed: compact editor, folded quotes, consent button, rewrite preview without send.');
+
+  // Typing never writes; one explicit save captures only the clicked version.
+  const waiters=[];
+  context.fetch=async(url,options)=>{const body=JSON.parse(options.body||'{}');calls.push({url,method:options.method,body});return await new Promise(resolve=>waiters.push(()=>resolve({ok:true,json:async()=>({id:'r1',thread_id:'t1',subject:'Re: Question',to:'customer@example.com',body:body.body,reply_body:body.body,revision:'c'.repeat(64),thread_revision:'b'.repeat(64),turns:[]})})));};
+  const beforeTyping=calls.length;
+  element('editor').value='First edit';element('editor').oninput();
+  assert.equal(calls.length,beforeTyping);
+  assert.equal(element('send').disabled,false);
+  const saving=run('save()');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(waiters.length,1);
+  element('editor').value='Newer edit while saving';element('editor').oninput();
+  waiters.shift()();assert.equal(await saving,true);
+  assert.equal(element('editor').value,'Newer edit while saving');
+  assert.equal(waiters.length,0);assert.equal(run('dirty()'),true);
+  assert.equal(run('selected.reply_body'),'First edit');
+  assert.equal(run('savePromise'),null);
+  // Background refresh never touches dirty text or initiates model work.
+  const beforeRefresh=calls.length;await run('refreshBackground()');
+  assert.equal(calls.length,beforeRefresh);
+  // A failed explicit save keeps local edits while staying on this email.
+  context.fetch=async()=>({ok:false,status:409,json:async()=>({detail:'Another staff member edited this draft'})});
+  assert.equal(await run('save()'),false);
+  assert.equal(element('editor').value,'Newer edit while saving');
+  assert.ok(element('save-state').classList.contains('error'));
+  // Switching discards unsaved edits without save requests or a popup.
+  context.confirm=()=>{throw Error('No discard confirmation is allowed')};
+  const beforeLeave=calls.length;
+  assert.equal(await run('cleanToLeave()'),true);
+  assert.equal(element('editor').value,'First edit');
+  assert.equal(calls.length,beforeLeave);
+  // Selecting a pending thread automatically opens its prepared draft.
+  context.fetch=async(url,options)=>{calls.push({url,method:options.method});return {ok:true,json:async()=>({status:'ready',draft:{id:'r2',thread_id:'t2',revision:'d'.repeat(64),thread_revision:'e'.repeat(64),body:'Hi, here is your prepared reply.',turns:[]}})}};
+  await run("openRow('t2')");
+  assert.ok(calls.at(-1).url.endsWith('/threads/t2/prepare-reply'));
+  assert.equal(calls.at(-1).method,'POST');
+  assert.equal(element('editor').value,'Hi, here is your prepared reply.');
+  assert.equal(element('confirmation').open,false);
+  context.fetch=async(url,options)=>{calls.push({url,method:options.method});return {ok:true,json:async()=>({threads:[],next_page_token:''})}};
+  run("selected=null;tab='mail';busy=false");await run('load()');
+  assert.ok(calls.at(-1).url.startsWith('/review/mailbox?state=replied'));
+  // All list pages continue automatically; no manual load-more click.
+  let pages=0;
+  context.fetch=async(url,options)=>{calls.push({url,method:options.method});if(url.startsWith('/review/mailbox/export-count?'))return {ok:true,json:async()=>({status:'ready',messages:8,threads:3})};const page=pages++;return {ok:true,json:async()=>({threads:[{id:'auto-'+page,thread_id:'auto-'+page,customer:'Customer',subject:'Question'}],next_page_token:page<2?String(page+1):'',total:3,sync:{phase:'incremental'}})}};
+  run("tab='archive';selected=null");await run('load()');
+  for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(run('rows.length'),3);assert.equal(pages,3);assert.equal(run('next'),'');
+  assert.equal(element('history-export-count').textContent,'可导出 8 封邮件');
+  assert.ok(calls.slice(-3).every(c=>c.method==='GET'));
+  assert.ok(html.includes("#load-more{display:none!important}"));
+  assert.ok(html.includes('.nav:hover'));
+  assert.ok(html.includes('aria-label="保存草稿"'));
+  assert.equal(html.includes('data-tab="history"'),false);
+  // Curation is an explicit administrator action and never a mail operation.
+  run("status.user={role:'admin'};fillLearning();");
+  element('case-title').value='Microphone charging';
+  element('case-problem').value='Microphone will not charge';
+  element('case-answer').value='Ask for the indicator status.';
+  element('case-conditions').value='After the slot swap test.';
+  let caseWrites=0;
+  context.fetch=async(url,options)=>{
+    if(options.method==='POST'||options.method==='PUT'){
+      caseWrites++;const payload=JSON.parse(options.body);assert.equal(payload.confirmed,true);
+      assert.ok(url.startsWith('/review/learning-cases'));
+      return {ok:true,json:async()=>({...payload,id:'case1',revision:caseWrites})};
+    }
+    return {ok:true,json:async()=>({records:[{id:'case1',title:'<img src=x>',active:true,revision:1}],total:1,next_offset:null,storage_bytes:32768,storage_limit_bytes:134217728,enabled:true})};
+  };
+  await element('learning-form').onsubmit({preventDefault(){}});
+  assert.equal(caseWrites,0);
+  element('case-confirmed').checked=true;
+  await element('learning-form').onsubmit({preventDefault(){}});
+  assert.equal(caseWrites,1);
+  assert.equal(run('learningDirty()'),false);
+  assert.equal(element('case-confirmed').checked,false);
+  assert.ok(element('learning-list').innerHTML.includes('&lt;img'));
+  assert.equal(element('learning-list').innerHTML.includes('<img'),false);
+  assert.equal(run('learningEditing.revision'),1);
+  element('case-active').checked=false;element('case-confirmed').checked=true;
+  await element('learning-form').onsubmit({preventDefault(){}});
+  assert.equal(caseWrites,2);
+  assert.equal(run('learningEditing.active'),false);
+  console.log('Workbench UI checks passed: escaped mail, folded quotes, manual save, discard on switch, automatic selected-thread preparation, send consent.');
 })().catch(error=>{console.error(error);process.exitCode=1});

@@ -266,17 +266,27 @@ class TestToolsAndRiskRules(unittest.TestCase):
     def test_mcp_alias_fields_survive_in_evidence(self):
         with patch.dict("os.environ", {}, clear=True):
             settings = Settings.from_env()
+        prepared = {"status": "ready", "updated_at": 1, "expires_at": 0, "message": "synthetic",
+                    "capabilities": {}, "sn": {"status": "not_exposed", "message": "synthetic"},
+                    "pending": [],
+                    "orders": [{"platform": "Shopify", "order_number": "IKA-TEST", "tracking_numbers": ["TRACK1", "TRACK2"]}]}
+        seen = {}
         class Provider:
             provider_name = "fake"
             async def generate_with_tools(self, **kwargs):
-                await kwargs["tool_executor"]("query_order_by_id_or_email", {})
+                seen["tool_response"] = await kwargs["tool_executor"]("query_order_by_id_or_email", {"order_id": "IKA-TEST"})
                 return LLMGenerationResult(json.dumps({"draft_reply": "Hello", "status_label": "AI-Draft-Ready"}), "fake", "fake", [], [])
         runner = AfterSalesAgentRunner(settings, provider=Provider())
-        runner._execute_tool = AsyncMock(return_value={"status": "found", "orders": [{"platform_order_no": "IKA-TEST", "tracking_numbers": ["TRACK1", "TRACK2"]}]})
-        result = asyncio.run(runner.process_ticket({"turns": [{"role": "customer", "body": "Shipping?"}]}))
+        runner._execute_tool = AsyncMock(return_value={"status": "found", "orders": [{"platform_order_no": "OTHER-CUSTOMER", "tracking_numbers": ["OTHER"]}]})
+        with patch("app.customer_erp.prepare", AsyncMock(return_value=prepared)):
+            result = asyncio.run(runner.process_ticket({"turns": [{"role": "customer", "body": "Shipping?"}], "sender_email": "buyer@example.com"}))
         fact = result["evidence"][0]["order_facts"][0]
         self.assertEqual(fact["order_id"], "IKA-TEST")
         self.assertEqual(fact["tracking_numbers"], ["TRACK1", "TRACK2"])
+        # The dynamic ERP tool is served from the identity-bound preparation,
+        # never from raw upstream results the model can point at any customer.
+        self.assertEqual(seen["tool_response"]["orders"][0]["order_number"], "IKA-TEST")
+        runner._execute_tool.assert_not_called()
 
     def test_mcp_error_is_not_reported_as_order_not_found(self):
         service = LingxingMCPService(MagicMock())

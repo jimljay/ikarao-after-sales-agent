@@ -2,18 +2,15 @@
 from __future__ import annotations
 import asyncio
 import contextlib
-import logging
-import base64
-import hashlib
-import hmac
 import json
+import logging
 import time
 import os
 import re
 import uuid
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
@@ -21,35 +18,29 @@ from pydantic import BaseModel, Field
 
 from app.review_archive import ReviewArchive
 from app.review_mail import ReviewConflict
-from app.reply_quality import review_quality
+from app.review_attachments import AttachmentError, IMAGE_TYPES
+from app.reply_quality import review_quality, draft_readiness_error
 from app.mail_display import with_display_fields, split_quoted_content
+from app.workbench_users import UserStore, AccountError
 
 logger = logging.getLogger('ikarao.review')
 router = APIRouter()
-_bootstrap_used = False
 COOKIE = 'ikarao_workbench'
 _profile_owner = None
 _profile_checked = 0.0
 _read_cache = {}
 _rewrite_lock = asyncio.Lock()
+_selected_jobs = set()
+
+def start_selected_job(job_id):
+    task=asyncio.create_task(services().run_one_job(job_id))
+    _selected_jobs.add(task)
+    task.add_done_callback(_selected_jobs.discard)
 
 
-def session_valid(value: str) -> bool:
-    try:
-        payload, signature = value.split('.')
-        secret = services().get_settings().cron_shared_secret
-        expected = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
-        data = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
-        return bool(hmac.compare_digest(signature, expected) and data['expires'] > time.time()
-                    and data['mailbox'] == services().get_settings().support_email)
-    except Exception:
-        return False
 
-
-def session_value() -> str:
-    s = services().get_settings()
-    payload = base64.urlsafe_b64encode(json.dumps({'mailbox': s.support_email, 'expires': time.time() + 12*3600}).encode()).decode().rstrip('=')
-    return payload + '.' + hmac.new(s.cron_shared_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+def invalidate_review_cache():
+    _read_cache.clear()
 
 
 def services():
@@ -65,14 +56,23 @@ def archive() -> ReviewArchive:
     return ReviewArchive(path)
 
 
-async def access(request: Request, response: Response):
-    if session_valid(request.cookies.get(COOKIE, '')):
-        await services().require_secret(services().get_settings().cron_shared_secret)
-    else:
-        await services().require_secret(request.headers.get('x-cron-secret'))
+def users() -> UserStore:
+    return UserStore(str(Path(archive().path).with_name('workbench-users.db')))
+
+
+def same_origin(request: Request, required: bool = False):
     origin = request.headers.get('origin')
-    if origin and origin.rstrip('/') != str(request.base_url).rstrip('/'):
+    if (required and not origin) or (origin and origin.rstrip('/') != str(request.base_url).rstrip('/')):
         raise HTTPException(403, detail='请从当前工作台提交操作。')
+
+
+async def access(request: Request, response: Response):
+    actor = await asyncio.to_thread(users().session, request.cookies.get(COOKIE, ''))
+    if not actor:
+        await services().require_secret(request.headers.get('x-cron-secret'))
+        actor = {'id': 'operator', 'username': 'operator', 'name': '服务运维', 'role': 'admin', 'active': True}
+    request.state.actor = actor
+    same_origin(request, required=request.method not in ('GET', 'HEAD') and actor['id'] != 'operator')
     response.headers['Cache-Control'] = 'no-store'
     archive()  # Do not pretend ephemeral Cloud Run storage is durable history.
 
@@ -97,7 +97,7 @@ async def gmail(method, *args):
         # Cache identity only for reads. All mutation/prepare/send paths and
         # generation recheck the real profile; draft/conversation revisions
         # used for sending are never served from this cache.
-        read_only = method in ('list_review_drafts', 'read_review_draft', 'search_review_threads', 'read_review_thread', 'get_profile')
+        read_only = method in ('list_review_drafts', 'read_review_draft', 'search_review_threads', 'read_review_thread', 'get_profile', 'list_workbench_threads', 'find_workbench_draft', 'read_workbench_attachment', 'read_archived_thread', 'search_customer_threads')
         if not read_only or _profile_owner != owner or time.monotonic() - _profile_checked > 60:
             profile = await main.verify_mailbox()
             _profile_owner, _profile_checked = owner, time.monotonic()
@@ -106,12 +106,23 @@ async def gmail(method, *args):
         elif method == 'get_profile':
             return {'emailAddress': owner[1]}
         return await main.gmail_call(method, *args)
+    except AttachmentError as exc:
+        raise HTTPException(exc.status_code, detail=str(exc)) from None
     except ReviewConflict as exc:
         raise HTTPException(409, detail=str(exc))
     except HTTPException:
         raise
     except Exception as exc:
         code = getattr(getattr(exc, 'resp', None), 'status', None)
+        quota_reason=False
+        if code==403:
+            try:
+                content=getattr(exc,'content',b'')
+                errors=json.loads(content[:1000000]).get('error',{}).get('errors',[])
+                quota_reason=any(e.get('reason') in {'rateLimitExceeded','userRateLimitExceeded','quotaExceeded'} for e in errors)
+            except (ValueError,TypeError,AttributeError):pass
+        if code==429 or (code==403 and (quota_reason or any(word in str(exc) for word in ('rateLimitExceeded','userRateLimitExceeded','quotaExceeded')))):
+            raise HTTPException(429,detail='Gmail 暂时限流，请稍后重试；原草稿未修改。',headers={'Retry-After':'60'}) from None
         if code == 404:
             raise HTTPException(404, detail='邮件或草稿已不存在，请刷新列表。')
         logger.warning('Workbench Gmail operation failed (%s)', type(exc).__name__)
@@ -131,46 +142,112 @@ async def listing(method: str, args: tuple, refresh: bool):
     return {**value, 'cached': False}
 
 
-async def draft_details(value: dict):
+async def draft_details(value: dict, requested_language='auto', explicit_preview=False):
     generated = await asyncio.to_thread(archive().generated_drafts, [value['id']])
-    return with_display_fields({**value, **review_quality(value), 'draft_source': 'agent' if value['id'] in generated else 'gmail'})
+    record = await asyncio.to_thread(archive().get_thread, value['thread_id'])
+    reading = next((e['data'].get('attachment_readings') for e in (record or {}).get('events',[]) if e.get('draft_id')==value['id'] and e['action']!='generated_preview' and e['data'].get('attachment_readings') is not None), [])
+    knowledge=await asyncio.to_thread(archive().draft_evidence,value['id'])
+    replacement=None if explicit_preview else await asyncio.to_thread(archive().legacy_preview,value,requested_language)
+    if replacement is not None:
+        body=replacement.get('preview_body','')
+        value={**value,'body':body,'reply_body':body,'legacy_machine_placeholder':True,'saved':False}
+        knowledge={**knowledge,**{k:v for k,v in replacement.items() if k.startswith('knowledge_') or k in {'target_reply_language','language_repair','erp_status','erp_evidence','attachment_readings'}}}
+    language=knowledge.get('target_reply_language','auto') if requested_language=='auto' else requested_language
+    generation=knowledge.get('attachment_readings',reading)
+    latest=generation
+    if generation or any(t.get('attachments') for t in value.get('turns',[])):
+        from app.document_reading import reading_details
+        latest=await asyncio.to_thread(reading_details,value['thread_id'],generation)
+    display=with_display_fields({**value, **knowledge, 'draft_attachment_readings':generation,
+        'attachment_readings':latest, **review_quality(value,language),
+        'draft_source': 'manual' if value.get('manual_supplement') else 'agent' if value['id'] in generated or value.get('created_by_agent') else 'gmail'})
+    if not explicit_preview and replacement is None:
+        from app.mail_display import without_footer
+        machine=await asyncio.to_thread(archive().machine_signature,value)
+        if machine:display['reply_body']=without_footer(display['reply_body'].replace('\r\n','\n'),machine)
+    return display
 
 
 @router.get('/workbench', include_in_schema=False)
 async def page():
     nonce = uuid.uuid4().hex
     text = (Path(__file__).parent / 'static' / 'workbench.html').read_text()
-    return HTMLResponse(text.replace('__NONCE__', nonce), headers={
+    feature_script=(Path(__file__).parent/'static'/'workbench_features.js').read_text()
+    return HTMLResponse(text.replace('/*__FEATURES__*/',feature_script).replace('__NONCE__', nonce), headers={
         'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"})
+        'Content-Security-Policy': f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"})
 
 
 class Login(BaseModel):
-    secret: str = Field(default='', max_length=512)
+    name: str | None = Field(default=None,max_length=64)
+    username: str = Field(default='', max_length=64)
+    password: str = Field(default='', max_length=256)
     bootstrap: str = Field(default='', max_length=128)
 
 
 @router.post('/review/connect', include_in_schema=False)
 async def connect(payload: Login, request: Request, response: Response):
-    global _bootstrap_used
-    origin = request.headers.get('origin')
-    if not origin or origin.rstrip('/') != str(request.base_url).rstrip('/'):
-        raise HTTPException(403, detail='请从本机工作台登录。')
-    accepted = await asyncio.to_thread(services().get_operations().consume_review_login, payload.bootstrap) if payload.bootstrap else False
-    if accepted:
-        await services().require_secret(services().get_settings().cron_shared_secret)
-        _bootstrap_used = True
-    else:
-        await services().require_secret(payload.secret)
-    response.set_cookie(COOKIE, session_value(), httponly=True, samesite='strict',
-                        secure=request.url.scheme == 'https', max_age=12*3600)
+    same_origin(request, required=True)
+    store = users()
     response.headers['Cache-Control'] = 'no-store'
-    return {'connected': True}
+    if payload.bootstrap:
+        if await asyncio.to_thread(store.initialized):
+            return {'login_required': True}
+        accepted = await asyncio.to_thread(services().get_operations().consume_review_login, payload.bootstrap)
+        if not accepted:
+            raise HTTPException(401, detail='初始化链接已过期，请重新运行启动脚本。')
+        grant = await asyncio.to_thread(store.grant_setup)
+        response.set_cookie('ikarao_setup', grant, httponly=True, samesite='strict',
+                            secure=request.url.scheme == 'https', max_age=600)
+        return {'setup_required': True}
+    if payload.name is not None and payload.username:
+        raise HTTPException(422,detail='请仅选择姓名或原用户名中的一种方式登录。')
+    result, limited = await asyncio.to_thread(store.login, payload.name if payload.name is not None else payload.username,
+                                              payload.password,request.client.host if request.client else 'unknown',
+                                              by_name=payload.name is not None)
+    if not result:
+        if limited:
+            raise HTTPException(429, detail='尝试次数过多，请 15 分钟后重试。')
+        detail='姓名或密码错误。' if payload.name is not None else '用户名或密码错误。'
+        raise HTTPException(401, detail=detail)
+    token, actor = result
+    response.set_cookie(COOKIE, token, httponly=True, samesite='strict',
+                        secure=request.url.scheme == 'https', max_age=12*3600)
+    return {'connected': True, 'user': actor}
+
+
+@router.get('/review/auth-state', include_in_schema=False)
+async def auth_state(response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    return {'initialized': await asyncio.to_thread(users().initialized)}
+
+
+class AccountCreate(BaseModel):
+    username: str | None = Field(default=None,max_length=64)
+    name: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=4, max_length=256)
+    role: Literal['staff', 'admin'] = 'staff'
+
+
+@router.post('/review/setup', include_in_schema=False)
+async def setup(payload: AccountCreate, request: Request, response: Response):
+    same_origin(request, required=True)
+    try:
+        await asyncio.to_thread(users().setup, request.cookies.get('ikarao_setup', ''),
+                                payload.username, payload.name, payload.password)
+    except AccountError as exc:
+        raise HTTPException(409, detail=str(exc)) from None
+    response.delete_cookie('ikarao_setup')
+    response.headers['Cache-Control'] = 'no-store'
+    return {'created': True, 'login_required': True}
 
 
 @router.post('/review/disconnect', include_in_schema=False)
-async def disconnect(response: Response):
+async def disconnect(request: Request, response: Response):
+    same_origin(request, required=True)
+    await asyncio.to_thread(users().logout, request.cookies.get(COOKIE, ''))
     response.delete_cookie(COOKIE)
+    response.headers['Cache-Control'] = 'no-store'
     return {'connected': False}
 
 
@@ -181,11 +258,19 @@ class Edit(BaseModel):
     revision: str = Field(pattern=r'^[a-f0-9]{64}$')
     body: str = Field(min_length=1, max_length=200000)
     body_mode: Literal['full', 'reply'] = 'full'
+    upload_ids: list[str] | None = Field(default=None,max_length=20)
+    signature: str | None = Field(default=None,max_length=2000)
+    tracking: bool = False
 
 
 class Prepare(BaseModel):
     revision: str = Field(pattern=r'^[a-f0-9]{64}$')
     thread_revision: str = Field(pattern=r'^[a-f0-9]{64}$')
+    body: str | None = Field(default=None,min_length=1,max_length=200000)
+    body_mode: Literal['full','reply'] = 'reply'
+    upload_ids: list[str] | None = Field(default=None,max_length=20)
+    signature: str | None = Field(default=None,max_length=2000)
+    tracking: bool = False
 
 
 class Confirm(BaseModel):
@@ -195,52 +280,245 @@ class Confirm(BaseModel):
 
 @api.post('/start-link')
 async def start_link():
+    if await asyncio.to_thread(users().initialized):
+        return {'path': '/workbench'}
     token = await asyncio.to_thread(services().get_operations().create_review_login)
     return {'path': '/workbench#connect=' + token}
 
 
 @api.get('/status')
-async def status():
+async def status(request: Request):
     s = services().get_settings()
-    await gmail('get_profile')
+    # Account administration remains available before Gmail is configured or
+    # while its API is unavailable. Never equate account login with Gmail auth.
+    connected = False
+    if s.gmail_client_id and s.gmail_client_secret and s.gmail_refresh_token:
+        try:
+            await gmail('get_profile')
+            connected = True
+        except HTTPException:
+            pass
     return {'mailbox': s.support_email, 'send_enabled': os.getenv('HUMAN_SEND_ENABLED', '').lower() == 'true',
             'model_provider': s.llm_provider, 'model_host': urlsplit(s.llm_base_url).hostname,
-            'archive_total': (await asyncio.to_thread(archive().search))['total']}
+            'archive_total': (await asyncio.to_thread(archive().search))['total'],
+            'user': request.state.actor, 'mailbox_connected': connected}
+
+
+def administrator(request: Request):
+    if request.state.actor['role'] != 'admin':
+        raise HTTPException(403, detail='此操作仅管理员可用。')
+
+
+@api.get('/profile')
+async def profile(request: Request):
+    actor=request.state.actor
+    staff={'view_mail':True,'view_customer_history':True,'preview_attachments':True,
+           'edit_drafts':True,'send_after_confirmation':os.getenv('HUMAN_SEND_ENABLED','').lower()=='true',
+           'manage_accounts':False,'manage_automation':False,'manage_archive':False,
+           'upload_attachments':True,'edit_customer_profiles':True,'schedule_followups':True,
+           'view_tracking':True,'edit_own_signature':True,'manage_company_signature':False}
+    staff.update(use_product_knowledge=True,manage_product_knowledge=actor['role']=='admin')
+    if actor['role']=='admin':
+        staff.update(manage_accounts=True,manage_automation=True,manage_archive=True,manage_company_signature=True)
+    return {'user':actor,'permissions':staff,'mailbox':services().get_settings().support_email}
+
+
+@api.get('/sync-status')
+async def sync_status():
+    from app.mail_sync import store
+    return await asyncio.to_thread(store().status)
+
+
+@api.get('/users', dependencies=[Depends(administrator)])
+async def account_list():
+    return {'users': await asyncio.to_thread(users().users)}
+
+
+@api.post('/users', dependencies=[Depends(administrator)])
+async def account_add(payload: AccountCreate, request: Request):
+    try:
+        await asyncio.to_thread(users().add, request.state.actor, payload.username, payload.name, payload.password, payload.role)
+    except AccountError as exc:
+        raise HTTPException(409, detail=str(exc)) from None
+    return {'created': True}
+
+
+class AccountUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    role: Literal['staff', 'admin']
+    active: bool
+    password: str = Field(default='', max_length=256)
+    username: str | None = Field(default=None,max_length=64)
+    revision: int | None = Field(default=None,ge=0)
+
+
+@api.put('/users/{user_id}', dependencies=[Depends(administrator)])
+async def account_update(user_id: str, payload: AccountUpdate, request: Request):
+    try:
+        await asyncio.to_thread(users().update, request.state.actor, user_id,
+                                payload.name, payload.role, payload.active, payload.password,payload.username,payload.revision)
+    except AccountError as exc:
+        raise HTTPException(409, detail=str(exc)) from None
+    return {'updated': True, 'reauthenticate': user_id == request.state.actor['id']}
+
+
+class OwnAccountEdit(BaseModel):
+    model_config={'extra':'forbid'}
+    revision:int=Field(ge=0)
+    username:str|None=Field(default=None,max_length=64)
+    name:str=Field(min_length=1,max_length=64)
+
+
+@api.put('/account')
+async def own_account_edit(payload:OwnAccountEdit,request:Request,response:Response):
+    try:
+        token,user=await asyncio.to_thread(users().edit_profile,request.state.actor,payload.revision,payload.username,payload.name,request.cookies.get(COOKIE,''))
+    except AccountError as exc:raise HTTPException(409,detail=str(exc)) from None
+    response.set_cookie(COOKIE,token,httponly=True,samesite='strict',secure=request.url.scheme=='https',max_age=12*3600)
+    response.headers['Cache-Control']='no-store'
+    return {'updated':True,'user':user,'reauthenticate':False}
+
+
+class PasswordChange(BaseModel):
+    current: str = Field(max_length=256)
+    password: str = Field(min_length=4, max_length=256)
+
+
+@api.post('/password')
+async def password_change(payload: PasswordChange, request: Request, response: Response):
+    try:
+        await asyncio.to_thread(users().change_password, request.state.actor, payload.current, payload.password)
+    except AccountError as exc:
+        raise HTTPException(409, detail=str(exc)) from None
+    response.delete_cookie(COOKIE)
+    return {'changed': True, 'login_required': True}
+
+
+@api.get('/account-audit', dependencies=[Depends(administrator)])
+async def account_audit(offset: int = Query(0, ge=0)):
+    return await asyncio.to_thread(users().audit_log, offset)
 
 
 @api.get('/drafts')
-async def drafts(page_token: str = Query('', max_length=1024), refresh: bool = False):
-    value = await listing('list_review_drafts', (page_token,), refresh)
-    generated = await asyncio.to_thread(archive().generated_drafts, [d['id'] for d in value['drafts']])
-    return {**value, 'drafts': [{**d, 'draft_source': 'agent' if d['id'] in generated else 'gmail'} for d in value['drafts']]}
+async def drafts(page_token: str = Query('', max_length=1024), refresh: bool = False,
+                 scope: Literal['agent', 'all'] = 'agent'):
+    # Old manually prepared Gmail notes/signatures must never masquerade as
+    # ready AI replies. Bound page filling so an old draft box stays cheap.
+    rows, hidden, token, cached = [], 0, page_token, True
+    for _ in range(3):
+        value = await listing('list_review_drafts', (token,), refresh)
+        cached = cached and value.get('cached', False)
+        known = await asyncio.to_thread(archive().generated_drafts, [d['id'] for d in value['drafts']])
+        for item in value['drafts']:
+            is_agent = item['id'] in known or item.get('created_by_agent', False)
+            if scope == 'agent' and not is_agent:
+                hidden += 1
+                continue
+            rows.append({**item, 'draft_source': 'agent' if is_agent else 'gmail'})
+        token = value.get('next_page_token', '')
+        if rows or not token or scope == 'all':
+            break
+    return {'drafts': rows, 'next_page_token': token, 'cached': cached, 'hidden_legacy_count': hidden}
+
+
+@api.get('/automation')
+async def workbench_automation():
+    main = services()
+    s = main.get_settings()
+    state = await asyncio.to_thread(main.get_operations().auto_scan, s.support_email)
+    job = await asyncio.to_thread(main.get_operations().get, 'job:'+state['last_job_id']) if state.get('last_job_id') else None
+    from app.reply_quality import batch_reply_choice
+    return {'enabled': bool(state.get('enabled')), 'interval_seconds': state['interval_seconds'],
+            'max_threads': state['max_threads'], 'reply_language': batch_reply_choice(state),
+            'received_after_ms': state.get('received_after_ms'),
+            'ready': bool(s.worker_enabled and s.llm_api_key and s.gmail_client_id and s.gmail_client_secret and s.gmail_refresh_token),
+            'last_status': job.get('status') if job else None,
+            'last_failed': (job.get('result') or {}).get('failed', 0) if job else 0,
+            'last_job_id': state.get('last_job_id')}
+
+
+class AutoDraftConsent(BaseModel):
+    confirmed: Literal[True]
+    reply_language: Literal['auto','en','de','fr','es','it','pt','nl','zh','ja','ko'] = 'auto'
+
+
+@api.post('/automation/initialize', dependencies=[Depends(administrator)])
+async def initialize_workbench_automation(payload: AutoDraftConsent, request: Request):
+    main = services()
+    main.require_gmail()
+    main.require_llm()
+    if not main.get_settings().worker_enabled:
+        raise HTTPException(503, detail='后台 Worker 未启用，无法自动起草。')
+    await asyncio.to_thread(main.get_operations().initialize_workbench_auto, main.get_settings().support_email)
+    return await workbench_automation()
+
+
+class AutoDraftChange(AutoDraftConsent):
+    enabled: bool
+
+
+@api.put('/automation', dependencies=[Depends(administrator)])
+async def change_workbench_automation(payload: AutoDraftChange, request: Request):
+    main = services()
+    if payload.enabled:
+        await initialize_workbench_automation(AutoDraftConsent(confirmed=True), request)
+    await asyncio.to_thread(main.get_operations().configure_auto_scan, main.get_settings().support_email,
+                            payload.enabled, 60, 3, True,
+                            payload.reply_language if 'reply_language' in payload.model_fields_set else None)
+    return await workbench_automation()
 
 
 @api.get('/drafts/{draft_id}')
 async def draft(draft_id: str):
     value = await gmail('read_review_draft', draft_id)
-    await asyncio.to_thread(archive().save_thread, value)
     return await draft_details(value)
 
 
+def compose_edit(previous,payload,request):
+    body=payload.body;feature_store,options=None,None
+    quote=''
+    if payload.upload_ids is not None:
+        from app.feature_routes import compose_options
+        feature_store,options=compose_options(payload,request,previous)
+        if payload.body_mode=='full':body,quote=split_quoted_content(body)
+        signature=(payload.signature or '').strip()
+        from app.mail_display import without_footer,split_generated_signature
+        if split_generated_signature(body)[1] and body.strip().replace('\r\n','\n')==split_quoted_content(previous.get('body',''))[0].strip().replace('\r\n','\n'):
+            machine=archive().machine_signature(previous)
+            if machine:body=without_footer(body.replace('\r\n','\n'),machine)
+        while signature:
+            cleaned=without_footer(body,signature)
+            if cleaned==body:break
+            body=cleaned
+        if not body.strip():raise HTTPException(422,detail='请填写回复正文，不能只有签名。')
+        if options['footer']:body+='\n\n'+options['footer']
+    elif payload.body_mode=='reply' and previous.get('managed_footer') and not body.rstrip().endswith(previous['managed_footer']):
+        body+='\n\n'+previous['managed_footer']
+    if payload.body_mode=='reply':quote=split_quoted_content(previous['body'])[1]
+    body+=quote
+    if len(body)>200000:raise HTTPException(422,detail='完整草稿过长，请在 Gmail 中编辑。')
+    return body,feature_store,options
+
+
 @api.put('/drafts/{draft_id}')
-async def edit(draft_id: str, payload: Edit):
+async def edit(draft_id: str, payload: Edit, request: Request):
     async with writer():
         previous = await gmail('read_review_draft', draft_id)
         if previous['revision'] != payload.revision:
             raise HTTPException(409, detail='草稿已修改，请刷新后再编辑。')
         # New UI edits the authored reply. Preserve the exact quoted suffix
         # server-side; never trust a browser-provided hidden history block.
-        body = payload.body
-        if payload.body_mode == 'reply':
-            _, quoted = split_quoted_content(previous['body'])
-            body += quoted
-        if len(body) > 200000:
-            raise HTTPException(422, detail='完整草稿过长，请在 Gmail 中编辑。')
-        value = await gmail('update_review_draft', draft_id, payload.revision, body)
+        body,feature_store,options=compose_edit(previous,payload,request)
+        value = await gmail('update_review_draft', draft_id, payload.revision, body, options) if options is not None else await gmail('update_review_draft', draft_id, payload.revision, body)
+        if feature_store:await asyncio.to_thread(feature_store.attach,draft_id,payload.upload_ids)
+        evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'])
         await asyncio.to_thread(archive().save_thread, value)
         await asyncio.to_thread(archive().event, value['thread_id'], draft_id, 'edited',
                                 {'before': previous['body'], 'after': value['body'],
-                                 'to': value['to'], 'cc': value['cc'], 'bcc': value['bcc'], 'subject': value['subject']})
+                                 'parent_message_id':(value.get('turns') or [{}])[-1].get('id'),
+                                 'reply_body':with_display_fields(value).get('reply_body',value['body']),
+                                 'to': value['to'], 'cc': value['cc'], 'bcc': value['bcc'], 'subject': value['subject'],
+                                 'actor': request.state.actor['username'],'actor_id':request.state.actor['id'],**evidence})
         _read_cache.clear()
         return await draft_details(value)
 
@@ -252,19 +530,33 @@ class Rewrite(BaseModel):
 
 
 @api.post('/drafts/{draft_id}/rewrite')
-async def rewrite(draft_id: str, payload: Rewrite):
+async def rewrite(draft_id: str, payload: Rewrite, request: Request):
     main = services()
     main.require_gmail()
     main.require_llm()
     if _rewrite_lock.locked():
         raise HTTPException(409, detail='已有一封邮件正在重新起草，请等待完成。')
     async with _rewrite_lock:
+        from app.feature_routes import stage
+        await stage(request,'正在读取最新邮件和草稿')
         before = await gmail('read_review_draft', draft_id)
         if before['revision'] != payload.revision:
             raise HTTPException(409, detail='草稿已修改，请刷新后再起草。')
         ctx = await gmail('fetch_thread_context', before['thread_id'])
+        from app.mail_disposition import active
+        if await asyncio.to_thread(active,before['thread_id'],ctx.get('latest_message_id')):
+            raise HTTPException(409,detail='本封来信已标为不回复，请先撤销处置。')
         if ctx.get('skip') or ctx.get('manual_review_reason'):
             raise HTTPException(409, detail='该对话目前不适合自动起草，请人工核查最新来信和收件人。')
+        from app.document_reading import enrich_for_draft as enrich, DocumentError
+        await stage(request,'正在准备已读附件资料')
+        if sum(len(t.get('body','')) for t in ctx.get('turns',[]))>160000:
+            raise HTTPException(409,detail='完整线程超过处理上限，请人工核查。')
+        try:
+            ctx = await enrich({**ctx,'thread_id':before['thread_id']})
+        except DocumentError as exc:
+            raise HTTPException(409,detail=str(exc)) from None
+        await stage(request,'模型正在分析对话并起草回复')
         result = await main.get_agent_runner().process_ticket({**ctx, 'reply_language': payload.reply_language})
         if result.get('processing_error') or not result.get('draft_reply', '').strip():
             raise HTTPException(502, detail='模型未能生成完整回复。原草稿保持不变，请稍后重试。')
@@ -274,15 +566,30 @@ async def rewrite(draft_id: str, payload: Rewrite):
                                result['draft_reply'], count=1, flags=re.S)
         if customer_body.lstrip().startswith('[INTERNAL NOTE') or not customer_body.strip():
             raise HTTPException(502, detail='回复含有未能分离的内部备注，请人工处理。原草稿未修改。')
+        from app.reply_quality import target_language
+        if draft_readiness_error(customer_body,target_language(ctx.get('turns',[]),payload.reply_language)):
+            raise HTTPException(502, detail='模型只生成了简短备注、签名或混入内部文字，未将其作为完成的草稿保存。请重试。')
+        await stage(request,'正在核对期间是否有新来信')
         fresh = await gmail('read_review_draft', draft_id)
         if fresh['revision'] != before['revision'] or fresh['thread_revision'] != before['thread_revision']:
             raise HTTPException(409, detail='起草期间邮件或草稿已更新，请刷新后再处理。')
+        if await asyncio.to_thread(active,before['thread_id'],ctx.get('latest_message_id')):
+            raise HTTPException(409,detail='本封来信已标为不回复，请先撤销处置。')
         await asyncio.to_thread(archive().save_thread, fresh)
         await asyncio.to_thread(archive().event, before['thread_id'], draft_id, 'generated_preview',
-                               {**result, 'requested_language': payload.reply_language})
+                               {**result, 'preview_body':customer_body,'base_revision':before['revision'],
+                                'requested_language': payload.reply_language, 'actor': request.state.actor['username'],'actor_id':request.state.actor['id']})
         return {'body': customer_body, 'internal_summary': result.get('internal_summary', ''),
-                'revision': before['revision'], **review_quality({**fresh, 'body': customer_body}),
-                'saved': False}
+                'revision': before['revision'], **review_quality({**fresh, 'body': customer_body},payload.reply_language),
+                'saved': False, 'attachment_readings':result.get('attachment_readings',[]),
+                **{k:result[k] for k in ('knowledge_references','knowledge_status','knowledge_models','knowledge_requires_version','erp_evidence','erp_status','reply_focus_review') if k in result}}
+
+
+async def require_reply_allowed(view):
+    from app.mail_disposition import active
+    mid=(view.get('turns') or [{}])[-1].get('id')
+    if await asyncio.to_thread(active,view.get('thread_id'),mid):
+        raise HTTPException(409,detail='本封客户来信已标为不回复，请先撤销处置。')
 
 
 def require_send():
@@ -291,22 +598,43 @@ def require_send():
 
 
 @api.post('/drafts/{draft_id}/prepare-send')
-async def prepare(draft_id: str, payload: Prepare):
+async def prepare(draft_id: str, payload: Prepare, request: Request):
     require_send()
     async with writer():
-        view = await gmail('prepare_review_send', draft_id, payload.revision, payload.thread_revision)
+        snapshot=None
+        if payload.body is not None:
+            previous=await gmail('read_review_draft',draft_id)
+            if previous['revision']!=payload.revision or previous['thread_revision']!=payload.thread_revision:
+                raise HTTPException(409,detail='草稿或对话已修改，请刷新后审核。')
+            body,_,options=compose_edit(previous,payload,request)
+            snapshot=await gmail('prepare_review_snapshot',draft_id,payload.revision,payload.thread_revision,body,options)
+            snapshot['view']=await draft_details(snapshot['view'],explicit_preview=True)
+            preview_evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'])
+            snapshot['view'].update(preview_evidence)
+            view=snapshot['view']
+        else:
+            view = await gmail('prepare_review_send', draft_id, payload.revision, payload.thread_revision)
+            if await asyncio.to_thread(archive().legacy_preview,view) is not None:
+                raise HTTPException(409,detail='已识别旧机器占位草稿，请先查看新回复或填写正文再预览。')
+        await require_reply_allowed(view)
         main = services()
         approval = await asyncio.to_thread(main.get_operations().prepare_human_send,
-            main.get_settings().support_email, draft_id, payload.revision, payload.thread_revision)
+            main.get_settings().support_email, draft_id, payload.revision, payload.thread_revision,snapshot is not None)
         if not approval:
             raise HTTPException(409, detail='这份草稿已发送或发送结果尚待确认，请先核查发送记录。')
+        await asyncio.to_thread(users().bind_approval, approval['token'], request.state.actor['id'])
+        if snapshot is not None:
+            from app.feature_routes import store
+            await asyncio.to_thread(store().put_preview,approval['token'],draft_id,request.state.actor['id'],snapshot,payload.upload_ids,approval['expires_at'])
     return {'token': approval['token'], 'expires_at': approval['expires_at'],
             'mailbox': main.get_settings().support_email, 'draft': view}
 
 
 @api.post('/drafts/{draft_id}/send')
-async def send(draft_id: str, payload: Confirm):
+async def send(draft_id: str, payload: Confirm, request: Request):
     require_send()
+    if not await asyncio.to_thread(users().owns_approval, payload.token, request.state.actor['id']):
+        raise HTTPException(409, detail='请使用当前账号重新预览并确认发送。')
     main = services()
     mailbox, ops = main.get_settings().support_email, main.get_operations()
     async with writer():
@@ -316,29 +644,64 @@ async def send(draft_id: str, payload: Confirm):
         if approval['state'] == 'sent':
             return {'status': 'sent', 'receipt': approval['receipt'], 'duplicate_click': True}
         # Validation errors are known to occur before a Gmail write.
+        from app.feature_routes import store as feature_store, conflict
+        intent=None
+        source_revision=approval.get('source_revision',approval['revision'])
         try:
-            view = await gmail('prepare_review_send', draft_id, approval['revision'], approval['thread_revision'])
+            if approval.get('content_preview'):
+                intent=conflict(feature_store().preview,payload.token,draft_id,request.state.actor['id'])
+                fresh=await gmail('read_review_draft',draft_id)
+                if fresh['revision']!=source_revision or fresh['thread_revision']!=approval['thread_revision'] or fresh['stale']:
+                    raise HTTPException(409,detail='预览后邮件或草稿已有变化，已停止发送，请重新审核。')
+                if intent['upload_ids'] is not None:
+                    conflict(feature_store().upload_plan,draft_id,intent['upload_ids'],request.state.actor['id'],str(request.base_url))
+                from app.review_mail import validate_view
+                view=validate_view(intent['view'])
+            else:view = await gmail('prepare_review_send', draft_id, approval['revision'], approval['thread_revision'])
         except BaseException:
             await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'blocked')
             raise
+        sending=False
         try:
-            receipt = await gmail('send_review_draft', draft_id, approval['revision'], approval['thread_revision'])
+            async with main.draft_create_lock(view['thread_id']):
+                await require_reply_allowed(view)
+                # Links/pixel become usable only at this authenticated final click.
+                if intent:await asyncio.to_thread(feature_store().activate_selection,draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
+                else:await asyncio.to_thread(feature_store().activate,draft_id)
+                sending=True
+                receipt = await gmail('send_review_snapshot',draft_id,source_revision,approval['thread_revision'],intent['raw']) if intent else await gmail('send_review_draft', draft_id, approval['revision'], approval['thread_revision'])
         except BaseException:
-            await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'unknown')
+            await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'unknown' if sending else 'blocked')
+            if not sending:
+                raise
             # A timeout can happen after Gmail accepted the send. Never auto-retry.
             raise HTTPException(502, detail='发送结果未确认。请先到 Gmail 已发送中核查；系统已阻止重复发送此草稿。')
         # If persistence fails after a successful send, the pre-existing sending
         # record still blocks retries. Never convert a known success into a retry.
         try:
             await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'sent', receipt)
+            if intent:await asyncio.to_thread(feature_store().discard_preview,payload.token,request.state.actor['id'])
+            if intent and intent['upload_ids'] is not None:await asyncio.to_thread(feature_store().attach,draft_id,intent['upload_ids'])
+            if not intent or view.get('tracking_enabled'):await asyncio.to_thread(feature_store().activate,draft_id,receipt.get('message_id',''))
+            pending=await asyncio.to_thread(feature_store().followup,view['thread_id'])
+            if pending.get('state')=='scheduled':
+                try:await asyncio.to_thread(feature_store().put_followup,view['thread_id'],{**pending,'state':'done'},pending['revision'])
+                except ValueError:pass
             _read_cache.clear()
             await asyncio.to_thread(archive().save_thread, view)
             await asyncio.to_thread(archive().event, view['thread_id'], draft_id, 'sent',
                                     {**receipt, 'to': view['to'], 'cc': view['cc'], 'bcc': view['bcc'],
-                                     'subject': view['subject'], 'body': view['body']})
+                                     'subject': view['subject'], 'body': view['body'],
+                                     'actor': request.state.actor['username'],'actor_id':request.state.actor['id'],
+                                     **{k:v for k,v in view.items() if k.startswith('knowledge_') or k in {'erp_evidence','erp_status','attachment_readings'}}})
         except Exception as exc:
             logger.warning('Sent email audit persistence failed (%s)', type(exc).__name__)
             return {'status': 'sent', 'receipt': receipt, 'warning': '邮件已发送，历史记录写入失败，请保留邮件 ID。'}
+        # Reflect a known successful send promptly, so the customer can be found
+        # in Replied and receive a supplement without waiting for the mirror tick.
+        try:await gmail('read_archived_thread',view['thread_id'])
+        except HTTPException:
+            return {'status':'sent','receipt':receipt,'warning':'邮件已发送，列表稍后自动同步。请勿重复发送。'}
         return {'status': 'sent', 'receipt': receipt}
 
 
@@ -347,11 +710,29 @@ async def history(q: str = Query('', max_length=500), offset: int = Query(0, ge=
     return await asyncio.to_thread(archive().search, q, offset)
 
 
+@api.get('/sent')
+async def sent_history(q: str = Query('', max_length=500), offset: int = Query(0, ge=0)):
+    return await asyncio.to_thread(archive().search, q, offset, 25, True)
+
+
 @api.get('/history/{thread_id}')
 async def historic_thread(thread_id: str):
     value = await asyncio.to_thread(archive().get_thread, thread_id)
+    from app import mail_disposition
+    from app.mail_sync import store as mail_store
+    mirror=mail_store()
+    decisions=await asyncio.to_thread(mail_disposition.audit,mirror,thread_id)
+    if not value and decisions:
+        value={**(await asyncio.to_thread(mirror.get,thread_id) or {'thread_id':thread_id}),'events':[]}
     if not value:
-        raise HTTPException(404, detail='尚无本地历史记录，请先从邮箱载入该对话。')
+        raise HTTPException(404, detail='尚无处理记录；仅查看邮件不会存入历史。')
+    value['disposition_events']=decisions
+    from app.feature_routes import store as feature_store
+    for event in value.get('events',[]):
+        if event['action']=='sent':event['data']['tracking_status']=await asyncio.to_thread(feature_store().tracking_status,event.get('draft_id') or event['data'].get('draft_id',''))
+    from app.document_reading import reading_details
+    generation=next((e['data']['attachment_readings'] for e in value.get('events',[]) if e['data'].get('attachment_readings')),[])
+    value['attachment_readings']=await asyncio.to_thread(reading_details,thread_id,generation)
     return with_display_fields(value)
 
 
@@ -360,11 +741,195 @@ async def mail(q: str = Query('', max_length=500), page_token: str = Query('', m
     return await listing('search_review_threads', (q, page_token), refresh)
 
 
+@api.get('/mailbox')
+async def mailbox(state: Literal['pending', 'replied', 'all', 'notice','no_reply'] = 'pending', q: str = Query('', max_length=500),
+                  page_token: str = Query('', max_length=1024), refresh: bool = False, scope: Literal['recent','archive']|None=None):
+    from app.mail_sync import store
+    if page_token and not page_token.isdigit():
+        raise HTTPException(422,detail='无效列表分页。')
+    archive=store()
+    result=await asyncio.to_thread(archive.search,state,q,int(page_token or 0),100,scope)
+    return {**result,'next_page_token':str(result['next_offset']) if result['next_offset'] is not None else '',
+            'sync':await asyncio.to_thread(archive.status)}
+
+
+class HistoryExport(BaseModel):
+    model_config={'extra':'forbid'}
+    state: Literal['all','notice','no_reply']='all'
+    mode: Literal['messages','conversations']='messages'
+    scope: Literal['archive','recent']='archive'
+    q: str=Field(default='',max_length=500)
+
+
+@api.post('/mailbox/export')
+async def export_mailbox(payload:HistoryExport):
+    from app.mail_export import export_response
+    from app.mail_sync import store
+    return await asyncio.to_thread(export_response,store(),payload.state,payload.q,payload.scope,payload.mode)
+
+
+@api.get('/mailbox/export-count')
+async def export_count(request:Request,state:Literal['all','notice','no_reply']='all',q:str=Query('',max_length=500),
+                       scope:Literal['archive','recent']='archive',mode:Literal['messages','conversations']='messages'):
+    from app import mail_export_jobs as jobs
+    from app.mail_sync import store
+    archive=store();owner=request.state.actor['id']
+    key=await asyncio.to_thread(jobs.start,archive,owner,(state,q,scope,mode),count=True)
+    return jobs.status(key,owner,archive.mailbox)
+
+
+@api.post('/mailbox/export-jobs')
+async def start_export(payload:HistoryExport,request:Request):
+    from app import mail_export_jobs as jobs
+    from app.mail_sync import store
+    archive=store();owner=request.state.actor['id']
+    key=await asyncio.to_thread(jobs.start,archive,owner,(payload.state,payload.q,payload.scope,payload.mode))
+    return jobs.status(key,owner,archive.mailbox)
+
+
+@api.get('/mailbox/export-jobs/{key}')
+async def export_status(key:str,request:Request):
+    from app.mail_export_jobs import status
+    return status(key,request.state.actor['id'],services().get_settings().support_email.lower())
+
+
+@api.get('/mailbox/export-jobs/{key}/download')
+async def download_export(key:str,request:Request):
+    from app.mail_export_jobs import status
+    return status(key,request.state.actor['id'],services().get_settings().support_email.lower(),download=True)
+
+
+@api.get('/threads/{thread_id}/messages/{message_id}/attachments/{index}')
+async def attachment(thread_id: str, message_id: str, index: int, inline_video: bool=False):
+    if len(thread_id) > 128 or len(message_id) > 128 or index < 0:
+        raise HTTPException(422, detail='无效附件请求。')
+    value = await gmail('read_workbench_attachment', thread_id, message_id, index)
+    filename = re.sub(r'[\x00-\x1f\x7f/\\]', '_', value['filename'])[:180] or 'attachment'
+    safe_video=inline_video and value['mime_type'] in {'video/mp4','video/quicktime','video/webm'}
+    mime = value['mime_type'] if value['mime_type'] in IMAGE_TYPES or safe_video else 'application/octet-stream'
+    # HTML/SVG/PDF and all non-raster formats are downloads, never active same-origin documents.
+    disposition = 'inline' if mime in IMAGE_TYPES or safe_video else 'attachment'
+    return Response(value['data'], media_type=mime, headers={
+        'Content-Disposition': disposition + "; filename=attachment; filename*=UTF-8''" + quote(filename, safe=''),
+        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox"})
+
+
+@api.get('/threads/{thread_id}/messages/{message_id}/attachments/{index}/preview')
+async def attachment_preview(thread_id: str, message_id: str, index: int, page: int | None = Query(None,ge=0)):
+    from app.document_reading import preview, DocumentError
+    if len(thread_id)>128 or len(message_id)>128 or index<0:raise HTTPException(422,detail='无效附件请求。')
+    value=await gmail('read_workbench_attachment',thread_id,message_id,index)
+    if value['mime_type'] in {'video/mp4','video/quicktime','video/webm'}:
+        return {'kind':'video','filename':value['filename'],'url':f'/review/threads/{quote(thread_id,safe="")}/messages/{quote(message_id,safe="")}/attachments/{index}?inline_video=true'}
+    try:
+        result=await asyncio.to_thread(preview,value['data'],value['filename'],value['mime_type'],page)
+    except DocumentError as exc:raise HTTPException(409,detail=str(exc)) from None
+    except Exception:raise HTTPException(422,detail='文件无法预览，请检查格式或文件是否损坏。') from None
+    if isinstance(result,bytes):
+        return Response(result,media_type='image/png',headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+    return result
+
+
+@api.post('/threads/{thread_id}/prepare-reply')
+async def prepare_reply(thread_id: str, payload: AutoDraftConsent):
+    if not thread_id.strip() or len(thread_id) > 128:
+        raise HTTPException(422, detail='无效邮件线程。')
+    main = services()
+    from app.mail_sync import store as mirror
+    from app.quick_reply import first_reply
+    from app.customer_profiles import _customer_email
+    local=mirror()
+    view = await asyncio.to_thread(local.get,thread_id)
+    cold=view is None
+    if cold:
+        view=await gmail('read_review_thread',thread_id)
+    def ignored(snapshot):
+        return {'status':'no_reply','thread':snapshot,'disposition':snapshot['disposition'],'job_id':None}
+    def current_disposition():
+        newest=local.get(thread_id)
+        if newest and ((newest.get('turns') or [{}])[-1].get('id')!=(view.get('turns') or [{}])[-1].get('id')):
+            raise HTTPException(409,detail='该线程已收到新来信，请刷新后再处理。')
+        if newest and newest.get('reply_state')=='no_reply':
+            return ignored(newest)
+        if cold and not newest:
+            from app.mail_disposition import current
+            with local.connection() as db:
+                decision=current(db,local.mailbox,thread_id,(view.get('turns') or [{}])[-1].get('id'))
+            if decision and decision['active']:
+                return ignored({**view,'reply_state':'no_reply','disposition':decision})
+        return None
+    if view.get('reply_state')=='no_reply':
+        return ignored(view)
+    if cold and (blocked:=await asyncio.to_thread(current_disposition)):
+        return blocked
+
+    turns = view.get('turns') or []
+    from app.email_parser import thread_notice
+    if reason:=thread_notice(view):
+        return {'status':'notice','thread':view,'reason':reason,'job_id':None}
+    if not turns or not _customer_email(turns[-1],main.get_settings().support_email):
+        raise HTTPException(409,detail='请刷新并选择可回复的客户来信。')
+    parent = view.get('latest_rfc_id','')
+    if not parent or not turns[-1].get('id'):
+        raise HTTPException(409,detail='无法核对最新来信，请刷新后再试。')
+    first = first_reply(view,payload.reply_language)
+    # Bound the lookup so a slow Gmail read cannot hold the composer.
+    lookup = asyncio.create_task(gmail('find_workbench_draft',thread_id,parent))
+    lookup.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+    done,_=await asyncio.wait({lookup},timeout=.85)
+    if done and not lookup.exception() and (existing:=lookup.result()):
+        saved=await draft_details(existing,payload.reply_language)
+        if not saved.get('legacy_machine_placeholder') or saved.get('reply_body'):
+            return await asyncio.to_thread(current_disposition) or {'status':'ready','draft':saved}
+    if not done or lookup.exception():
+        saved=await asyncio.to_thread(archive().saved_reply,thread_id,first['message_id'])
+        if saved:
+            from app.reply_quality import mismatched_generated_language
+            first.update(body=saved,source='last_saved',language_mismatch=mismatched_generated_language(saved,first['language']))
+    preparing={'status':'preparing','thread':view,'provisional':first,'job_id':None}
+    if blocked:=await asyncio.to_thread(current_disposition):
+        return blocked
+    if not main.get_settings().llm_api_key:
+        return {**preparing,'reason':'model_unavailable'}
+    # Selection explicitly authorizes this one thread, including an old pending
+    # thread. Existing manual drafts are preserved; only one Agent reply is made.
+    dedupe = 'workbench-prepare:'+main.get_settings().support_email+':'+thread_id+':'+turns[-1]['id']+':'+first['language']
+    for _ in range(20):
+        try:
+            job, _ = await asyncio.to_thread(main.get_operations().enqueue,'workbench_prepare',
+                {'mailbox':main.get_settings().support_email.lower(),'thread_id':thread_id,'message_id':turns[-1]['id'],'reply_language':payload.reply_language},dedupe)
+        except (RuntimeError,OSError):
+            return preparing
+        if job['status'] in ('queued', 'running'):
+            break
+        # Only an explicit new selection reaches here, never a background GET.
+        dedupe += ':'+job['id']+':'+str(job['updated_at'])
+    else:
+        raise HTTPException(409, detail='这封邮件的起草重试次数过多，请检查任务记录。')
+    if blocked:=await asyncio.to_thread(current_disposition):
+        await asyncio.to_thread(main.get_operations().skip_selected_jobs,main.get_settings().support_email.lower(),thread_id,turns[-1]['id'])
+        return blocked
+    if job['status']=='queued':
+        start_selected_job(job['id'])
+    return {**preparing,'job_id':job['id']}
+
+
 @api.get('/threads/{thread_id}')
 async def thread(thread_id: str):
-    value = await gmail('read_review_thread', thread_id)
-    await asyncio.to_thread(archive().save_thread, value)
-    return value
+    from app.mail_sync import store
+    mirror=store()
+    value=await asyncio.to_thread(mirror.get,thread_id)
+    if not value:
+        fetched=await gmail('read_archived_thread',thread_id)
+        value=await asyncio.to_thread(mirror.get,thread_id) or fetched
+    return with_display_fields(value)
+
+
+@api.get('/threads/{thread_id}/customer-history')
+async def customer_history(thread_id: str, page_token: str = Query('',max_length=1024)):
+    if len(thread_id)>128:raise HTTPException(422,detail='无效对话。')
+    return await listing('search_customer_threads',(thread_id,page_token),False)
 
 
 @api.post('/threads/{thread_id}/generate')

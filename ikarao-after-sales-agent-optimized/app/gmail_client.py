@@ -15,7 +15,7 @@ from app.email_parser import (
     parse_website_form_submission,
     should_skip_message,
     strip_quoted_reply,
-    valid_customer_email,
+    form_recipient,
 )
 
 # These OAuth scopes can include sending capabilities. Draft-only is enforced
@@ -60,6 +60,9 @@ class GmailServiceClient:
         )
         import httplib2
         from google_auth_httplib2 import AuthorizedHttp
+        import copy
+        self._document_credentials=copy.copy(creds)
+        self._document_reader=None
         self.service = build("gmail", "v1", http=AuthorizedHttp(creds, http=httplib2.Http(timeout=30)), cache_discovery=False)
         self.support_email = support_email.lower()
         self.min_attachment_bytes = min_attachment_bytes
@@ -124,7 +127,9 @@ class GmailServiceClient:
     def list_candidate_page(self, max_results: int, page_token: str = "", received_after_ms: int | None = None) -> Dict[str, Any]:
         query = "in:inbox is:unread -category:promotions -category:social"
         if received_after_ms is not None:
-            query += f" after:{int(received_after_ms) // 1000}"
+            # Reading a new email in Gmail must not prevent its draft from
+            # being prepared. Per-message deduplication still prevents repeats.
+            query = f"in:inbox -category:promotions -category:social after:{int(received_after_ms) // 1000}"
         response = self.service.users().threads().list(
             userId="me", q=query,
             maxResults=max_results, pageToken=page_token or None,
@@ -229,8 +234,9 @@ class GmailServiceClient:
                 for h in (msg.get("payload", {}).get("headers") or [])
             }
             is_latest = idx == len(messages) - 1
-            body_text, msg_files = self._parse_parts(msg["id"], msg.get("payload", {}), collect_media=is_latest)
-            cleaned_body = strip_quoted_reply(body_text, max_chars=4000)
+            body_text, msg_files = self._parse_parts(msg["id"], msg.get("payload", {}), collect_media=False)
+            from app.email_parser import customer_evidence_body
+            cleaned_body = customer_evidence_body(body_text)
 
             for hint in extract_order_id_hints(cleaned_body):
                 order_hints.add(hint)
@@ -247,17 +253,24 @@ class GmailServiceClient:
                             order_hints.add(hint)
 
             sender_addr = extract_email_address(msg_headers.get("from", ""))
-            role = "support" if sender_addr == self.support_email else "customer"
+            role = "support" if sender_addr == self.support_email or "SENT" in msg.get("labelIds", []) else "customer"
             turns.append(
                 {
                     "id": msg["id"],
                     "role": role,
                     "from": msg_headers.get("from", ""),
+                    "reply_to":msg_headers.get("reply-to",""),
+                    "subject": msg_headers.get("subject", ""),
                     "date": msg_headers.get("date", ""),
                     "body": cleaned_body,
                 }
             )
-            attachments.extend(msg_files)
+            if role == 'customer':
+                from app.review_attachments import file_parts
+                for index, part in enumerate(file_parts(msg.get('payload', {}))):
+                    attachments.append({'message_id':msg['id'],'index':index,'filename':part['filename'],
+                        'mime_type':part.get('mimeType','application/octet-stream'),
+                        'size':int((part.get('body') or {}).get('size',0))})
 
         subject = latest_headers.get("subject", "")
         for hint in extract_order_id_hints(subject):
@@ -272,7 +285,7 @@ class GmailServiceClient:
             # Only the latest trusted gateway message may override To. Old
             # form fields must never override a customer's subsequent reply.
             latest_form = parse_website_form_submission(body_text)
-            customer_email = valid_customer_email(latest_form.get("customer_email", ""), self.support_email)
+            customer_email = form_recipient(latest_headers,latest_form,self.support_email)
             if customer_email:
                 reply_to_email = formataddr((latest_form.get("customer_name", ""), customer_email))
             else:
@@ -372,9 +385,12 @@ class GmailServiceClient:
         rfc_message_id: str,
         reply_body: str,
         status_label: str,
+        partial_attachments: bool=False,
     ) -> str:
         """Create a Gmail reply draft in the original thread and apply triage status labels."""
         msg = EmailMessage()
+        msg['X-Ikarao-Draft-Source'] = 'agent-v1'
+        msg['X-Ikarao-Attachment-Processing'] = 'partial-v1' if partial_attachments else 'complete-v1'
         msg["To"] = to_email
         msg["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
         if rfc_message_id:
@@ -421,9 +437,9 @@ class GmailServiceClient:
         from app.review_mail import read_draft
         return read_draft(self, draft_id)
 
-    def update_review_draft(self, draft_id: str, revision: str, body: str) -> dict:
+    def update_review_draft(self, draft_id: str, revision: str, body: str, options: dict | None = None) -> dict:
         from app.review_mail import update_draft
-        return update_draft(self, draft_id, revision, body)
+        return update_draft(self, draft_id, revision, body, options)
 
     def prepare_review_send(self, draft_id: str, revision: str, thread_revision: str) -> dict:
         from app.review_mail import validate_send
@@ -433,6 +449,22 @@ class GmailServiceClient:
         from app.review_mail import send_draft
         return send_draft(self, draft_id, revision, thread_revision)
 
+    def prepare_review_snapshot(self,draft_id,revision,thread_revision,body,options=None):
+        from app.review_mail import prepare_snapshot
+        return prepare_snapshot(self,draft_id,revision,thread_revision,body,options)
+
+    def send_review_snapshot(self,draft_id,revision,thread_revision,raw):
+        from app.review_mail import send_snapshot
+        return send_snapshot(self,draft_id,revision,thread_revision,raw)
+
+    def prepare_manual_reply(self,thread_id,expected_message_id):
+        from app.review_mail import prepare_supplement
+        return prepare_supplement(self,thread_id,pending=True,expected_message_id=expected_message_id)
+
+    def prepare_manual_supplement(self,thread_id):
+        from app.review_mail import prepare_supplement
+        return prepare_supplement(self,thread_id)
+
     def search_review_threads(self, query: str = '', page_token: str = '') -> dict:
         from app.review_mail import search_threads
         return search_threads(self, query, page_token)
@@ -440,3 +472,45 @@ class GmailServiceClient:
     def read_review_thread(self, thread_id: str) -> dict:
         from app.review_mail import read_thread
         return read_thread(self, thread_id)
+
+    def list_workbench_threads(self, state: str, query: str = '', page_token: str = '') -> dict:
+        from app.mailbox_workflow import list_threads
+        return list_threads(self, state, query, page_token)
+
+    def find_workbench_draft(self, thread_id: str, rfc_id: str) -> dict | None:
+        from app.mailbox_workflow import find_agent_draft
+        return find_agent_draft(self, thread_id, rfc_id)
+
+    def read_workbench_attachment(self, thread_id: str, message_id: str, index: int) -> dict:
+        from app.review_attachments import read_attachment
+        return read_attachment(self, thread_id, message_id, index)
+
+    def read_archived_thread(self, thread_id):
+        from app.mail_sync import fetch_thread
+        return fetch_thread(self, thread_id)
+
+    def archive_sync_page(self, query, token=''):
+        from app.mail_sync import sync_page
+        return sync_page(self, query, token)
+
+    def archive_history_changes(self, history_id, token=''):
+        from app.mail_sync import changes
+        return changes(self, history_id, token)
+
+    def prepare_document_files(self, context):
+        from app.document_reading import prepare_context
+        # Independent HTTP connection so a large attachment cannot monopolize
+        # the transport used to open a thread, find a draft, or finish a save.
+        if self._document_reader is None:
+            import httplib2
+            from google_auth_httplib2 import AuthorizedHttp
+            from googleapiclient.discovery import build
+            from types import SimpleNamespace
+            http=AuthorizedHttp(self._document_credentials,http=httplib2.Http(timeout=30))
+            self._document_reader=SimpleNamespace(support_email=self.support_email,
+                service=build('gmail','v1',http=http,cache_discovery=False))
+        return prepare_context(self._document_reader, context)
+
+    def search_customer_threads(self, thread_id, page_token=''):
+        from app.customer_history import search
+        return search(self, thread_id, page_token)

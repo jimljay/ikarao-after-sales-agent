@@ -599,12 +599,12 @@ class TestDualTierRouting(unittest.IsolatedAsyncioTestCase):
 
         self.escalation.generate_with_tools.side_effect = malformed_response
         with (
-            patch.object(self.runner, "_execute_tool", return_value={"status": "ok"}) as lookup,
+            patch("app.customer_erp.tool_result", return_value={"status": "ok"}) as lookup,
             self.assertLogs("ikarao.agent_runner", "WARNING") as logs,
         ):
             result = await self.runner.process_ticket({"turns": [customer("I'm frustrated.")]})
 
-        lookup.assert_awaited_once()
+        lookup.assert_called_once()
         self.escalation.generate_with_tools.assert_awaited_once()
         self.primary.generate_with_tools.assert_awaited_once()
         self.assertIn("Escalation model failed (JSONDecodeError); retrying with primary", logs.output[0])
@@ -649,12 +649,12 @@ class TestDualTierRouting(unittest.IsolatedAsyncioTestCase):
 
                 self.escalation.generate_with_tools.side_effect = incomplete_response
                 with (
-                    patch.object(self.runner, "_execute_tool", return_value={"status": "ok"}) as lookup,
+                    patch("app.customer_erp.tool_result", return_value={"status": "ok"}) as lookup,
                     self.assertLogs("ikarao.agent_runner", "WARNING") as logs,
                 ):
                     result = await self.runner.process_ticket({"turns": [customer("I'm frustrated.")]})
 
-                lookup.assert_awaited_once()
+                lookup.assert_called_once()
                 self.escalation.generate_with_tools.assert_awaited_once()
                 self.primary.generate_with_tools.assert_awaited_once()
                 self.assertIn("Escalation model failed (ValueError); retrying with primary", logs.output[0])

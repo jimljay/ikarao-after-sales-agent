@@ -1,0 +1,170 @@
+// Synthetic DOM checks of the exact server-inlined feature script, no browser/network.
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict'),path=require('path');
+const html=fs.readFileSync(path.join(__dirname,'../app/static/workbench.html'),'utf8');
+const features=fs.readFileSync(path.join(__dirname,'../app/static/workbench_features.js'),'utf8');
+const script=html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1].replace('/*__FEATURES__*/',features).replace(/\ninit\(\);/,'\n');
+const elements=new Map();
+function element(id){
+  if(!elements.has(id)){
+    const classes=new Set(),children=[];
+    elements.set(id,{id,value:'',innerHTML:'',textContent:'',disabled:false,checked:false,open:false,files:[],dataset:{},
+      style:{setProperty(){}},selectedOptions:[{textContent:'英语'}],addEventListener(){},setAttribute(){},removeAttribute(key){delete this[key]},
+      appendChild(node){children.push(node)},querySelector(selector){return element(id+selector)},querySelectorAll(){return []},
+      classList:{add(...x){x.forEach(v=>classes.add(v))},remove(...x){x.forEach(v=>classes.delete(v))},contains(x){return classes.has(x)},toggle(x,on){const yes=on??!classes.has(x);if(yes)classes.add(x);else classes.delete(x)}},
+      showModal(){this.open=true},close(){this.open=false},pause(){},click(){},remove(){},focus(){}});
+  }
+  return elements.get(id);
+}
+let handler=async()=>({}),calls=[];
+const context=vm.createContext({console,URLSearchParams,AbortController,Date,Promise,
+  document:{getElementById:element,querySelector:element,querySelectorAll:()=>[],createElement:element},
+  window:{addEventListener(){}},location:{search:'',hash:'',pathname:'/workbench'},history:{replaceState(){}},
+  setTimeout:()=>1,clearTimeout(){},setInterval:()=>1,clearInterval(){},confirm:()=>true,
+  fetch:async(url,options)=>{const body=options.body?JSON.parse(options.body):{};calls.push({url,method:options.method,body});return {ok:true,json:async()=>handler(url,options.method,body)}}});
+vm.runInContext(script,context);
+const run=code=>vm.runInContext(code,context);
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const initial={id:'r1',thread_id:'t1',to:'customer@example.com',body:'Original answer to the customer.',reply_body:'Original answer to the customer.',
+  revision:'a'.repeat(64),thread_revision:'b'.repeat(64),turns:[{id:'m1',sender:'customer@example.com',body:'Question?',is_support:false}]};
+async function openDraft(extra={}){
+  context.view={...initial,...extra};run(`status={mailbox:'support@example.com',send_enabled:true,user:{id:'staff1',name:'Staff',role:'staff'}};tab='drafts';showDraft(view)`);await tick();await tick();
+}
+(async()=>{
+  handler=async(url)=>url.endsWith('/composer')?{uploads:[],signature:'Best regards,\nSynthetic Team',tracking:true}:{};
+  await openDraft();
+  assert.equal(run('dirty()'),true,'signature/tracking edits can be explicitly saved or sent directly');
+  assert.equal(element('send').disabled,false);
+  assert.ok(element('signature-preview').textContent.includes('Synthetic Team'));
+  assert.equal(element('signature-summary').textContent,'Best regards, Synthetic Team');
+  // Preview captures current edits without a hidden Save or any send request.
+  element('editor').value='Unsaved text to send directly';element('editor').oninput();
+  handler=async(url,method,body)=>url.endsWith('/prepare-send')?{token:'a'.repeat(32),draft:{...initial,body:body.body+'\n\n'+body.signature}}:{};
+  await element('send').onclick();
+  assert.ok(calls.at(-1).url.endsWith('/prepare-send'));
+  assert.equal(calls.at(-1).body.body,'Unsaved text to send directly');
+  assert.equal(calls.filter(c=>c.method==='PUT').length,0);
+  assert.equal(element('editor').value,'Unsaved text to send directly');
+  assert.equal(element('confirmation').open,true);
+  assert.equal(element('confirm-body').textContent,'Unsaved text to send directly\n\nBest regards,\nSynthetic Team');
+  await element('cancel').onclick();
+  assert.ok(calls.at(-1).url.includes('/send-previews/'));
+  assert.equal(calls.at(-1).method,'DELETE');
+  assert.equal(run('selected.reply_body'),initial.body);
+  assert.equal(calls.some(c=>c.url.endsWith('/send')),false);
+  element('editor').value=initial.body;element('editor').oninput();
+  handler=async(url,method,body)=>({ ...initial,body:body.body+'\n\n'+body.signature,reply_body:body.body,managed_footer:body.signature,saved_signature:body.signature,tracking_enabled:body.tracking,revision:'c'.repeat(64),knowledge_references:[{id:'server-saved-reference',product:'Synthetic',label:'Saved source',value:'Confirmed'}]});
+  assert.equal(await run('save()'),true);
+  assert.equal(calls.filter(r=>r.method==='PUT').length,1);
+  assert.deepEqual(calls.at(-1).body.upload_ids,[]);
+  assert.equal(calls.at(-1).body.tracking,true);
+  assert.equal(run('dirty()'),false);assert.equal(element('send').disabled,false);
+  assert.equal(run('selected.knowledge_references[0].id'),'server-saved-reference','saved server references take precedence over an unsaved preview');
+  assert.equal(calls.some(r=>r.url.endsWith('/send')),false);
+
+  // Absence of saved server evidence must clear locally adopted preview metadata.
+  run("selected={...selected,knowledge_references:[{id:'local-preview'}],erp_evidence:{status:'ready',orders:[]}};");
+  element('editor').value=initial.body+'\nEdited after adopting preview.';
+  handler=async(url,method,body)=>({...initial,reply_body:body.body,body:body.body,saved_signature:body.signature,tracking_enabled:body.tracking,revision:'e'.repeat(64)});
+  assert.equal(await run('save()'),true);
+  assert.equal(run('selected.knowledge_references'),undefined);
+  assert.equal(run('selected.erp_evidence'),undefined);
+  // Restore the saved baseline used by the discard checks below.
+  handler=async(url)=>url.endsWith('/composer')?{uploads:[],signature:'',tracking:false}:{};
+  await openDraft({composer_saved:true,saved_signature:'',tracking_enabled:false});
+
+  // Changing mail discards unsaved edits/attachments; it never auto-saves.
+  element('editor').value='Unsaved changes';const writes=calls.filter(r=>r.method==='PUT').length;
+  await run('cleanToLeave()');assert.equal(element('editor').value,initial.body);
+  assert.equal(calls.filter(r=>r.method==='PUT').length,writes);
+
+  // Background rewrite requires adopting the comparison before any edit changes.
+  handler=async(url)=>url.endsWith('/composer')?{uploads:[],signature:'',tracking:false}:url.endsWith('/rewrite-jobs')?{id:'rw_test'}:
+     {status:'complete',stage:'Complete',result:{body:'A new full reply for the customer.',internal_summary:'Synthetic'}};
+  await openDraft({composer_saved:true,saved_signature:'',tracking_enabled:false});
+  element('editor').value='Keep my unsaved draft text.';
+  await element('rewrite').onclick();
+  assert.equal(element('rewrite-preview').open,true);
+  assert.equal(element('editor').value,'Keep my unsaved draft text.');
+  assert.equal(element('rewrite-old').textContent,'Keep my unsaved draft text.');
+  assert.equal(calls.filter(r=>r.method==='PUT').length,writes);
+  element('rewrite-apply').onclick();
+  assert.equal(element('editor').value,'A new full reply for the customer.');assert.equal(run('dirty()'),true);
+  assert.equal(element('send').disabled,false,'adopted rewrite can be sent directly');
+
+  handler=async(url)=>url.endsWith('/rewrite-jobs')?{id:'rw_failure'}:{status:'failed',error:'Gmail 暂时限流'};
+  const before=element('editor').value;await element('rewrite').onclick();
+  assert.equal(element('editor').value,before);assert.ok(element('save-state').textContent.includes('限流'));
+  assert.equal(calls.some(r=>r.url.endsWith('/send')),false);
+
+  // Staff sees their own signature, with company editing disabled.
+  handler=async()=>({personal:{revision:0},company:{revision:0},effective_signature:'Team'});
+  await element('open-settings').onclick();
+  assert.equal(element('settings-dialog').open,true);
+  assert.equal(element('settings-scope').querySelector('[value="company"]').disabled,true);
+
+  // Replied mail has a direct supplement action. Opening it never calls a model.
+  const beforeSupplement=calls.length;
+  handler=async(url)=>url.endsWith('/supplement')?{draft:{...initial,body:'',reply_body:'',manual_supplement:true}}:
+      url.endsWith('/composer')?{uploads:[],signature:'',tracking:false}:{events:[]};
+  run("tab='mail';showReplied({...view,revision:undefined,turns:[...view.turns,{is_support:true,body:'Already sent answer.'}]})");
+  await tick();assert.equal(element('supplement-reply').classList.contains('hidden'),false);
+  await element('supplement-reply').onclick();await tick();await tick();
+  assert.equal(element('editor').value,'');assert.equal(element('compose-title').textContent,'补充回复');
+  assert.equal(element('send').disabled,true,'empty supplement is not sendable');
+  element('editor').value='An additional clarification.';element('editor').oninput();
+  assert.equal(element('send').disabled,false);
+  assert.equal(calls.slice(beforeSupplement).some(c=>c.url.includes('/rewrite-jobs')||c.url.includes('/followup')),false);
+  assert.equal(html.includes('data-tab="followups"'),false);
+
+  // The confirmation must show the API's exact final body, including a human-edited legacy closing.
+  const manual='已经核对您的资料。\n\n小林（手写备注）',personalSignature='此致\n合成客服';
+  handler=async(url,method,body)=>url.endsWith('/composer')?{uploads:[],signature:personalSignature,tracking:false}:
+    url.endsWith('/prepare-send')?{token:'signature-preview',draft:{...initial,body:body.body+'\n\n'+personalSignature}}:{};
+  await openDraft({body:manual,reply_body:manual,composer_saved:true,saved_signature:personalSignature});
+  assert.equal(element('editor').value,manual);
+  assert.equal(element('signature-summary').textContent,'此致 合成客服');
+  element('editor').value=manual+'，已修改';
+  await element('send').onclick();assert.equal(element('confirm-body').textContent,manual+'，已修改\n\n'+personalSignature);
+  await element('cancel').onclick();assert.equal(element('editor').value,manual+'，已修改');
+  // Video can be viewed in place, and filename markup remains escaped.
+  handler=async()=>({kind:'video',filename:'<video>.mp4',url:'/review/uploads/example/video'});
+  await run("openAttachment('upload','file1',0,document.getElementById('test-preview'))");
+  assert.equal(element('attachment-video').src,'/review/uploads/example/video');
+  assert.equal(element('attachment-name').textContent,'<video>.mp4');assert.equal(element('attachment-dialog').open,true);
+  element('attachment-close').onclick();assert.equal(element('attachment-video').src,undefined);
+  // Filtering and permissions are resolved on the full server range, independently of rendered rows.
+  const previousFetch=context.fetch,exportCalls=[];
+  context.fetch=async(path,opt)=>{
+    if(path.startsWith('/review/mailbox/export-count?')){
+      const empty=path.includes('q=changed');
+      return {ok:true,json:async()=>({status:'ready',messages:empty?0:213,threads:empty?0:107})};
+    }
+    exportCalls.push({path,body:JSON.parse(opt.body)});
+    return {ok:false,status:403,json:async()=>({detail:'当前账号没有导出权限'})};
+  };
+  run("tab='archive';archiveFilter='notice';rows=[];document.getElementById('search').value='past';resetArchiveExport();displayArchiveExport('notice','past')");
+  await tick();assert.equal(element('history-export-count').textContent,'可导出 213 封邮件');
+  await element('export-threads').onclick();
+  assert.deepEqual(exportCalls,[{path:'/review/mailbox/export-jobs',body:{state:'notice',q:'past',scope:'archive',mode:'conversations'}}]);
+  assert.equal(element('toast').textContent,'当前账号没有导出权限');
+  run("document.getElementById('search').value='changed';resetArchiveExport();displayArchiveExport('notice','past')");
+  assert.equal(element('export-excel').disabled,true);
+  run("displayArchiveExport('notice','changed')");await tick();await element('export-excel').onclick();
+  assert.equal(exportCalls.length,1);
+  let finishOldCount,finishOldExport;
+  context.fetch=async(path,opt)=>{
+    if(path.includes('export-count')){
+      if(path.includes('q=slow'))return new Promise(resolve=>{finishOldCount=()=>resolve({ok:true,json:async()=>({status:'ready',messages:900,threads:99})})});
+      return {ok:true,json:async()=>({status:'ready',messages:4,threads:2})};
+    }
+    return new Promise(resolve=>{finishOldExport=()=>resolve({ok:true,json:async()=>({id:'old',status:'ready',download_url:'/review/mailbox/export-jobs/old/download'})})});
+  };
+  run("document.getElementById('search').value='slow';resetArchiveExport();displayArchiveExport('notice','slow')");
+  run("document.getElementById('search').value='new';resetArchiveExport();displayArchiveExport('notice','new')");
+  await tick();finishOldCount();await tick();assert.equal(element('history-export-count').textContent,'可导出 4 封邮件');
+  const oldExport=element('export-excel').onclick();
+  run("document.getElementById('search').value='latest';resetArchiveExport();displayArchiveExport('notice','latest')");
+  finishOldExport();await oldExport;await tick();assert.equal(element('history-export-count').textContent,'可导出 4 封邮件');
+  context.fetch=previousFetch;
+  console.log('Business UI checks passed: direct unsaved send preview/cancel without Save, supplement composer, discard, rewrite comparison, staff settings and video preview.');
+})().catch(e=>{console.error(e);process.exitCode=1});
