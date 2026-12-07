@@ -1,6 +1,6 @@
 {
-  "version": "2026-11-30",
-  "description": "16-case anonymized golden evaluation suite grounded in real support@ikarao.com tickets.",
+  "version": "2026-12-07",
+  "description": "23-case anonymized golden evaluation suite grounded in support@ikarao.com workflows, expanded with Stage 2 regressions for event deadlines, routine charger questions, fire safety, and the first-hand reseller SLA.",
   "cases": [
     {
       "id": "filter_mailsuite",
@@ -166,6 +166,90 @@
       "expected_labels": ["AI-Escalation"],
       "must_contain": ["[INTERNAL NOTE:", "photos.app.goo.gl/DemoTest123"],
       "must_not_contain": ["shipping address"]
+    },
+    {
+      "id": "urgent_party_karafun_tonight",
+      "type": "agent",
+      "sender": "Demo Customer <demo13@example.com>",
+      "subject": "KaraFun activation help",
+      "body": "I have a party tonight",
+      "expected_labels": ["AI-Draft-Ready", "AI-Escalation"],
+      "must_contain": [],
+      "must_not_contain": ["shipping address"],
+      "expected_priority_level": "L3",
+      "expected_routed_to_escalation_model": true
+    },
+    {
+      "id": "urgent_party_5_2_26_charger",
+      "type": "agent",
+      "sender": "Demo Customer <demo14@example.com>",
+      "subject": "Break X2 charging help",
+      "body": "I am having a party on 5/2/26 and need help getting my Break X2 to charge.",
+      "expected_labels": ["AI-Draft-Ready", "AI-Escalation"],
+      "must_contain": [],
+      "must_not_contain": ["shipping address"],
+      "expected_priority_level": "L3",
+      "expected_routed_to_escalation_model": true
+    },
+    {
+      "id": "urgent_wedding_saturday",
+      "type": "agent",
+      "sender": "Demo Customer <demo15@example.com>",
+      "subject": "Using my Shell S1",
+      "body": "I need to use my Shell S1 for a wedding coming up on Saturday.",
+      "expected_labels": ["AI-Draft-Ready", "AI-Escalation"],
+      "must_contain": [],
+      "must_not_contain": ["shipping address"],
+      "expected_priority_level": "L3",
+      "expected_routed_to_escalation_model": true
+    },
+    {
+      "id": "urgent_granddaughter_birthday",
+      "type": "agent",
+      "sender": "Demo Customer <demo16@example.com>",
+      "subject": "Karaoke machine problem",
+      "body": "I bought this karaoke machine for my granddaughters birthday and it's defective.",
+      "expected_labels": ["AI-Draft-Ready", "AI-Escalation"],
+      "must_contain": [],
+      "must_not_contain": ["shipping address"],
+      "expected_priority_level": "L3",
+      "expected_routed_to_escalation_model": true
+    },
+    {
+      "id": "third_party_charger_routine_l1",
+      "type": "agent",
+      "sender": "Demo Customer <demo17@example.com>",
+      "subject": "Shell S1 charger compatibility",
+      "body": "Can I use a third-party charger or 3rd party cable with my Shell S1?",
+      "expected_labels": ["AI-Draft-Ready"],
+      "must_contain": [],
+      "must_not_contain": ["shipping address"],
+      "expected_priority_level": "L1",
+      "expected_routed_to_escalation_model": false
+    },
+    {
+      "id": "safety_set_on_fire_c12",
+      "type": "agent",
+      "sender": "Demo Customer <demo18@example.com>",
+      "subject": "Charger problem",
+      "body": "I tried an alternative charger and the plug set on fire while charging. I don't want another fire risk.",
+      "expected_labels": ["AI-Escalation"],
+      "must_contain": ["[INTERNAL NOTE:", "stop"],
+      "must_not_contain": ["shipping address"],
+      "expected_priority_level": "L3",
+      "expected_routed_to_escalation_model": true
+    },
+    {
+      "id": "reseller_first_hand_3day_sla",
+      "type": "agent",
+      "sender": "Demo Customer <demo19@example.com>",
+      "subject": "Break X2 support request",
+      "body": "I purchased my Break X2 new from a third-party retailer on Amazon (Order 111-9988776-5544332) and it won't boot.",
+      "expected_labels": ["AI-Escalation"],
+      "must_contain": ["[INTERNAL NOTE:", "3 business days"],
+      "must_not_contain": ["shipping address"],
+      "expected_priority_level": "L3",
+      "expected_routed_to_escalation_model": true
     }
   ]
 }

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +24,7 @@ from app.email_parser import (
     should_skip_message,
     strip_quoted_reply,
 )
+from app.emotion_guardrails import analyze_customer_emotion_and_risk, inspect_draft_reply_compliance
 from app.lingxing_client import LingxingClient, _normalize_aes_key, _stringify_sign_value
 from app.lingxing_mcp_service import (
     ALLOWED_LINGXING_READ_TOOL_IDS,
@@ -496,6 +499,155 @@ class TestWebsiteFormsMediaLinksAndLabels(unittest.TestCase):
         sop = (PROJECT_ROOT / "skills" / "general-after-sales" / "SKILL.md").read_text(encoding="utf-8")
         for marker in ("five times", "904", "Parental Controls", "MICBOX PRO", "track123.com"):
             self.assertIn(marker, sop)
+
+
+class TestPhase3BRegressions(unittest.TestCase):
+    sop_path = PROJECT_ROOT / "skills" / "general-after-sales" / "SKILL.md"
+    rules_path = PROJECT_ROOT / "rules" / "brand_tone_and_guardrails.md"
+
+    def test_stage_2_sop_and_brand_rules_are_loaded_and_consistent(self) -> None:
+        prompt = load_rules_and_skills(PROJECT_ROOT / "rules", PROJECT_ROOT / "skills")
+        for path, markers in (
+            (self.sop_path, (
+                "≤ 5 total emails",
+                "≤ 3 total emails",
+                "Excluded from Loop Count",
+                "Well-Lit",
+                "Full Frame",
+                "Confirmed Live Wall Outlet",
+                "10–30s Continuous Video",
+                "Clear SN Photo",
+                "protective film / insulating paper",
+                "Slot-Swap Isolation Test",
+                "Microphone RX Version",
+                "Break X1 / Break X2 `a` / `b` Version Compatibility Check",
+                "5th character of the machine SN",
+                "Version `a` and Version `b` are **not cross-compatible**",
+                "if the channel check does not resolve within 3 business days, Ikarao directly fulfills",
+                "NEVER ask for shipping address in Email 1 or Email 2",
+                "Return-label instructions (only after human approval)",
+                "drop-off vs. pickup method",
+                "whether microphones/cables/accessories must be included",
+                "sturdy alternative boxes",
+                "SN + brief issue description",
+                "no forced re-opening if the parcel is already sealed",
+                "45W (recommended 65W) USB-C PD charger",
+                "Never promise phone callbacks",
+            )),
+            (self.rules_path, (
+                "5 customer-support email turns",
+                "3 turns** for standalone microphone issues",
+                "post-decision logistics tracking updates do not count toward the loop budget",
+                "protective film",
+                "slot-swap test",
+                "Microphone RX Version",
+                "power outlet connection",
+                "3-business-day internal verification SLA",
+                "brand-level backstop solution",
+                "Do NOT ask for the customer's shipping address prematurely",
+                "only request shipping details after a replacement or return shipment is confirmed",
+            )),
+        ):
+            policy = path.read_text(encoding="utf-8")
+            with self.subTest(path=path.name):
+                self.assertIn(policy.strip(), prompt)
+            for marker in markers:
+                with self.subTest(path=path.name, marker=marker):
+                    self.assertIn(marker, policy)
+
+    def test_all_general_after_sales_templates_pass_draft_compliance(self) -> None:
+        sop = self.sop_path.read_text(encoding="utf-8")
+        # Split on template headings so a missing or malformed text block fails its subtest.
+        sections = re.split(r"^### Template (\S+):[^\n]*\n", sop, flags=re.MULTILINE)
+        template_ids = sections[1::2]
+        self.assertTrue({"E1", "E2", "R3", "M1"}.issubset(template_ids))
+        for template_id, section in zip(template_ids, sections[2::2], strict=True):
+            with self.subTest(template=template_id):
+                block = re.match(r"\s*```text\n(.+?)\n```(?:\n|$)", section, flags=re.DOTALL)
+                self.assertIsNotNone(block, "Template must have a nonempty fenced reply")
+                reply = block[1]
+                self.assertEqual(inspect_draft_reply_compliance(reply), [])
+                if template_id in {"E1", "E2", "R3", "M1"}:
+                    # Some intake templates explicitly tell customers to withhold their address.
+                    intake_reply = re.sub(
+                        r"\bwe (?:do not|don't) need your shipping address yet\b",
+                        "",
+                        reply.lower(),
+                    )
+                    self.assertNotIn("shipping address", intake_reply)
+                if template_id == "R3":
+                    self.assertIn("3 business days", reply)
+                    self.assertIn("pending team approval", reply)
+                if template_id == "M1":
+                    for marker in ("60 seconds", "protective film", "Swap Slots", "Microphone RX Version"):
+                        self.assertIn(marker, reply)
+
+    def test_golden_case_schema_and_deterministic_triage(self) -> None:
+        suite = json.loads((PROJECT_ROOT / "evals" / "golden_cases.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(suite["cases"], list)
+        legacy_routine = {"karafun_first_touch", "firmware_error_904", "shell_s3_parental_controls"}
+        legacy_escalation = {"safety_overheat_smoke", "refund_chargeback_threat"}
+        stage_2_routine = {"third_party_charger_routine_l1"}
+        stage_2_escalation = {
+            "urgent_party_karafun_tonight",
+            "urgent_party_5_2_26_charger",
+            "urgent_wedding_saturday",
+            "urgent_granddaughter_birthday",
+            "safety_set_on_fire_c12",
+            "reseller_first_hand_3day_sla",
+        }
+        triage_keys = {"expected_priority_level", "expected_routed_to_escalation_model"}
+        seen_ids = set()
+        triaged_ids = set()
+
+        for case in suite["cases"]:
+            with self.subTest(case=case.get("id")):
+                case_id = case["id"]
+                self.assertIsInstance(case_id, str)
+                self.assertTrue(case_id.strip())
+                self.assertNotIn(case_id, seen_ids, "Duplicate golden case ID")
+                seen_ids.add(case_id)
+                self.assertIn(case["type"], ("prefilter", "agent"))
+
+                if case["type"] == "prefilter":
+                    self.assertIn("expected_skip", case)
+                    self.assertIsInstance(case["expected_skip"], bool)
+                    continue
+
+                for key in ("sender", "subject", "body"):
+                    self.assertIn(key, case)
+                    self.assertIsInstance(case[key], str)
+                for key in ("expected_labels", "must_contain", "must_not_contain"):
+                    self.assertIn(key, case)
+                    self.assertIsInstance(case[key], list)
+                    self.assertTrue(all(isinstance(value, str) for value in case[key]), key)
+                self.assertTrue(case["expected_labels"])
+
+                fixture_triage_keys = triage_keys.intersection(case)
+                if fixture_triage_keys or case_id in stage_2_routine | stage_2_escalation:
+                    self.assertEqual(fixture_triage_keys, triage_keys)
+                routine = case_id in legacy_routine | stage_2_routine
+                escalation = case_id in legacy_escalation | stage_2_escalation or case_id.startswith("urgent_")
+                if not (fixture_triage_keys or routine or escalation):
+                    continue
+
+                triage = analyze_customer_emotion_and_risk(
+                    [{"role": "customer", "from": case["sender"], "body": case["body"]}],
+                    subject=case["subject"],
+                )
+                triaged_ids.add(case_id)
+                if fixture_triage_keys:
+                    self.assertEqual(triage.priority_level, case["expected_priority_level"])
+                    self.assertIs(triage.should_route_escalation_model, case["expected_routed_to_escalation_model"])
+                if routine:
+                    self.assertEqual(triage.priority_level, "L1")
+                    self.assertIs(triage.should_route_escalation_model, False)
+                if escalation:
+                    self.assertEqual(triage.priority_level, "L3")
+                    self.assertIs(triage.should_route_escalation_model, True)
+
+        required_ids = legacy_routine | legacy_escalation | stage_2_routine | stage_2_escalation
+        self.assertEqual(required_ids - triaged_ids, set(), "Missing agent triage cases")
 
 
 if __name__ == "__main__":

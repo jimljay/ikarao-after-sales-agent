@@ -94,10 +94,12 @@ def customer_turn_bodies(turns: list[dict]) -> list[str]:
 
 SAFETY_ESCALATION_PATTERNS = [
     re.compile(
-        r"\b(smok(?:e|ed|es|ing)|burning|burnt smell|overheat\w*|spark(?:s|ed|ing)?|swollen battery|"
-        r"electric shock|caught fire)\b", re.I,
+        r"\b(?:smok(?:e|ed|es|ing)|burning|burnt smell|overheat\w*|spark(?:s|ed|ing)?|"
+        r"swollen battery|electric shock|(?:set\s+on\s+|caught\s+(?:on\s+)?|catch(?:ing)?\s+|on\s+)fire"
+        r"(?![\s-]+(?:tv|stick|os|tablets?|hd|cube)\b)|"
+        r"fire (?:risk|hazard)|flames?|melted|melting|exploded(?!\s+view)|exploding)\b", re.I,
     ),
-    re.compile(r"冒烟|起火|烧焦|发烫|鼓包|漏电|火花|过热"),
+    re.compile(r"冒烟|起火隐患|起火|着火|烧焦|烧毁|发烫|鼓包|漏电|冒火花|火花|过热"),
     re.compile(r"\b(?:dégag(?:e|é|er|eait)|émet(?:tait|tre)?|émis)\s+de la fumée\b", re.I),
 ]
 _ONE_STAR = r"(?:1|one)[- ]?star"
@@ -163,12 +165,32 @@ DISPUTE_RISK = "差评/拒付风险"
 REFUND_RISK = "退换货/退款诉求"
 USED_ITEM_RISK = "疑似二手/开封件"
 FOLLOW_UP_RISK = "多次排查/催办失信"
-_HIGH_RISK_TAGS = {SAFETY_RISK, DISPUTE_RISK, REFUND_RISK, USED_ITEM_RISK, FOLLOW_UP_RISK}
+EVENT_DEADLINE_RISK = "活动/送礼截止期"
+HARDWARE_DOA_RISK = "硬件DOA/严重故障"
+LOGISTICS_RISK = "物流异常/丢件"
+_HIGH_RISK_TAGS = {
+    SAFETY_RISK, DISPUTE_RISK, REFUND_RISK, USED_ITEM_RISK, FOLLOW_UP_RISK,
+    EVENT_DEADLINE_RISK, HARDWARE_DOA_RISK, LOGISTICS_RISK,
+}
+_L3_RISK_TAGS = _HIGH_RISK_TAGS - {REFUND_RISK}
+
+_NON_EVENT_PARTY = re.compile(r"\b(?:(?:third|3rd)[- ]?|(?:delivery|receiving)[- ])part(?:y|ies)\b", re.I)
+_WEEKDAY = (
+    r"mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
+)
+_MONTH = (
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
+    r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+_EVENT_DATE = (
+    rf"(?:{_WEEKDAY}|{_MONTH}|(?:the\s+)?\d{{1,2}}(?:st|nd|rd|th|[/-]\d{{1,2}}(?:[/-]\d{{2,4}})?)?|"
+    r"\d{4}-\d{2}-\d{2})"
+)
 _BUSINESS_RISK_PATTERNS = {
     SAFETY_RISK: SAFETY_ESCALATION_PATTERNS,
     DISPUTE_RISK: [LEGAL_DISPUTE_REVIEW, FRAUD_ACCUSATION],
     REFUND_RISK: REFUND_OR_REPLACEMENT,
-    "硬件DOA/严重故障": [re.compile(
+    HARDWARE_DOA_RISK: [re.compile(
         r"\b(?:dead on arrival|doa|won['’]t (?:turn on|power on|boot)|"
         r"(?:no|has no) power|does not (?:turn on|power on|boot)|"
         r"(?:the )?(?:problem|issue|fault) (?:still )?persists|completely dead)\b|到货即坏|无法开机", re.I,
@@ -179,13 +201,39 @@ _BUSINESS_RISK_PATTERNS = {
         r"(?:looks?|appears?) (?:like it (?:was|has been) |to (?:be|have been) )?(?:used|opened)|"
         r"(?:seal|packaging) (?:was |is )?(?:broken|opened|cut))\b|二手|已拆封", re.I,
     )],
-    "活动/送礼截止期": [re.compile(
-        r"\b(?:birthday party|weddings?|(?:birthday|christmas|holiday) (?:gift|present|event)|"
-        r"(?:need|needed) (?:it|this) (?:by|before)|gift (?:for|by)|upcoming (?:event|party))\b|婚礼|生日聚会",
-        re.I,
-    )],
+    EVENT_DEADLINE_RISK: [
+        re.compile(
+            r"\b(?:party\s+(?:tonight|tomorrow|(?:this|next)\s+\w+|coming up|planned)|"
+            rf"party\s+on\s+(?:{_EVENT_DATE}|(?:this|next)\s+\w+|the weekend|"
+            r"christmas|halloween|new year['’]?s)|"
+            r"(?:having|hosting|throwing|planning)\s+(?:(?:a|an|the|my|our|this|his|her|their)\s+)?"
+            r"(?:\w+\s+)?party|"
+            r"for\s+(?:a|my|our|the|this|her|his|their)\s+(?:\w+\s+)?party|"
+            r"(?:birthday|bday|b-day|karaoke|holiday|weekend|graduation|pool|christmas|xmas|"
+            r"new year['’]?s|halloween|block|house|summer|upcoming)\s+part(?:y|ies))\b"
+            r"(?!\s+speakers?\b)", re.I,
+        ),
+        re.compile(
+            r"\b(?:as a gift|gift (?:for|by)|(?:birthday|christmas|holiday) (?:gift|present|event)|"
+            r"present for (?:my|her|his|their|a|our)|upcoming event|weddings?)\b|婚礼|生日聚会|派对|生日礼物|急用",
+            re.I,
+        ),
+        re.compile(
+            r"\b(?:(?:granddaughter|grandson|daughter|son|wife|husband|girlfriend|boyfriend|"
+            r"friend|partner|kid|child|mom|mum|dad|mother|father|sister|brother|niece|nephew)"
+            r"(?:['’]?s)?\s+birthday|"
+            r"for\s+(?:a|my|his|her|their|our)\s+(?:\d+(?:st|nd|rd|th)\s+)?birthday|"
+            r"birthday\s+(?:is\s+(?:tomorrow|today|this|next|coming|on)|"
+            r"coming\s+up|tonight|tomorrow|this\s+\w+|next\s+\w+))\b", re.I,
+        ),
+        re.compile(
+            r"\bneed(?:ed)?\s+(?:(?:it|this)\s+(?:by|before)|"
+            r"(?:it|this|to\s+use\s+(?:it|this)|the\s+\w+)\s+(?:by|before|for)\s+"
+            rf"(?:tomorrow|tonight|(?:this|next|the)\s+\w+|{_EVENT_DATE}|that\s+date))\b", re.I,
+        ),
+    ],
     FOLLOW_UP_RISK: [REPEATED_TROUBLE],
-    "物流异常/丢件": [re.compile(
+    LOGISTICS_RISK: [re.compile(
         r"\b(?:(?:lost|missing|undelivered) (?:parcel|package|replacement|shipment)|"
         r"(?:parcel|package|replacement|order|shipment) (?:is |was |got )?(?:lost|missing)|"
         r"(?:never|has(?:n['’]t| not)) arrived|(?:not|never) received|"
@@ -208,6 +256,7 @@ class CustomerTriage:
     customer_turn_count: int
     should_route_escalation_model: bool
     escalation_reasons: list[str]
+    priority_level: Literal["L1", "L2", "L3"] = "L1"
 
 
 def analyze_customer_emotion_and_risk(
@@ -220,10 +269,11 @@ def analyze_customer_emotion_and_risk(
     subject_text = clean_customer_text(subject, strip_signature=False)
     text = "\n\n".join([subject_text, *customer_texts])
     safety_text = "\n\n".join(clean_customer_text(body, strip_signature=False) for body in [subject, *bodies])
+    risk_texts = {SAFETY_RISK: safety_text, EVENT_DEADLINE_RISK: _NON_EVENT_PARTY.sub(" / ", text)}
     repeated_follow_up = sum(bool(FOLLOW_UP.search(body)) for body in customer_texts) >= 2
     risks = [
         tag for tag, patterns in _BUSINESS_RISK_PATTERNS.items()
-        if any(pattern.search(safety_text if tag == SAFETY_RISK else text) for pattern in patterns)
+        if any(pattern.search(risk_texts.get(tag, text)) for pattern in patterns)
         or (tag == FOLLOW_UP_RISK and repeated_follow_up)
     ]
 
@@ -233,12 +283,19 @@ def analyze_customer_emotion_and_risk(
     if repeated_follow_up:
         pressure.append("repeated follow-ups")
     level = "E3" if severe else "E2" if pressure else "E1"
+    if level == "E3" or _L3_RISK_TAGS.intersection(risks):
+        priority = "L3"
+    elif level == "E2" or REFUND_RISK in risks or len(bodies) >= 3:
+        priority = "L2"
+    else:
+        priority = "L1"
     reasons = [f"客户情绪 {level}"] if level != "E1" else []
     if len(bodies) >= 3:
         reasons.append("客户来信达到 3 轮")
     reasons.extend(tag for tag in risks if tag in _HIGH_RISK_TAGS)
     return CustomerTriage(
-        level, risks, list(dict.fromkeys(severe + pressure)), len(bodies), bool(reasons), reasons,
+        level, risks, list(dict.fromkeys(severe + pressure)), len(bodies), priority != "L1", reasons,
+        priority_level=priority,
     )
 
 
@@ -384,6 +441,46 @@ _NEGATED_ACTION = re.compile(
     r"\b(?:not|never|cannot|can['’]t|won['’]t|don['’]t|doesn['’]t|unable to|kein\w*|nicht|"
     r"no|nunca|non|jamais|pas)\b[^,;.!?\n]{0,40}$", re.I,
 )
+_RESELLER = (
+    r"(?:(?:un)?authori[sz]ed\s+)?(?:dealers?|distributors?|resellers?|retailers?|"
+    r"(?:marketplace\s+)?sellers?)|"
+    r"(?:third|3rd)[- ]party sellers?"
+)
+_RESELLER_MENTION = re.compile(rf"\b(?:{_RESELLER})\b", re.I)
+_RESELLER_TARGET = rf"(?:(?:the|your|a|an|that)\s+)?(?:(?:local|original|selling)\s+)?(?:{_RESELLER})"
+_RESELLER_REFERRAL = re.compile(
+    r"(?:^|,\s+|\b(?:then|please|kindly|"
+    r"you\s+(?:should|must|can|could|may|need to|have to|will need to)|you['’]ll (?:need|have) to|"
+    r"(?:recommend|suggest|advise|ask)(?:\s+(?:that you|you(?: to)?))?)\s+)"
+    r"(?P<action>contact(?:ing)?|reach(?:ing)? out to|go(?:ing)? back to|return(?:ing)? to)\s+"
+    rf"(?:(?P<direct>{_RESELLER_TARGET})|their (?:customer )?(?:support|service)(?: team)?)\b",
+    re.I,
+)
+_LOCALIZED_RESELLER_REFERRAL = re.compile(
+    r"(?:^|,\s+)(?:"
+    r"(?:(?:veuillez|merci de) )?contact(?:er|ez) (?:votre|le) (?:revendeur|vendeur|distributeur)|"
+    r"(?:bitte )?(?:kontaktieren Sie|wenden Sie sich an) (?:Ihren|den) (?:Händler|Verkäufer)|"
+    r"(?:por favor,? )?(?:contact(?:e|a)(?: con| a)?|póngase en contacto con) (?:su|el) "
+    r"(?:vendedor|distribuidor|revendedor)|"
+    r"(?:(?:la preghiamo di|si prega di) )?(?:contatt(?:i|a|are)|si rivolga a) (?:il suo|il) "
+    r"(?:rivenditore|venditore|distributore))\b",
+    re.I,
+)
+_RESELLER_PURCHASE = (
+    rf"\b(?:purchas(?:e[ds]?|ing)|bought|buy|ordered)\b[^,;.!?]{{0,35}}"
+    rf"\b(?:from|through|via)\s+{_RESELLER_TARGET}\b"
+)
+_SUPPORT_REFUSAL = (
+    r"\bwe\s+(?:cannot|can['’]t|won['’]t|(?:can|will) not|are (?:unable|not able) to)\s+"
+    r"(?:help|assist|support|(?:offer|provide|honou?r)\s+(?:(?:any|a|our|the|your)\s+)?"
+    r"(?:support|assistance|warrant(?:y|ies)))\b"
+)
+_RESELLER_SUPPORT_REFUSAL = re.compile(
+    rf"(?P<refusal_first>{_SUPPORT_REFUSAL})[^,;.!?]*\b(?:because|since|as|if)\b[^,;.!?]*{_RESELLER_PURCHASE}|"
+    rf"\b(?:because|since|as|if)\b[^,;.!?]*{_RESELLER_PURCHASE}[^,;.!?]*,\s*"
+    rf"(?P<refusal_last>{_SUPPORT_REFUSAL})",
+    re.I,
+)
 _UNCONFIRMED_ACTION = re.compile(
     r"\b(?:(?:check\w*|verif\w*|confirm\w*|determin\w*)\s+(?:whether|if)|"
     r"(?:vérifi\w*|confirm\w*)\s+si|(?:prüf\w*|überprüf\w*)\s*,?\s*ob|"
@@ -420,6 +517,22 @@ def _has_review_incentive(sentences: list[str]) -> bool:
     return False
 
 
+def _has_reseller_deflection(clauses: list[str]) -> bool:
+    for clause in clauses:
+        if any(
+            not _NEGATED_ACTION.search(clause[:match.start(match.lastgroup)])
+            for match in _RESELLER_SUPPORT_REFUSAL.finditer(clause)
+        ):
+            return True
+        if _LOCALIZED_RESELLER_REFERRAL.search(clause) or any(
+            not _NEGATED_ACTION.search(clause[:match.start("action")])
+            and (match["direct"] or _RESELLER_MENTION.search(clause))
+            for match in _RESELLER_REFERRAL.finditer(clause)
+        ):
+            return True
+    return False
+
+
 def inspect_draft_reply_compliance(draft_reply: str) -> list[str]:
     _, text = split_internal_note(draft_reply or "")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -428,6 +541,8 @@ def inspect_draft_reply_compliance(draft_reply: str) -> list[str]:
     violations = []
     if _has_review_incentive(sentences):
         violations.append("草稿合规红线：以退款、折扣、礼品、换机或其他利益换取删除或修改评价")
+    if _has_reseller_deflection(clauses):
+        violations.append("草稿合规红线：将客户推回经销商，或以经销渠道为由拒绝提供支持")
     if any(
         not _NEGATED_ACTION.search(clause[max(0, match.start() - 55):match.start()])
         for clause in clauses for match in _OFF_PLATFORM_PAYOUT.finditer(clause)

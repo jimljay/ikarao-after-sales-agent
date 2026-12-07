@@ -569,6 +569,7 @@ class AfterSalesAgentRunner:
         pre_check = (
             "[DETERMINISTIC TRIAGE PRE-CHECK]\n"
             f"Emotion Level: {triage.emotion_level}\n"
+            f"Priority Level: {triage.priority_level}\n"
             f"Business Risks: {', '.join(triage.business_risks) or 'none'}\n"
             f"Customer Turn Count: {triage.customer_turn_count}\n"
         )
@@ -777,6 +778,7 @@ class AfterSalesAgentRunner:
         guarded["llm_provider"] = llm_provider
         guarded["llm_model"] = llm_model
         guarded["emotion_level"] = triage.emotion_level
+        guarded["priority_level"] = triage.priority_level
         guarded["business_risks"] = triage.business_risks
         guarded["routed_to_escalation_model"] = routed_to_escalation_model
         guarded["lingxing_mode"] = self.settings.lingxing_mode

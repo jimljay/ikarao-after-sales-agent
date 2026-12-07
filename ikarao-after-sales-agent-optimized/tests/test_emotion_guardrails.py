@@ -12,6 +12,7 @@ from app.agent_runner import SAFETY_HOLDING_REPLIES, AfterSalesAgentRunner, appl
 from app.config import Settings
 from app.emotion_guardrails import (
     LEGAL_DISPUTE_REVIEW,
+    SAFETY_RISK,
     analyze_customer_emotion_and_risk,
     clean_customer_text,
     has_risk_escalation_signal,
@@ -135,7 +136,91 @@ class TestCustomerTriage(unittest.TestCase):
         self.assertEqual(result.emotion_level, "E1")
         self.assertEqual(result.business_risks, ["硬件DOA/严重故障", "活动/送礼截止期"])
         self.assertEqual(result.customer_turn_count, 1)
+        self.assertEqual(result.priority_level, "L3")
+        self.assertTrue(result.should_route_escalation_model)
+
+    def test_priority_levels_for_calm_customers(self):
+        for body, priority, should_route in (
+            ("How do I find the serial number?", "L1", False),
+            ("I would like to request a refund.", "L2", True),
+            ("The unit was dead on arrival.", "L3", True),
+        ):
+            with self.subTest(body=body):
+                result = analyze_customer_emotion_and_risk([customer(body)])
+                self.assertEqual(result.emotion_level, "E1")
+                self.assertEqual(result.priority_level, priority)
+                self.assertEqual(result.should_route_escalation_model, should_route)
+
+    def test_c12_safety_keywords_trigger_l3_and_guardrails(self):
+        for body in (
+            "The speaker is on fire.",
+            "The charger set on fire.",
+            "The speaker caught on fire.",
+            "The speaker might catch fire.",
+            "I was using KaraFun on Fire TV when the speaker caught on fire.",
+            "I am concerned about a fire risk.",
+            "The charging port melted.",
+            "I saw flames coming from the speaker.",
+            "充电器着火了。",
+            "这个设备有起火隐患。",
+        ):
+            with self.subTest(body=body):
+                result = analyze_customer_emotion_and_risk([customer(body)])
+                self.assertIn("安全隐患(火花/过热/冒烟)", result.business_risks)
+                self.assertEqual(result.priority_level, "L3")
+                self.assertTrue(result.should_route_escalation_model)
+                guarded = apply_safety_guardrails(READY, body)
+                self.assertEqual(guarded["status_label"], "AI-Escalation")
+                self.assertIn("安全异常", guarded["internal_summary"])
+
+    def test_fire_product_names_stay_l1_and_draft_ready(self):
+        for product in ("Fire TV", "Fire Stick", "Fire OS", "Fire tablet", "Fire HD", "Fire Cube"):
+            with self.subTest(product=product):
+                body = f"Can I use KaraFun on {product}?"
+                result = analyze_customer_emotion_and_risk([customer(body)])
+                self.assertNotIn(SAFETY_RISK, result.business_risks)
+                self.assertEqual(result.priority_level, "L1")
+                self.assertFalse(result.should_route_escalation_model)
+                self.assertEqual(apply_safety_guardrails(READY, body)["status_label"], "AI-Draft-Ready")
+
+    def test_exploded_view_diagrams_are_not_a_safety_risk(self):
+        body = "Could you share the exploded view diagrams for this speaker?"
+        result = analyze_customer_emotion_and_risk([customer(body)])
+        self.assertNotIn("安全隐患(火花/过热/冒烟)", result.business_risks)
+        self.assertEqual(result.priority_level, "L1")
         self.assertFalse(result.should_route_escalation_model)
+        self.assertEqual(apply_safety_guardrails(READY, body)["status_label"], "AI-Draft-Ready")
+
+    def test_event_gift_and_deadline_phrases_trigger_l3(self):
+        for body in (
+            "I have a party tonight.",
+            "My girlfriends birthday party is this Friday.",
+            "I have a wedding coming up on Saturday.",
+            "This is for my granddaughters birthday.",
+            "The speaker is for his 50th bday party.",
+            "I'm having a party on 5/2/26.",
+            "I bought this as a gift.",
+            "I need it by Friday.",
+        ):
+            with self.subTest(body=body):
+                result = analyze_customer_emotion_and_risk([customer(body)])
+                self.assertIn("活动/送礼截止期", result.business_risks)
+                self.assertEqual(result.priority_level, "L3")
+                self.assertTrue(result.should_route_escalation_model)
+
+    def test_party_in_product_and_seller_descriptions_stays_l1(self):
+        for body in (
+            "Can I use a third-party charger?",
+            "I ordered from a third party seller.",
+            "The adapter is from a 3rd party.",
+            "How do I set up my smart party speaker?",
+            "I have a Bluetooth Speaker for Party.",
+        ):
+            with self.subTest(body=body):
+                result = analyze_customer_emotion_and_risk([customer(body)])
+                self.assertNotIn("活动/送礼截止期", result.business_risks)
+                self.assertEqual(result.priority_level, "L1")
+                self.assertFalse(result.should_route_escalation_model)
 
     def test_threats_and_severe_language_are_e3(self):
         for text in (
@@ -262,6 +347,47 @@ class TestCustomerTriage(unittest.TestCase):
 
 
 class TestDraftCompliance(unittest.TestCase):
+    def test_reseller_referrals_and_support_refusals_are_flagged(self):
+        for draft in (
+            "Since you purchased from a distributor, we suggest contacting their customer support team.",
+            "We recommend contacting the local dealer where you bought it.",
+            "Please contact the authorized dealer.",
+            "Please contact an unauthorized reseller.",
+            "Please contact your local authorized reseller.",
+            "Please contact the seller you purchased from for warranty support.",
+            "Veuillez contacter votre revendeur.",
+            "Bitte kontaktieren Sie Ihren Händler.",
+            "Contacte con su vendedor.",
+            "Contatti il suo rivenditore.",
+            "We cannot assist you because you purchased from an authorized dealer.",
+            "Since you purchased from an unauthorized dealer, we cannot assist you.",
+            "We cannot assist you because you purchased from an authorised retailer.",
+        ):
+            with self.subTest(draft=draft):
+                self.assertIn(
+                    "草稿合规红线：将客户推回经销商，或以经销渠道为由拒绝提供支持",
+                    inspect_draft_reply_compliance(draft),
+                )
+
+    def test_reseller_proof_of_purchase_requests_pass(self):
+        for seller in ("the retailer", "the dealer", "the retailer/dealer", "an authorized dealer", "the seller"):
+            with self.subTest(seller=seller):
+                draft = (
+                    f"Please share your device SN and proof of purchase from {seller} "
+                    "so our team can verify within 3 business days."
+                )
+                self.assertEqual(inspect_draft_reply_compliance(draft), [])
+
+    def test_localized_reseller_proof_of_purchase_and_serial_requests_pass(self):
+        for draft in (
+            "Veuillez nous envoyer le numéro de série et la preuve d’achat de votre revendeur.",
+            "Bitte senden Sie uns die Seriennummer und den Kaufbeleg Ihres Händlers.",
+            "Envíenos el número de serie y el comprobante de compra de su vendedor.",
+            "Ci invii il numero di serie e la prova di acquisto del suo rivenditore.",
+        ):
+            with self.subTest(draft=draft):
+                self.assertEqual(inspect_draft_reply_compliance(draft), [])
+
     def test_review_incentives_in_five_languages_are_flagged(self):
         for text in (
             "We can send you a gift card if you take your review down.",
@@ -552,32 +678,52 @@ class TestDualTierRouting(unittest.IsolatedAsyncioTestCase):
         result = await self.runner.process_ticket({"turns": [customer("How do I find the serial number?")]})
         self.assertEqual(result["llm_model"], "deepseek-chat")
         self.assertEqual(result["emotion_level"], "E1")
+        self.assertEqual(result["priority_level"], "L1")
         self.assertEqual(result["business_risks"], [])
         self.assertFalse(result["routed_to_escalation_model"])
         self.escalation.generate_with_tools.assert_not_awaited()
         prompt = self.primary.generate_with_tools.call_args.kwargs["user_prompt"]
-        self.assertIn("[DETERMINISTIC TRIAGE PRE-CHECK]", prompt)
+        self.assertIn("[DETERMINISTIC TRIAGE PRE-CHECK]\nEmotion Level: E1\nPriority Level: L1\n", prompt)
         self.assertIn("Customer Turn Count: 1", prompt)
 
+    async def test_routine_software_tickets_stay_on_primary(self):
+        for body in (
+            "The app is showing Error 904.",
+            "How do I install the OTA update?",
+            "Can you help with KaraFun activation?",
+        ):
+            with self.subTest(body=body):
+                result = await self.runner.process_ticket({"turns": [customer(body)]})
+                self.assertEqual(result["emotion_level"], "E1")
+                self.assertEqual(result["priority_level"], "L1")
+                self.assertFalse(result["routed_to_escalation_model"])
+                self.assertEqual(result["llm_model"], "deepseek-chat")
+        self.escalation.generate_with_tools.assert_not_awaited()
+
     async def test_each_elevated_path_uses_escalation(self):
-        for turns, subject, level, status, tag in (
-            ([customer("I'm frustrated.")], "", "E2", "AI-Draft-Ready", None),
-            ([customer("Hello")], "Official complaint", "E3", "AI-Escalation", "差评/拒付风险"),
+        for turns, subject, level, priority, status, tag in (
+            ([customer("I'm frustrated.")], "", "E2", "L2", "AI-Draft-Ready", None),
+            ([customer("Hello")], "Official complaint", "E3", "L3", "AI-Escalation", "差评/拒付风险"),
             ([customer("Hello"), customer("Adding my order number."), customer("Here's a photo.")],
-             "", "E1", "AI-Draft-Ready", None),
-            ([customer("It arrived unsealed.")], "", "E1", "AI-Draft-Ready", "疑似二手/开封件"),
+             "", "E1", "L2", "AI-Draft-Ready", None),
+            ([customer("It arrived unsealed.")], "", "E1", "L3", "AI-Draft-Ready", "疑似二手/开封件"),
             ([customer("My replacement never arrived."), customer("Any update?")],
-             "", "E2", "AI-Escalation", "多次排查/催办失信"),
+             "", "E2", "L3", "AI-Escalation", "多次排查/催办失信"),
         ):
             with self.subTest(turns=turns, subject=subject):
                 result = await self.runner.process_ticket({"turns": turns, "subject": subject})
                 self.assertEqual(result["llm_model"], "deepseek-reasoner")
                 self.assertTrue(result["routed_to_escalation_model"])
                 self.assertEqual(result["emotion_level"], level)
+                self.assertEqual(result["priority_level"], priority)
                 self.assertEqual(result["status_label"], status)
                 if tag:
                     self.assertIn(tag, result["business_risks"])
                 prompt = self.escalation.generate_with_tools.call_args.kwargs["user_prompt"]
+                self.assertIn(
+                    f"[DETERMINISTIC TRIAGE PRE-CHECK]\nEmotion Level: {level}\nPriority Level: {priority}\n",
+                    prompt,
+                )
                 self.assertIn("pending human review", prompt)
         self.primary.generate_with_tools.assert_not_awaited()
 
