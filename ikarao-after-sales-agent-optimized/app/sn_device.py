@@ -64,6 +64,19 @@ def normalize_label(line):
 
 def reading_parts(row):
     """Use individual serial scores without promoting the rest of a weak OCR result."""
+    if row.get('barcode_conflict'):
+        yield {**row,'confidence':None}
+        return
+    code=row.get('verified_code128')
+    idx=row.get('barcode_line')
+    lines=row.get('text','').split('\n') if code else []
+    if (code and BARE_SERIAL.fullmatch(code) and row.get('kind')=='image' and
+            isinstance(idx,int) and 0<=idx<len(lines) and lines[idx]=='SN: '+code):
+        # Supply the corroborated line first for candidate de-duplication. This is
+        # a checksum + exact visual text match, not a made-up numeric OCR score.
+        yield {**row,'text':'SN: '+code,'code128_match':True}
+        lines[idx]=''
+        row={**row,'text':'\n'.join(lines)}
     if not row.get('sn_scores') or row.get('engine') not in {'apple-vision','tesseract'}:
         if row.get('engine') in {'apple-vision','tesseract'}:
             row={**row,'text':'\n'.join(normalize_label(line) for line in row['text'].split('\n'))}
@@ -102,6 +115,8 @@ def reliability(row):
     # DOCX/XLSX extraction can mix typed text and unscored OCR from embedded images.
     if row.get('engine') in {'text','pdf-text','xlsx-text','docx-text'} and not row.get('embedded_images_read'):
         return 'text'
+    if row.get('code128_match'):
+        return 'high_confidence_ocr'
     confidence=row.get('confidence')
     if type(confidence) in (int,float) and .85 <= confidence <= 1:
         return 'high_confidence_ocr'

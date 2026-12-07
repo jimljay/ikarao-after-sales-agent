@@ -18,7 +18,7 @@ from xml.etree import ElementTree as ET
 MAX_PAGES=80
 MAX_CHARS=160000
 ENGINE='document-ocr-v1'
-IMAGE_ENGINE='image-sn-v3'
+IMAGE_ENGINE='image-sn-v4'
 _compile_lock=threading.Lock()
 
 class DocumentError(ValueError):pass
@@ -179,6 +179,83 @@ def ocr_image(data):
     rows=json.loads(result.stdout)
     return _ocr_result(rows,'apple-vision')
 
+def _printed_serial(strip):
+    """Read only the line under the code; never trust a bare order barcode."""
+    from PIL import Image
+    buf=io.BytesIO()
+    strip.resize((strip.width*2,strip.height*2),Image.Resampling.BICUBIC).save(buf,format='PNG')
+    executable=shutil.which('tesseract')
+    if not executable:
+        return ocr_image(buf.getvalue())['text'] if platform.system()=='Darwin' else ''
+    result=subprocess.run([executable,'stdin','stdout','-l','eng','--psm','6'],
+                          input=buf.getvalue(),capture_output=True,timeout=5)
+    return result.stdout.decode('utf8','replace') if not result.returncode else ''
+
+
+def _barcode_label(image, *, decoded=None):
+    """Bounded Code 128 search. Require checksum, device format and matching printed SN."""
+    import zxingcpp as zx
+    from PIL import Image,ImageOps
+    from app.sn_device import BARE_SERIAL
+    gray=ImageOps.grayscale(image)
+    gray.thumbnail((1024,1024),Image.Resampling.LANCZOS)
+    if max(gray.size)<180:return None
+    found=set() if decoded is None else decoded
+    candidate=None
+    for angle in (0,-18,18,-36,36):
+        # ZXing also scans quarter turns. The five offsets cover arbitrary roll.
+        frame=gray.rotate(angle,expand=True,resample=Image.Resampling.BILINEAR,fillcolor=255) if angle else gray
+        for item in zx.read_barcodes(frame,formats=zx.BarcodeFormat.Code128):
+            if not item.valid or not BARE_SERIAL.fullmatch(item.text) or sum(ch.isdigit() for ch in item.text)<8:
+                continue
+            found.add(item.text)
+            if len(found)>1:return None
+            # Prefer the scan spanning the most barcode rows (least remaining tilt).
+            p=item.position
+            height=abs(p.bottom_left.y-p.top_left.y)+abs(p.bottom_left.x-p.top_left.x)
+            if candidate is None or height>candidate[0]:
+                candidate=(height,item.text,frame,item.rotation)
+    if not candidate:return None
+    _,token,frame,rotation=candidate
+    upright=frame.rotate(rotation,expand=True,fillcolor=255) if rotation else frame
+    for item in zx.read_barcodes(upright,formats=zx.BarcodeFormat.Code128):
+        if not item.valid or item.text!=token or item.rotation!=0:continue
+        p=item.position
+        left=min(p.top_left.x,p.bottom_left.x)
+        right=max(p.top_right.x,p.bottom_right.x)
+        width=right-left
+        bottom=max(p.bottom_left.y,p.bottom_right.y)
+        if width<100 or bottom>=upright.height-5:continue
+        strip=upright.crop((max(0,left-round(.05*width)),bottom,
+                            min(upright.width,right+round(.05*width)),min(upright.height,bottom+round(.135*width))))
+        printed=_printed_serial(strip)
+        for line in printed.splitlines():
+            match=re.search(r'(?i:\b(?:S\s*/?\s*N|Serial\s*(?:Number|No\.?))|序列[号號])\s*[:：#]?\s*'
+                            r'([a-zA-Z0-9-]+)(?![a-zA-Z0-9-])',line)
+            if match and match[1]==token:return token
+        break
+    return None
+
+
+def _with_barcode(image,reading):
+    from app.sn_device import matches
+    decoded=set()
+    try:
+        token=_barcode_label(image,decoded=decoded)
+    except (ImportError,RuntimeError,OSError,ValueError,subprocess.TimeoutExpired,DocumentError):
+        token=None
+    if not decoded:return reading
+    existing={m[0] for m in matches(reading['text'],complete=True)}
+    if len(decoded)>1 or existing-decoded:
+        # A conflicting code must not become the single selected device.
+        return {**reading,'barcode_conflict':True,'sn_scores':{}}
+    if not token:return reading
+    line='SN: '+token
+    index=str(reading['text'].count('\n')+1)
+    return {**reading,'text':_bounded(reading['text']+'\n'+line),
+            'sn_scores':{**reading.get('sn_scores',{}),index:None},'verified_code128':token}
+
+
 def _zip_safe(data):
     archive=zipfile.ZipFile(io.BytesIO(data))
     if len(archive.infolist())>3000 or sum(x.file_size for x in archive.infolist())>100*1024*1024:
@@ -195,7 +272,13 @@ def read_document(data,filename,mime):
             if count>MAX_PAGES:raise DocumentError('图片帧数超过完整识别上限。')
             frames=[]
             for frame in ImageSequence.Iterator(image):
-                out=io.BytesIO();frame.convert('RGB').save(out,format='PNG');frames.append(ocr_image(out.getvalue()))
+                out=io.BytesIO();frame.convert('RGB').save(out,format='PNG')
+                reading=ocr_image(out.getvalue())
+                # Phone JPEGs can carry an auxiliary depth/HDR plane (MPO).
+                # Decode the primary photo once; never search a depth map or animation.
+                if count==1 or (image.format=='MPO' and not frames):
+                    reading=_with_barcode(frame,reading)
+                frames.append(reading)
         if any(f.get('confidence') is not None and f['confidence']<0.35 and not f.get('sn_scores') for f in frames):
             raise DocumentError('图片文字识别可信度过低，请人工核对。')
         result={'text':_bounded('\n\n'.join(f['text'] for f in frames)),
@@ -206,6 +289,10 @@ def read_document(data,filename,mime):
             for index,score in frame.get('sn_scores',{}).items():
                 result['sn_scores'][str(offset+int(index))]=score
             offset+=frame['text'].count('\n')+2
+        if frames[0].get('verified_code128'):
+            result['barcode_line']=frames[0]['text'].count('\n')
+        for key in ('verified_code128','barcode_conflict'):
+            if frames[0].get(key):result[key]=frames[0][key]
         result['image_engine']=IMAGE_ENGINE
         return {**result,'kind':'image','unit':'frame','pages':count,'pages_read':count,'status':'read',
                 'limitations':'OCR 仅识别文字，未判断设备外观或故障画面。' if not result['text'] else 'OCR 识别文字仍需核对；不代表已完成设备画面诊断。'}
@@ -384,7 +471,7 @@ def _local_photos(archive,view,latest,readings):
     """Upgrade only images attached to this message using previously stored originals."""
     import base64,zlib
     from app.review_attachments import cached_attachment,file_parts,MAX_BYTES
-    from app.sn_device import reliability, matches
+    from app.sn_device import reliability, matches, reading_parts
     tid=view['thread_id'];mid=latest.get('id')
     if not mid:return []
     by_key={file_key(row):row for row in readings}
@@ -394,8 +481,9 @@ def _local_photos(archive,view,latest,readings):
         if not item.get('mime_type','').startswith('image/'):continue
         row=by_key.get((mid,index,name),{})
         if (row.get('image_engine')==IMAGE_ENGINE or
-                row.get('status')=='read' and reliability(row)!='needs_review'
-                and any(matches(row.get('text',''),complete=True))):
+                row.get('status')=='read' and row.get('text') and any(
+                    reliability(part)!='needs_review' and any(matches(part['text'],complete=True))
+                    for part in reading_parts(row))):
             continue
         value=cached_attachment(archive.mailbox,tid,mid,index)
         if not value:

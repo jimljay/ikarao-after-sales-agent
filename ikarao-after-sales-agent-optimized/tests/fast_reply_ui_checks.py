@@ -396,6 +396,39 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     assert editor.input_value()=='Keep my draft during preview.' and count('/send')==0
     assert not page.evaluate("fixture.calls.some(c=>c.path.includes('/rewrite')||c.method==='PUT'||c.path.includes('/retry-attachments'))")
     checks.append('A selected image preview revalidates only the current profile, without rewriting, overwriting, or retrying the attachment')
+    # Two different customers, same model and filename. Old-format labels
+    # have a padded model code, and the final digit must fit without scrolling.
+    long_serial='BKX01'+'9876543000007'
+    page.evaluate("""serial=>{
+      const v=fixture.inbox[3],mid=v.thread.latest_customer_message_id;
+      v.thread.subject='Label photo';v.thread.turns[0].attachments=[{filename:'screen.jpeg',mime_type:'image/jpeg'}];
+      v.readings=[{message_id:mid,index:0,filename:'screen.jpeg',status:'read',used_for_draft:false}];
+      v.inquiry={latest_message_id:mid,models:['Break X1'],resolution_status:'resolved',sn_color:'黑色'};
+      v.body='Stored reply for the label photo.';
+      v.profile={summary_scope:'current_inquiry',product_summary:{serial_number:serial},product_summary_sources:{
+        serial_number:{thread_id:'case04',message_id:mid,attachment:'screen.jpeg',method:'attachment_ocr',
+                       reading_status:'read',reading_reliability:'high_confidence_ocr'}}};
+      return load()
+    }""",long_serial)
+    for width in (1440,1280,900,390):
+        page.set_viewport_size({'width':width,'height':900})
+        for tid,expected in [('case04',long_serial),('case03','BKX1z90123458')]:
+            page.evaluate("id=>openRow(id)",tid);ready(tid)
+            page.wait_for_function("n=>document.querySelector('.serial-field dd')?.textContent===n",arg=expected)
+            assert serial.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+            assert page.locator('#consultation-models').inner_text()=='Break X1'
+            assert '黑色' not in page.locator('#customer-profile-panel').inner_text()
+            if tid=='case04':
+                assert editor.input_value()=='Stored reply for the label photo.'
+                if width==1280:page.screenshot(path=str(out/'long-label-view.png'))
+            page.locator('#customer-edit').click()
+            field=page.locator('#customer-serial_number')
+            assert field.input_value()==expected and field.evaluate('e=>e.scrollWidth<=e.clientWidth+1'),(width,tid)
+            assert page.locator('#customer-edit-form input').count()==5
+            if tid=='case04' and width==1280:page.screenshot(path=str(out/'long-label-edit.png'))
+            page.locator('#customer-edit-cancel').click()
+    assert not page.evaluate("fixture.calls.some(c=>c.method==='PUT'||c.path.endsWith('/send')||c.path.includes('/rewrite'))")
+    checks.append('Padded 18-character label and mixed-case About serial stay distinct and fully visible in view/edit at 1440, 1280, 900 and 390')
     assert not errors,errors
     # Keep the artifact useful on opening without a hash.
     path.write_text(html.replace("location.hash==='#attachments'","!location.hash||location.hash==='#attachments'"))

@@ -191,3 +191,74 @@ class SerialPhoto(unittest.TestCase):
         self.assertEqual(ctx['attachment_readings'][0]['sn_scores'],{'0':.94})
         self.gmail.read_review_thread.assert_not_called()
         self.gmail.send_review_snapshot.assert_not_called()
+
+    @staticmethod
+    def barcode_photo(token,angle):
+        import zxingcpp as zx
+        code=zx.create_barcode(token,zx.BarcodeFormat.Code128).to_image(scale=3)
+        bars=Image.frombytes('L',(code.shape[1],code.shape[0]),bytes(code))
+        page=Image.new('L',(880,560),255)
+        page.paste(bars,(100,170))
+        ImageDraw.Draw(page).text((140,334),'SN: '+token,fill=0,font=ImageFont.load_default(size=28))
+        return page.rotate(angle,expand=True,fillcolor=20,resample=Image.Resampling.BICUBIC)
+
+    def test_machine_barcode_must_match_printed_text_including_case_and_zeros(self):
+        from app.sn_device import trusted_readings
+        token='GDS02a123456789001'
+        for angle in (0,72,-108,161):
+            image=self.barcode_photo(token,angle)
+            with patch.object(docs,'_printed_serial',return_value='SN: '+token):
+                self.assertEqual(docs._barcode_label(image),token)
+        for label in ('Order: '+token,token,'SN: '+token.upper(),'SN: '+token.replace('02','2'),''):
+            with patch.object(docs,'_printed_serial',return_value=label):
+                self.assertIsNone(docs._barcode_label(image))
+        with patch.object(docs,'_printed_serial',return_value='SN: '+token):
+            row=docs._with_barcode(image,dict(text='SN: BKX012345678910',confidence=.98,engine='tesseract'))
+        self.assertTrue(row['barcode_conflict'])
+        self.assertFalse(list(trusted_readings({'attachment_readings':[dict(row,status='read',message_id='m')]},'m')))
+
+    def test_conflicting_print_cannot_fall_back_to_trusted_full_page_ocr(self):
+        from app.sn_device import trusted_readings
+        image=self.barcode_photo('GDS02a123456789001',72)
+        printed='SN: GDS02a123456789002'
+        with patch.object(docs,'_printed_serial',return_value=printed):
+            row=docs._with_barcode(image,dict(text=printed,confidence=.99,engine='tesseract',
+                                             kind='image',status='read',message_id='m',sn_scores={'0':.99}))
+        self.assertTrue(row['barcode_conflict'])
+        self.assertFalse(list(trusted_readings({'attachment_readings':[row]},'m')))
+
+    def test_v3_empty_reading_to_rotated_barcode_profile_and_draft(self):
+        import io
+        import base64
+        from app.sn_device import attachment_facts
+        token='BKX019876543210002'
+        file=self.fixture(text='My Break X1 shuts down. Here is the label.')
+        buf=io.BytesIO()
+        self.barcode_photo(token,108).convert('RGB').save(buf,format='MPO',save_all=True,
+            append_images=[Image.new('RGB',(320,240),'gray')],quality=95)
+        with Image.open(io.BytesIO(buf.getvalue())) as check:
+            self.assertEqual((check.format,check.n_frames),('MPO',2))
+        data=buf.getvalue()
+        raw={'id':'t1','messages':[{'id':'m-t1','threadId':'t1','payload':{'parts':[
+            {'filename':'label.png','mimeType':'image/png','body':{'data':base64.urlsafe_b64encode(data).decode()}}]}}]}
+        archive=mail_sync.store()
+        archive.save(self.data,{'reply_state':'pending','customer':'alex@example.com'},[],raw)
+        old={**file,'engine':'tesseract','image_engine':'image-sn-v3','confidence':.61,
+             'sn_scores':{},'status':'read','text':'LOGO'}
+        archive.save_message_reading('t1',docs.ENGINE,old)
+        archive.save_reading(data,'image-sn-v3',old)
+        with patch.object(docs,'ocr_image',return_value=old),patch.object(docs,'_printed_serial',
+                return_value='SN: '+token) as confirm:
+            first=self.profile()
+            if first['inquiry'].get('sn_reading_pending'):first=self.profile()
+            second=self.profile()
+        confirm.assert_called_once()
+        self.assertEqual(first['profile']['product_summary']['serial_number'],token)
+        self.assertEqual(second['profile']['revision'],first['profile']['revision'])
+        self.assertTrue(any(p.get('serial_number')==token for p in second['profile']['purchases']))
+        ctx=docs.available_for_draft(dict(self.data,attachments=[file],attachment_readings=[old]))
+        self.assertEqual(ctx['attachment_readings'][0]['verified_code128'],token)
+        self.assertEqual([c['value'] for c in attachment_facts(ctx,'m-t1')],[token])
+        self.assertIn(token,ctx['attachment_text'])
+        self.gmail.read_review_thread.assert_not_called()
+        self.gmail.send_review_snapshot.assert_not_called()
