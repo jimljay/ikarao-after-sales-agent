@@ -662,6 +662,19 @@ class AfterSalesAgentRunner:
             profile = {'product_clues':[]}
             if summary.get('order_number'):
                 order_scope.add(summary['order_number'].lstrip('#').upper())
+        serial_received=False
+        if inquiry.get('sn_hints') and not inquiry.get('sn_conflict') and len(inquiry.get('models',[]))==1:
+            from app.customer_inquiry import product_summary
+            scoped_summary=summary if semantic else product_summary(thread_ctx,email,inquiry,profile,inquiry_store.mailbox)[0]
+            serial_received=bool(scoped_summary.get('serial_number'))
+            if serial_received:
+                focus['serial_device']['serial_received']=True
+                profile_facts['fields']={**profile_facts.get('fields',{}),'serial_number':scoped_summary['serial_number']}
+                system_instruction+='\nThis device serial is already supplied. Do not request it or a serial label photo again. Do not repeat its value in the reply.'
+        checking_photo=any(r.get('status')=='pending' and r.get('mime_type','').startswith('image/')
+                           and r.get('message_id')==inquiry.get('latest_message_id') for r in unread_files)
+        if checking_photo:
+            system_instruction+='\nA customer image is still processing. Defer serial requests until the picture is checked. Do not claim to have seen it.'
         confirmed_scope = [o for o in erp.get('orders',[]) if o.get('order_number','').lstrip('#').upper() in order_scope]
         verified_models = {i['product_mapping']['model'] for o in confirmed_scope for i in o.get('items',[])
                            if i.get('product_mapping',{}).get('status')=='matched'}
@@ -913,6 +926,14 @@ class AfterSalesAgentRunner:
                 guarded['internal_summary'] += ' '+problem+'，已阻止生成，请人工核对。'
                 guarded['status_label']='AI-Escalation'
                 focus_verdict={'status':'blocked','reason':problem}
+                outgoing=''
+        if (serial_received or checking_photo) and SAFETY_RISK not in triage.business_risks:
+            from app.sn_device import asks_for_serial
+            if asks_for_serial(outgoing):
+                reason='已有本机序列号或客户图片仍在处理，请勿重复索取序列号。'
+                guarded['internal_summary']+=' '+reason
+                guarded['status_label']='AI-Escalation'
+                focus_verdict={'status':'blocked','reason':reason}
                 outgoing=''
         if internal_leak(outgoing):
             # Never trim a suspicious paragraph and pretend the rest is safe.

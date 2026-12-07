@@ -62,7 +62,8 @@ function bootFastInbox(){
       if(body.message_id!==entry.thread.latest_customer_message_id){code=409;result={detail:'最新来信已变化'}}
       else result={draft:draft(entry),existing:!!entry.body};
     }else if(route.endsWith('/retry-attachments')){entry.readings[2]={...entry.readings[2],status:'read',error:'',retryable:false};result={attachment_readings:entry.readings}}
-    else if(route.endsWith('/customer-profile'))result={email:entry.email,profile:{fields:{},revision:1,purchases:[]},candidates:[],inquiry:{email:entry.email,thread_id:tid,models:[],revision:1,...entry.inquiry}};
+    else if(route.endsWith('/customer-profile'))result={email:entry.email,profile:{fields:{},revision:1,purchases:[],...entry.profile},candidates:[],inquiry:{email:entry.email,thread_id:tid,models:[],revision:1,...entry.inquiry}};
+    else if(route.endsWith('/attachments/0/preview'))result={kind:'image',filename:entry.thread.turns[0].attachments[0].filename};
     else if(route.endsWith('/composer'))result={uploads:[],tracking:false};
     else if(route.endsWith('/prepare-send'))result={token:'demo',draft:{...draft(entry),body:body.body}};
     else if(method==='GET'&&route==='/review/drafts/d-case08')result={...draft(entry),body:'Old job reply\n\nBest regards,\nIkarao Team',reply_body:'Old job reply\n\nBest regards,\nIkarao Team'};

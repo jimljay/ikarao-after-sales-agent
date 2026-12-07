@@ -5,6 +5,7 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -17,7 +18,7 @@ from xml.etree import ElementTree as ET
 MAX_PAGES=80
 MAX_CHARS=160000
 ENGINE='document-ocr-v1'
-IMAGE_ENGINE='image-sn-v2'
+IMAGE_ENGINE='image-sn-v3'
 _compile_lock=threading.Lock()
 
 class DocumentError(ValueError):pass
@@ -48,24 +49,83 @@ def _ocr_result(rows,engine):
             'confidence':min((r['confidence'] for r in rows if r.get('confidence') is not None),default=None)}
 
 
-def _tesseract_result(data):
-    """TSV gives true word scores. A faint logo must not lower the serial label's score."""
-    from app.sn_device import matches
+_SERIAL_LABEL = re.compile(
+    r'(?:serial\s*(?:number|no\.?)|s\s*/?\s*n|序\s*列\s*[号號])\s*[:：#]?\s*$', re.I)
+
+
+def _confirm_serial(png, box, token, executable):
+    """Rescan the value alone. A different spelling or case never confirms a label."""
+    from PIL import Image, ImageOps
+    x,y,w,h=box
+    if h<8 or w<2*h or w*h>2_000_000:
+        return None
+    with Image.open(io.BytesIO(png)) as image:
+        if min(x,y)<0 or x+w>image.width or y+h>image.height:
+            return None
+        pad=round(h*.4)
+        area=image.crop((max(0,x-pad),max(0,y-pad),min(image.width,x+w+pad),min(image.height,y+h+pad)))
+        crop=ImageOps.grayscale(area)
+    if h>48:
+        crop=crop.resize((round(crop.width*36/h),round(crop.height*36/h)),Image.Resampling.BICUBIC)
+    out=io.BytesIO()
+    crop.save(out,format='PNG')
+    try:
+        result=subprocess.run([executable,'stdin','stdout','-l','eng','--psm','7','tsv'],
+                              input=out.getvalue(),capture_output=True,timeout=5)
+        if result.returncode:return None
+        words=[p for line in result.stdout.decode().splitlines()
+               if len(p:=line.split('\t',11))==12 and p[0]=='5' and p[11].strip()]
+        if len(words)==1 and words[0][11].strip()==token:
+            score=float(words[0][10])/100
+            if .85<=score<=1:return score
+    except (OSError,subprocess.TimeoutExpired,ValueError):
+        pass
+    return None
+
+
+def _tesseract_result(data, png=None, executable=None):
+    """Use the serial word's score, never the page minimum or a neighbouring value."""
+    from app.sn_device import BARE_SERIAL, matches
     lines={}
     for line in data.decode('utf-8').splitlines():
         parts=line.split('\t',11)
         if len(parts)!=12 or parts[0]!='5' or not parts[11].strip():
             continue
-        try:score=float(parts[10])/100
-        except ValueError:score=0
+        try:
+            score=float(parts[10])/100
+            box=tuple(map(int,parts[6:10]))
+        except ValueError:
+            score=0
+            box=(0,0,0,0)
         if not 0<=score<=1:score=0
-        lines.setdefault(tuple(parts[1:5]),[]).append((parts[11].strip(),score))
+        lines.setdefault(tuple(parts[1:5]),[]).append((parts[11].strip(),score,box))
     rows=[]
+    labels=[]
     for words in lines.values():
-        confidence=min(score for _,score in words)
-        single=[score for word,score in words if any(matches(word,complete=True))]
-        rows.append({'text':' '.join(word for word,_ in words),'confidence':confidence,
-                     'serial_confidence':min(single) if single else confidence})
+        line=' '.join(v for v,_,_ in words)
+        if _SERIAL_LABEL.fullmatch(line):
+            labels.append(words[-1][2])
+    retries=0
+    for words in lines.values():
+        confidence=min(score for _,score,_ in words)
+        line=' '.join(v for v,_,_ in words)
+        single=[score for word,score,_ in words if any(matches(word,complete=True))]
+        row={'text':line,'confidence':confidence,'serial_confidence':min(single) if single else confidence}
+        if png and executable and retries<2 and len(single)==1 and single[0]<.85:
+            token,score,box=words[-1]
+            x,y,w,h=box
+            # About pages may be segmented into two OCR blocks, or a label and
+            # a value on adjacent lines. Never associate a version/MAC column.
+            label=' '.join(v for v,_,_ in words[:-1])
+            aligned=not label and any(lx+lw<=x and abs((ly+lh/2)-(y+h/2))<=.6*max(h,lh)
+                                      for lx,ly,lw,lh in labels)
+            below=not label and rows and _SERIAL_LABEL.fullmatch(rows[-1]['text'])
+            if (BARE_SERIAL.fullmatch(token) and sum(ch.isdigit() for ch in token)>=8
+                    and (_SERIAL_LABEL.fullmatch(label) or aligned or below)):
+                retries+=1
+                confirmed=_confirm_serial(png,box,token,executable)
+                if confirmed is not None:row['serial_confidence']=confirmed
+        rows.append(row)
     return _ocr_result(rows,'tesseract')
 
 
@@ -96,10 +156,11 @@ def ocr_image(data):
     data=_image_png(data)
     tesseract=shutil.which('tesseract')
     if tesseract:
+        png=_deskew_label(data)
         result=subprocess.run([tesseract,'stdin','stdout','-l',os.getenv('OCR_LANGUAGES','eng+chi_sim'),'tsv'],
-                              input=_deskew_label(data),capture_output=True,timeout=90)
+                              input=png,capture_output=True,timeout=90)
         if result.returncode:raise DocumentError('OCR 引擎读取失败，请核查语言包和图片。')
-        return _tesseract_result(result.stdout)
+        return _tesseract_result(result.stdout,png,tesseract)
     if platform.system()!='Darwin':raise DocumentError('未配置 OCR 引擎；请安装 Tesseract 和语言包。')
     from app.mail_sync import store
     folder=Path(store().path).parent/'ocr-runtime';folder.mkdir(parents=True,exist_ok=True);folder.chmod(0o700)
@@ -413,6 +474,11 @@ def available_for_draft(context,completed=None,failed=False):
     for source in (current_readings(context['thread_id']),prior,(completed or {}).get('attachment_readings',[])):
         for row in source:
             key=file_key(row)
+            if row.get('thread_id',context['thread_id'])!=context['thread_id']:
+                continue
+            if (known.get(key,{}).get('image_engine')==IMAGE_ENGINE
+                    and row.get('image_engine')!=IMAGE_ENGINE):
+                continue
             if key in wanted and (row.get('status')=='read' or known.get(key,{}).get('status')!='read'):
                 known[key]=row
     rows=[];blocks=[]

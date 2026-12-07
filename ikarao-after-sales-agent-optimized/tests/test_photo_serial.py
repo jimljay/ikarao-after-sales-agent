@@ -130,3 +130,64 @@ class SerialPhoto(unittest.TestCase):
             current=self.profile()
             self.assertEqual(current['profile']['product_summary'].get('serial_number',''),serial)
             self.assertFalse(current['inquiry']['sn_color'])
+
+    def test_about_rows_rescan_requires_exact_case_high_score_and_matching_label(self):
+        import io
+        from types import SimpleNamespace
+        from app.sn_device import attachment_facts
+        from app.workbench_features import extract_candidates
+        data=io.BytesIO()
+        Image.new('RGB',(900,300),'white').save(data,format='PNG')
+        serial='GDS2a98765432109'
+        def word(s,x,y,n,score=96):
+            return f'5\t1\t{n}\t1\t1\t1\t{x}\t{y}\t260\t30\t{score}\t{s}\n'.encode()
+        for name,y in [('Serial Number',90),('SN',90),('S/N',135),('序列号',90),('序列號',120)]:
+            for value,score,ok in [(serial,91,True),(serial.upper(),95,False),(serial,76,False)]:
+                with self.subTest(name=name,y=y,value=value,score=score):
+                    raw=word(name,12,90,1)+word(serial,500,y,2,49)+word('MAC',12,190,3)
+                    with patch.object(docs.subprocess,'run',return_value=SimpleNamespace(
+                            returncode=0,stdout=word(value,1,2,1,score))) as call:
+                        row=docs._tesseract_result(raw,data.getvalue(),'tesseract')
+                    call.assert_called_once()
+                    row.update(status='read',message_id='m',filename='screen.jpeg')
+                    facts=list(attachment_facts({'thread_id':'t','attachment_readings':[row]},'m'))
+                    self.assertEqual([a['value'] for a in facts],[serial] if ok else [])
+                    self.assertEqual(row['confidence'],.49)
+        for body in ['Serial Number:\nDevice Version 1234567','SN:\nFirmware Version 987654',
+                     'S/N:\nMAC Address: 01:02:03:04:05:06','序列号：\nAA-BB-CC-DD-EE-FF',
+                     'Serial Number:\nV2024.10.12','MAC: '+serial,'Device Version: '+serial]:
+            self.assertFalse([a for a in extract_candidates({'turns':[{'body':body}]})
+                              if a['field']=='serial_number'],body)
+
+    def test_about_cached_v2_weak_read_repairs_once_and_wins_over_stale_draft_input(self):
+        import base64,io
+        from types import SimpleNamespace
+        serial='BKX1f12345678901'
+        file=self.fixture(text='Can I go back to the previous version on my Break X1?')
+        buf=io.BytesIO()
+        Image.new('RGB',(900,240),'white').save(buf,format='PNG')
+        data=buf.getvalue()
+        raw={'id':'t1','messages':[{'id':'m-t1','threadId':'t1','payload':{'parts':[
+            {'filename':'label.png','mimeType':'image/png','body':{'data':base64.urlsafe_b64encode(data).decode()}}]}}]}
+        archive=mail_sync.store()
+        archive.save(self.data,{'reply_state':'pending','customer':'alex@example.com'},[],raw)
+        old={**file,'engine':'tesseract','image_engine':'image-sn-v2','confidence':.05,
+             'sn_scores':{'0':.52},'status':'read','text':'Serial Number '+serial}
+        archive.save_message_reading('t1',docs.ENGINE,old)
+        archive.save_reading(data,'image-sn-v2',old)
+        tokens=(b'5\t1\t1\t1\t1\t1\t5\t90\t150\t30\t96\tSerial Number\n'
+                b'5\t1\t1\t1\t1\t2\t500\t91\t260\t30\t52\t'+serial.encode()+b'\n')
+        with patch.object(docs.shutil,'which',return_value='tesseract'),patch.object(docs.subprocess,'run',
+                side_effect=[SimpleNamespace(returncode=0,stdout=tokens),
+                             SimpleNamespace(returncode=0,stdout=tokens.splitlines()[1].replace(b'\t52\t',b'\t94\t'))]) as call:
+            first=self.profile()
+            if first['inquiry'].get('sn_reading_pending'):first=self.profile()
+            second=self.profile()
+        self.assertEqual(call.call_count,2)
+        self.assertEqual(first['profile']['product_summary']['serial_number'],serial)
+        self.assertEqual(second['profile']['revision'],first['profile']['revision'])
+        self.assertTrue(any(p.get('serial_number')==serial for p in second['profile']['purchases']))
+        ctx=docs.available_for_draft(dict(self.data,attachments=[file],attachment_readings=[old]))
+        self.assertEqual(ctx['attachment_readings'][0]['sn_scores'],{'0':.94})
+        self.gmail.read_review_thread.assert_not_called()
+        self.gmail.send_review_snapshot.assert_not_called()

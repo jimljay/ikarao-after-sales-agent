@@ -665,7 +665,7 @@ function renderCompactProduct(){
     '<div'+(key==='serial_number'?' class="serial-field"':'')+'><dt>'+fieldNames[key]+'</dt><dd>'+esc(values[key])+'</dd></div>'
   ).join('');
   $('customer-edit').textContent=models.length||visible.length?'编辑':'补充资料';
-  if(values.serial_number)reflectSerialReading(customerData.profile.product_summary_sources.serial_number);
+  reflectSerialReading(values.serial_number?customerData.profile.product_summary_sources.serial_number:null);
 }
 function customerEditMode(enabled){
   $('consultation-models').classList.toggle('hidden',enabled);
@@ -740,6 +740,10 @@ function observePhotos(view){
   if(!photoWatch)photoWatch={read,attempt:0};
   if(read>photoWatch.read)photoWatch.refresh=true;
   photoWatch.read=read;
+  // A saved draft may already report a completed photo while the profile
+  // still reflects the earlier draft snapshot. Recheck only that small gap.
+  photoWatch.unused=readings.some(r=>r.status==='read'&&r.used_for_draft===false&&
+    (image(r)||image(files[r.index])));
   photoWatch.waiting=statuses.some(s=>s==='pending'||s==='processing');
   if(customerData&&!customerReading&&!photoWatch.busy&&!erpBusy)scheduleProfilePoll(customerRequest,customerThread);
 }
@@ -845,7 +849,8 @@ function scheduleProfilePoll(request,thread,attempt=0){
   const readingPhoto=customerData?.inquiry?.sn_reading_pending===true;
   const pendingInquiry=readingPhoto||customerData?.inquiry?.resolution_status==='pending';
   const watch=photoWatch;
-  const pendingPhoto=watch&&(watch.refresh||(watch.waiting&&watch.attempt<7&&!watch.deferred&&
+  const awaitingLabel=watch&&(watch.waiting?watch.attempt<7:watch.unused&&watch.attempt<2);
+  const pendingPhoto=watch&&!watch.deferred&&(watch.refresh||(awaitingLabel&&!customerData.inquiry?.sn_manual&&
     !conversationValues().serial_number&&!serialState().conflict&&!serialState().uncertain));
   if(!pendingInquiry&&!pendingPhoto&&customerData?.erp?.status!=='loading')return;
   if(pendingInquiry&&attempt>=8&&customerData.erp?.status!=='loading'){
@@ -912,7 +917,9 @@ async function loadCustomer(view,force=false){
     if(customerData?.inquiry&&value.inquiry?.revision<customerData.inquiry.revision)value.inquiry=customerData.inquiry;
     if(customerEditing||customerSaving){
       customerData={...customerData,erp:value.erp};renderErp();rememberCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');
-      if(value.profile.revision!==customerData.profile.revision)$('customer-error').textContent='资料已有更新，当前编辑保留；保存时将核对版本，或取消并重新载入。';
+      const serialChanged=serialSnapshot(value)!==serialSnapshot(customerData);
+      if(serialChanged&&photoWatch)photoWatch.deferred=true;
+      if(serialChanged||value.profile.revision!==customerData.profile.revision)$('customer-error').textContent='资料已有更新，当前编辑保留；保存时将核对版本，或取消并重新载入。';
     }else{customerData=value;fillCustomer()}
     scheduleProfilePoll(request,thread);
   }catch(e){if(customerCurrent(request,thread)){$('inquiry-pending').classList.add('hidden');$('customer-auto-status').textContent=customerData?'更新失败，保留本页缓存资料':'资料暂未载入';$('customer-error').textContent=e.message;$('customer-retry').classList.remove('hidden');$('customer-profile-panel').setAttribute('aria-busy','false')}}
@@ -936,13 +943,19 @@ async function retryAttachments(view){
 }
 // A profile read can finish after the draft's attachment snapshot. Only
 // update a uniquely matching file, without claiming the draft used the OCR.
+const unusedPhotoLabel='已读取 · 起草时未使用';
 function reflectSerialReading(source){
+  for(const old of document.querySelectorAll('#thread-messages [data-sn-reminder]')){
+    old.textContent=unusedPhotoLabel;delete old.dataset.snReminder;
+  }
   if(source?.method!=='attachment_ocr'||!source.attachment||!source.message_id)return;
   const files=Array.from(document.querySelectorAll('#thread-messages [data-file]')).filter(
     btn=>btn.dataset.message===source.message_id&&btn.textContent===source.attachment);
   if(files.length!==1)return;
   const node=files[0].parentElement.querySelector('.inbound-reading');
-  if(node&&(!node.dataset.state||['pending','processing'].includes(node.dataset.state))){
+  if(node?.dataset.unused==='true'&&source.message_id===latestMessageId(selected)&&selected?.thread_id===pendingThreadId){
+    node.dataset.snReminder='true';node.textContent=unusedPhotoLabel+'，SN 已补入资料，请勿重复索取';
+  }else if(node&&(!node.dataset.state||['pending','processing'].includes(node.dataset.state))){
     node.dataset.state='read';node.textContent='已读取';
   }
 }
@@ -956,7 +969,9 @@ function renderAttachmentReadings(view,readings){
     const node=btn.parentElement.querySelector('.inbound-reading');
     const labels={read:'已读取',pending:'尚待读取',processing:'正在读取',unsupported:'不支持解析',retryable_error:'读取暂时失败',failed:'无法解析'};
     node.dataset.state=reading.status;node.removeAttribute('title');
-    node.textContent=reading.status==='read'&&reading.used_for_draft===false?'已读取 · 起草时未使用':labels[reading.status]||'';
+    delete node.dataset.snReminder;
+    node.dataset.unused=String(reading.status==='read'&&reading.used_for_draft===false);
+    node.textContent=node.dataset.unused==='true'?unusedPhotoLabel:labels[reading.status]||'';
     if(['failed','unsupported','retryable_error'].includes(reading.status)&&reading.error)node.title=reading.error;
     if(reading.status==='retryable_error'&&reading.retryable===true){
       const retry=document.createElement('button');retry.type='button';retry.className='button subtle file-retry';retry.textContent='重试';
@@ -968,6 +983,7 @@ function renderAttachmentReadings(view,readings){
 updateIncomingReadings=function(view){
   if(selected?.thread_id===view.thread_id&&latestMessageId(selected)===latestMessageId(view)&&Array.isArray(view.attachment_readings)){
     selected.attachment_readings=view.attachment_readings;renderAttachmentReadings(selected,view.attachment_readings);observePhotos(selected);
+    if(customerData&&conversationValues().serial_number)reflectSerialReading(customerData.profile.product_summary_sources.serial_number);
   }
 };
 // A saved snapshot may be readable while its draft revision is still being checked.
@@ -1048,7 +1064,15 @@ openAttachment=async function(thread,message,index,button){
     $('attachment-video').pause();$('attachment-video').removeAttribute('src');
     if(value.kind==='pdf'){pdfPreview={base,pages:value.pages,page:0};$('attachment-pager').classList.remove('hidden');showPdfPage()}
     else if(value.kind==='video'){$('attachment-video').src=value.url;$('attachment-video').classList.remove('hidden')}
-    else if(['image','raster'].includes(value.kind)){$('attachment-image').src=base+(value.kind==='raster'?'/preview?page=0':'');$('attachment-image').classList.remove('hidden')}
+    else if(['image','raster'].includes(value.kind)){
+      $('attachment-image').src=base+(value.kind==='raster'?'/preview?page=0':'');$('attachment-image').classList.remove('hidden');
+      // The preview may make a previously missing original available locally.
+      if(thread!=='upload'&&thread===customerThread&&message===latestMessageId(selected)&&photoWatch&&
+          !customerData?.inquiry?.sn_manual&&(!customerData||!conversationValues().serial_number)){
+        photoWatch.refresh=true;
+        if(customerData&&!customerReading&&!photoWatch.busy&&!erpBusy)scheduleProfilePoll(customerRequest,thread);
+      }
+    }
     else{$('attachment-text').textContent=value.text||'文件没有可显示的文字。';$('attachment-text').classList.remove('hidden')}
     if(!$('attachment-dialog').open)$('attachment-dialog').showModal();
   }catch(e){

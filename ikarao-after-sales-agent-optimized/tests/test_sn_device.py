@@ -260,3 +260,51 @@ class SerialEntryPoints(unittest.TestCase):
             conflict=asyncio.run(runner.process_ticket(view('My Shell S2, SN: BKX01-DEMO123. Charging voltage?')))
             self.assertEqual(conflict['knowledge_status'],'serial_conflict')
             self.assertEqual(conflict['knowledge_references'],[])
+
+    def test_repeat_request_respects_actual_object_and_negation(self):
+        for phrase in ('Please send us a photo of the serial label.',
+                       'We still need your serial number to check.',
+                       'Please provide these details:\n1. Software version\n2. Device S/N',
+                       'Please share:\r\n- A photo of the serial label',
+                       'Please share a picture of the S/N sticker.',
+                       '请再发一下机器序列号照片。'):
+            self.assertTrue(sn_device.asks_for_serial(phrase),phrase)
+        for phrase in ('Could you please share your current software version, not your serial number?',
+                       'There is no need to resend your serial number.',
+                       'We can confirm your serial number is on file.',
+                       'No need to send these again:\n1. Serial number\n2. Order number',
+                       'Please share the serial number for the other unit.',
+                       'We received your serial number. Please send the firmware version.',
+                       '请提供第二台设备的序列号。','无需再发送序列号，请告知软件版本。'):
+            self.assertFalse(sn_device.asks_for_serial(phrase),phrase)
+
+    def test_about_serial_reaches_agent_and_prevents_repeated_request(self):
+        settings=replace(main.get_settings(),llm_api_key='')
+        provider=SimpleNamespace(provider_name='offline',supports_images=False,generate_with_tools=AsyncMock())
+        runner=AfterSalesAgentRunner(settings,provider=provider)
+        sn='BKX1e78901230008'
+        row=dict(message_id='m1',index=0,status='read',mime_type='image/jpeg',filename='about.jpeg',
+                 engine='tesseract',text='Serial Number\n'+sn+'\nApp Version V2.5.1',
+                 confidence=.08,sn_scores={'1':.91})
+        for status,reply,blocked in [
+            ('read','Thanks for the screenshot. We need to check whether a rollback is available for this unit.',False),
+            ('read','Could you please share your device Serial Number to check if a rollback is possible?',True),
+            ('pending','Please provide your serial number so we can check which firmware applies.',True)]:
+            with self.subTest(reply=reply):
+                provider.generate_with_tools.reset_mock()
+                provider.generate_with_tools.return_value=LLMGenerationResult(json.dumps(dict(
+                    status_label='AI-Draft-Ready',draft_reply=reply)),'offline','mock',[],[])
+                ctx=view('Can I roll back the update on my Break X1?',thread_id='about-'+status,
+                         reply_language='en',attachment_readings=[row if status=='read' else
+                         dict(message_id='m1',status='pending',filename='about.jpeg',mime_type='image/jpeg')])
+                # Even a reviewer accepting a redundant request must not let it through.
+                with patch('app.attachment_reply.check',new=AsyncMock(return_value=(reply,'accepted'))):
+                    result=asyncio.run(runner.process_ticket(ctx))
+                prompt=provider.generate_with_tools.call_args_list[0].kwargs
+                if status=='read':
+                    self.assertIn(sn,prompt['user_prompt'])
+                    self.assertIn('"serial_received": true',prompt['user_prompt'])
+                    self.assertIn('Do not request it',prompt['system_instruction'])
+                else:
+                    self.assertNotIn(sn,prompt['user_prompt'])
+                self.assertEqual(bool(result['draft_reply']),not blocked)

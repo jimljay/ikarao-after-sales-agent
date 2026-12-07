@@ -305,7 +305,7 @@ def extract_candidates(view):
     result=[];seen=set()
     patterns={
         'order_number':r'\b\d{3}-\d{7}-\d{7}\b|\bIKA\d{3,12}\b',
-        'serial_number':r'(?:serial\s*(?:number|no\.?|#)?|\bS\s*/?\s*N)\s*[:：#]?\s*(?:is\s+)?([A-Z0-9][A-Z0-9-]{4,50})',
+        'serial_number':r'(?:serial\s*(?:number|no\.?|#)?|\bS\s*/?\s*N|序列[号號])\s*[:：#]?\s*(?:is\s+)?([A-Z0-9][A-Z0-9-]{4,50})',
         'phone':r'(?:phone(?:\s*number)?|telephone|tel)\s*[:：]\s*([+()\d][+()\d .-]{5,30})',
         'address':r'(?:shipping\s*address|delivery\s*address|address)\s*[:：]\s*([^\n]{8,250})',
         'name':r'(?:full\s*name|customer\s*name)\s*[:：]\s*([^\n]{2,100})',
@@ -326,7 +326,9 @@ def extract_candidates(view):
         from app.profile_records import serial_placeholder
         from app.sn_device import TOKEN, matches as serial_tokens
         serial_matches=[m for m in re.finditer(patterns['serial_number'],text,re.I)
-                        if not TOKEN.fullmatch(m[1]) and not serial_placeholder(m[1]) and (any(ch.isdigit() for ch in m[1]) or '-' in m[1]
+                        if not re.fullmatch(r'(?i)(?:version|firmware|device|bluetooth|serial|model|address|network|software|hardware|system|build|[a-f0-9]{2}(?:-[a-f0-9]{2}){5})',m[1])
+                        and not re.match(r'[.:]\d',text[m.end(1):])
+                        and not TOKEN.fullmatch(m[1]) and not serial_placeholder(m[1]) and (any(ch.isdigit() for ch in m[1]) or '-' in m[1]
                         or m[1].isupper() or re.search(r'[:：#]',text[m.start():m.start(1)]))]
         serial_matches.extend(serial_tokens(body,complete=True))
         serial_matches.sort(key=lambda match:match.start())

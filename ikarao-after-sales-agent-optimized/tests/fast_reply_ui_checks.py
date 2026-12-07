@@ -329,6 +329,73 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     assert editor.input_value()=='Reply to a different question.' and not page.locator('#rewrite-preview').is_visible()
     assert count('/send')==0
     checks.append('Same thread and draft ID with a new customer turn rejects the old rewrite result and cached score')
+    # A saved reply and today's image evidence have separate lifecycles.
+    page.goto('http://fixture.test/workbench');ready('case01')
+    page.evaluate("""()=>{
+      const v=fixture.inbox[2],mid=v.thread.latest_customer_message_id;
+      v.thread.subject='Display settings';v.thread.turns[0].body='I attached the About screen.';
+      v.thread.turns[0].attachments=[{filename:'screen.jpeg',mime_type:'image/jpeg'}];
+      v.readings=[{message_id:mid,index:0,filename:'screen.jpeg',status:'read',used_for_draft:false}];
+      v.inquiry={latest_message_id:mid,models:['Break X1'],resolution_status:'resolved',sn_color:'黑色'};
+      v.body='Please send the serial number.';
+      v.profile={summary_scope:'current_inquiry',product_summary:{},product_summary_sources:{}};
+      fixture.setLabel=serial=>{
+        v.profile={...v.profile,product_summary:{serial_number:serial},product_summary_sources:{serial_number:{
+          method:'attachment_ocr',reading_status:'read',reading_reliability:'high_confidence_ocr',
+          thread_id:v.thread.thread_id,message_id:mid,attachment:'screen.jpeg'}}}
+      };
+      return load()
+    }""")
+    click('case03');ready('case03')
+    page.wait_for_function("document.querySelector('.consultation-chip')?.textContent==='Break X1'")
+    assert page.locator('.inbound-reading').inner_text()=='已读取 · 起草时未使用'
+    assert editor.input_value()=='Please send the serial number.'
+    serial=page.locator('#customer-profile-view .serial-field dd')
+    assert not serial.count()
+    profile='/review/threads/case03/customer-profile'
+    reads=count(profile)
+    page.evaluate("fixture.startLabel=fixture.calls.length;fixture.setLabel('BKX1d90123456')")
+    editor.fill('My unsaved response.');serial.wait_for(timeout=4000)
+    assert serial.inner_text()=='BKX1d90123456' and editor.input_value()=='My unsaved response.'
+    assert page.locator('.inbound-reading').inner_text()=='已读取 · 起草时未使用，SN 已补入资料，请勿重复索取'
+    assert page.evaluate("fixture.calls.slice(fixture.startLabel).every(c=>c.method==='GET')") and count(profile)==reads+1
+    page.locator('#customer-edit').click()
+    assert page.locator('#customer-serial_number').input_value()=='BKX1d90123456'
+    assert page.locator('#customer-edit-form input').count()==5
+    page.locator('#customer-edit-cancel').click()
+    page.screenshot(path=str(out/'late-about-label.png'))
+    checks.append('Read-but-unused photo resolves after an empty first GET on a saved draft, preserving serial case and unsaved reply without regeneration')
+    click('case04');ready('case04')
+    page.evaluate("fixture.setLabel('BKX1v90123457')")
+    hold(profile,'GET');click('case03');ready('case03')
+    page.wait_for_function("fixture.waiters.has('GET /review/threads/case03/customer-profile')")
+    page.locator('#customer-edit').click();page.locator('#customer-serial_number').fill('My correction')
+    release(profile,'GET')
+    page.wait_for_function("document.getElementById('customer-error').textContent.includes('当前编辑保留')")
+    assert page.locator('#customer-serial_number').input_value()=='My correction'
+    page.locator('#customer-edit-cancel').click()
+    page.wait_for_function("document.querySelector('.serial-field dd')?.textContent==='BKX1v90123457'")
+    assert editor.input_value()=='Please send the serial number.'
+    assert '请勿重复索取' in page.locator('.inbound-reading').inner_text()
+    page.screenshot(path=str(out/'stored-about-label.png'))
+    checks.append('Reopening a saved draft while editing a cached label defers the new same-revision serial until cancel and leaves the original draft alone')
+    # A preview may be the first time the server has local image bytes.
+    page.evaluate("""()=>{
+      const v=fixture.inbox[2];v.profile.product_summary={};v.profile.product_summary_sources={};
+      v.readings[0].used_for_draft=true;return openRow('case03')
+    }""")
+    page.wait_for_function("!document.querySelector('.serial-field')&&document.querySelector('.inbound-reading')?.textContent==='已读取'")
+    reads=count(profile)
+    editor.fill('Keep my draft during preview.')
+    page.evaluate("fixture.setLabel('BKX1z90123458')")
+    page.locator('.inbound-file [data-file]').click()
+    page.locator('#attachment-close').click()
+    serial.wait_for(timeout=2500)
+    assert serial.inner_text()=='BKX1z90123458' and count(profile)==reads+1
+    assert page.locator('.inbound-reading').inner_text()=='已读取'
+    assert editor.input_value()=='Keep my draft during preview.' and count('/send')==0
+    assert not page.evaluate("fixture.calls.some(c=>c.path.includes('/rewrite')||c.method==='PUT'||c.path.includes('/retry-attachments'))")
+    checks.append('A selected image preview revalidates only the current profile, without rewriting, overwriting, or retrying the attachment')
     assert not errors,errors
     # Keep the artifact useful on opening without a hash.
     path.write_text(html.replace("location.hash==='#attachments'","!location.hash||location.hash==='#attachments'"))

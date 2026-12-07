@@ -9,8 +9,8 @@ BARE_SERIAL = re.compile(r'(?<![A-Za-z0-9_-])(' + PREFIX + r'(?=[A-Z0-9-]*\d)[A-
 
 
 _OTHER_ID = re.compile(
-    r'(?:\b(?:sku|asin|order|tracking|invoice|receipt|ticket|reference|shipment|part|model)'
-    r'(?:\s*(?:number|id|no\.?|code))?|订单(?:号|编号)?|物流单号|运单号|快递单号|商品编码|订单号码)'
+    r'(?:\b(?:sku|asin|order|tracking|invoice|receipt|ticket|reference|shipment|part|model|mac(?: address)?|version|firmware)'
+    r'(?:\s*(?:number|id|no\.?|code))?|版本|物理地址|订单(?:号|编号)?|物流单号|运单号|快递单号|商品编码|订单号码)'
     r'[\s:：#=-]*(?:is\s+)?$', re.I)
 _LINK = re.compile(r'(?:https?://|www\.|[^\s<>@]{1,254}@|[^\s<>/]{1,254}\.[a-z]{2,}/)[^\s<>]*',re.I)
 
@@ -56,7 +56,7 @@ def hints(text, mid, method):
 def normalize_label(line):
     """Join spaced digit groups only on an isolated serial label. Never substitute characters."""
     match=re.fullmatch(r'(\s*(?:(?:S\s*/?\s*N|Serial (?:number|no\.?)|序列号)\s*[:：#]?\s*)?)'
-                       r'('+PREFIX+r'\d*(?:[ \t]+\d+){1,6})\s*',line,re.I)
+                       r'('+PREFIX+r'[A-Z]?\d*(?:[ \t]+\d+){1,6})\s*',line,re.I)
     if match and len(re.sub(r'\s','',match[2]))>=12:
         return match[1]+re.sub(r'\s','',match[2])
     return line
@@ -210,6 +210,32 @@ def model_without_finish(name):
     if match and re.search(r'black|gold|silver|黑色|金色|银色',name,re.I):
         return match[1]
     return name
+
+
+_SERIAL_REQUEST = re.compile(
+    r"\b(?:send|provide|share|supply|tell us|forward|submit|upload|confirm|resend|enter|include|"
+    r"we (?:still )?(?:need|require)|(?:what is|what['’]s))\b"
+    r"[^.!?;\n]{0,72}?\b(?:serial(?:[ -]*(?:number|no\.?|label|sticker|code|tag))?|s\s*/?\s*n)\b"
+    r"|(?:请|能否|麻烦|需要|还缺).{0,22}?(?:序列号|序列號|S/?N\b)",re.I)
+_OTHER_DEVICE = re.compile(
+    r"\b(?:another|other|second|different|additional|replacement)\s+(?:device|unit|machine|speaker|microphone|mic)\b"
+    r"|(?:另[一外]|第二|其他).{0,4}(?:台|支|设备|机器|麦克风)",re.I)
+_NOT_REQUESTED = re.compile(
+    r"\b(?:not|never|no need to|do not need to|don['’]t need to|without|instead of|rather than)\b"
+    r"|\b(?:we|i) (?:can |will )?confirm\b|(?:不必|无需|不用|不需要|不要|不再需要|而非|不是)",re.I)
+
+
+def asks_for_serial(body):
+    """Check each request independently, excluding negations and another unit's serial."""
+    # Keep numbered and bulleted identifiers in the same request as the lead-in.
+    body = re.sub(r'\r?\n[ \t]*(?:[-*•]|\d{1,2}[.)、])[ \t]+', ' ', body)
+    for sentence in re.split(r'[.!?;。！？；\n]|\bbut\b|但是',body,flags=re.I):
+        for request in _SERIAL_REQUEST.finditer(sentence):
+            context=sentence[:request.start()].rsplit(',',1)[-1] + request[0]
+            if _NOT_REQUESTED.search(context) or _OTHER_DEVICE.search(sentence):
+                continue
+            return True
+    return False
 
 
 def reply_problem(body, inquiry, knowledge, *, color_relevant=True):
