@@ -17,6 +17,7 @@ from xml.etree import ElementTree as ET
 MAX_PAGES=80
 MAX_CHARS=160000
 ENGINE='document-ocr-v1'
+IMAGE_ENGINE='image-sn-v2'
 _compile_lock=threading.Lock()
 
 class DocumentError(ValueError):pass
@@ -35,14 +36,70 @@ def _image_png(data):
         image=ImageOps.exif_transpose(image).convert('RGB')
         out=io.BytesIO();image.save(out,format='PNG');return out.getvalue()
 
+def _ocr_result(rows,engine):
+    from app.sn_device import normalize_label, matches
+    text=[];scores={}
+    for row in rows:
+        line=normalize_label(row['text'])
+        if any(matches(line)):
+            scores[str(len(text))]=row.get('serial_confidence',row.get('confidence'))
+        text.append(line)
+    return {'text':_bounded('\n'.join(text)),'engine':engine,'sn_scores':scores,
+            'confidence':min((r['confidence'] for r in rows if r.get('confidence') is not None),default=None)}
+
+
+def _tesseract_result(data):
+    """TSV gives true word scores. A faint logo must not lower the serial label's score."""
+    from app.sn_device import matches
+    lines={}
+    for line in data.decode('utf-8').splitlines():
+        parts=line.split('\t',11)
+        if len(parts)!=12 or parts[0]!='5' or not parts[11].strip():
+            continue
+        try:score=float(parts[10])/100
+        except ValueError:score=0
+        if not 0<=score<=1:score=0
+        lines.setdefault(tuple(parts[1:5]),[]).append((parts[11].strip(),score))
+    rows=[]
+    for words in lines.values():
+        confidence=min(score for _,score in words)
+        single=[score for word,score in words if any(matches(word,complete=True))]
+        rows.append({'text':' '.join(word for word,_ in words),'confidence':confidence,
+                     'serial_confidence':min(single) if single else confidence})
+    return _ocr_result(rows,'tesseract')
+
+
+def _deskew_label(data):
+    """Estimate slant on a small high-contrast thumbnail, never edit the original file."""
+    from PIL import Image,ImageOps
+    with Image.open(io.BytesIO(data)) as image:
+        thumb=ImageOps.grayscale(image)
+        thumb.thumbnail((480,480))
+        ink=thumb.point(lambda p:255 if p<130 else 0)
+        fraction=ink.histogram()[255]/(ink.width*ink.height)
+        if not .003<fraction<.40:return data
+        def score(angle):
+            r=ink.rotate(angle,expand=True)
+            rows=r.resize((1,r.height),Image.Resampling.BOX).tobytes()
+            return sum(v*v for v in rows)*r.width**2
+        initial=score(0)
+        best=max(range(-24,25,2),key=score)
+        best=max((best+i/2 for i in range(-3,4)),key=score)
+        if abs(best)<1 or score(best)<initial*1.25:return data
+        if image.width*image.height>12_000_000:return data
+        out=io.BytesIO()
+        image.rotate(best,expand=True,resample=Image.Resampling.BICUBIC,fillcolor='white').save(out,format='PNG')
+        return out.getvalue()
+
+
 def ocr_image(data):
     data=_image_png(data)
     tesseract=shutil.which('tesseract')
     if tesseract:
-        result=subprocess.run([tesseract,'stdin','stdout','-l',os.getenv('OCR_LANGUAGES','eng+chi_sim')],
-                              input=data,capture_output=True,timeout=90)
+        result=subprocess.run([tesseract,'stdin','stdout','-l',os.getenv('OCR_LANGUAGES','eng+chi_sim'),'tsv'],
+                              input=_deskew_label(data),capture_output=True,timeout=90)
         if result.returncode:raise DocumentError('OCR 引擎读取失败，请核查语言包和图片。')
-        return {'text':_bounded(result.stdout.decode('utf-8').strip()),'engine':'tesseract','confidence':None}
+        return _tesseract_result(result.stdout)
     if platform.system()!='Darwin':raise DocumentError('未配置 OCR 引擎；请安装 Tesseract 和语言包。')
     from app.mail_sync import store
     folder=Path(store().path).parent/'ocr-runtime';folder.mkdir(parents=True,exist_ok=True);folder.chmod(0o700)
@@ -59,8 +116,7 @@ def ocr_image(data):
         result=subprocess.run([str(executable),str(path)],capture_output=True,timeout=90)
     if result.returncode:raise DocumentError('图片 OCR 失败，请人工核查。')
     rows=json.loads(result.stdout)
-    return {'text':_bounded('\n'.join(r['text'] for r in rows)),'engine':'apple-vision',
-            'confidence':min((r['confidence'] for r in rows),default=None)}
+    return _ocr_result(rows,'apple-vision')
 
 def _zip_safe(data):
     archive=zipfile.ZipFile(io.BytesIO(data))
@@ -79,10 +135,17 @@ def read_document(data,filename,mime):
             frames=[]
             for frame in ImageSequence.Iterator(image):
                 out=io.BytesIO();frame.convert('RGB').save(out,format='PNG');frames.append(ocr_image(out.getvalue()))
-        if any(f.get('confidence') is not None and f['confidence']<0.35 for f in frames):
+        if any(f.get('confidence') is not None and f['confidence']<0.35 and not f.get('sn_scores') for f in frames):
             raise DocumentError('图片文字识别可信度过低，请人工核对。')
         result={'text':_bounded('\n\n'.join(f['text'] for f in frames)),
                 'engine':frames[0]['engine'],'confidence':min((f['confidence'] for f in frames if f.get('confidence') is not None),default=None)}
+        offset=0
+        result['sn_scores']={}
+        for frame in frames:
+            for index,score in frame.get('sn_scores',{}).items():
+                result['sn_scores'][str(offset+int(index))]=score
+            offset+=frame['text'].count('\n')+2
+        result['image_engine']=IMAGE_ENGINE
         return {**result,'kind':'image','unit':'frame','pages':count,'pages_read':count,'status':'read',
                 'limitations':'OCR 仅识别文字，未判断设备外观或故障画面。' if not result['text'] else 'OCR 识别文字仍需核对；不代表已完成设备画面诊断。'}
     if mime=='application/pdf' or ext=='.pdf':
@@ -190,14 +253,15 @@ def inspect_files(context,files):
         result=file.get('read_error')
         if result is None:
             data=file['data']
-            result=archive.reading(data,ENGINE)
+            cache_engine=IMAGE_ENGINE if file['mime_type'].startswith('image/') else ENGINE
+            result=archive.reading(data,cache_engine)
             if result is None:
                 try:result=read_document(data,file['filename'],file['mime_type'])
                 except UnsupportedFormat as exc:result={'status':'unsupported','error':str(exc)}
                 except (TimeoutError,subprocess.TimeoutExpired):result={'status':'retryable_error','error':'识别超时，可以重试。'}
                 except DocumentError as exc:result={'status':'failed','error':str(exc)}
                 except Exception:result={'status':'failed','error':'文档解析失败，请人工核查。'}
-                if result['status']=='read':archive.save_reading(data,ENGINE,result)
+                if result['status']=='read':archive.save_reading(data,cache_engine,result)
             if result['status']=='read' and file['mime_type'].startswith('image/'):
                 images.append((file['message_id'],file['index'],{'filename':file['filename'],'mime_type':file['mime_type'],'size':len(data),'bytes':data}))
         readings.append({**result,'mime_type':file['mime_type'],'filename':file['filename'],'message_id':file.get('message_id',''),'index':file['index'],
@@ -250,6 +314,82 @@ def file_key(row):
 def current_readings(thread_id):
     from app.mail_sync import store
     return store().message_readings(thread_id,ENGINE)
+
+
+_photo_repairs={}
+
+
+def _local_photos(archive,view,latest,readings):
+    """Upgrade only images attached to this message using previously stored originals."""
+    import base64,zlib
+    from app.review_attachments import cached_attachment,file_parts,MAX_BYTES
+    from app.sn_device import reliability, matches
+    tid=view['thread_id'];mid=latest.get('id')
+    if not mid:return []
+    by_key={file_key(row):row for row in readings}
+    files=[];parts=None;size=0
+    for index,item in enumerate((latest.get('attachments') or [])[:20]):
+        name=item.get('filename','')
+        if not item.get('mime_type','').startswith('image/'):continue
+        row=by_key.get((mid,index,name),{})
+        if (row.get('image_engine')==IMAGE_ENGINE or
+                row.get('status')=='read' and reliability(row)!='needs_review'
+                and any(matches(row.get('text',''),complete=True))):
+            continue
+        value=cached_attachment(archive.mailbox,tid,mid,index)
+        if not value:
+            if parts is None:
+                with archive.connection() as db:
+                    raw=db.execute('SELECT value FROM mail_raw WHERE mailbox=? AND id=?',(archive.mailbox,tid)).fetchone()
+                parts=[]
+                if raw:
+                    thread=json.loads(zlib.decompress(raw[0]))
+                    message=next((m for m in thread.get('messages',[]) if m.get('id')==mid and m.get('threadId',tid)==tid),{})
+                    parts=file_parts(message.get('payload',{}))
+            if index>=len(parts) or parts[index].get('filename')!=name:continue
+            encoded=parts[index].get('body',{}).get('data','')
+            if not encoded or len(encoded)>(MAX_BYTES+2)//3*4:continue
+            try:data=base64.b64decode(encoded+'='*(-len(encoded)%4),altchars=b'-_',validate=True)
+            except (ValueError,TypeError):continue
+            value={'filename':name,'mime_type':item['mime_type'],'data':data}
+        if value['filename']!=name or not value['mime_type'].startswith('image/'):continue
+        size+=len(value['data'])
+        if size>40*1024*1024:break
+        files.append({**value,'message_id':mid,'index':index})
+    return files
+
+
+async def profile_readings(archive,view,latest):
+    tid=view['thread_id']
+    async def read():
+        return await asyncio.to_thread(archive.message_readings,tid,ENGINE)
+    rows=await read()
+    key=(archive.path,archive.mailbox,tid,latest.get('id'))
+    if not latest.get('attachments'):return rows,False
+    if any(k[:2]==(archive.mailbox,tid) for k in _draft_readings):
+        return rows,True
+    task=_photo_repairs.get(key)
+    if not task:
+        files=await asyncio.to_thread(_local_photos,archive,view,latest,rows)
+        if not files:return rows,False
+        task=_photo_repairs.get(key)
+        if not task:
+            def repair():
+                from app.customer_profiles import ingest_enriched
+                result=inspect_files(view,files)
+                # Complete the projection even if the operator navigated away.
+                # A newer conversation snapshot must not inherit a stale result.
+                current=archive.get(tid) or view
+                if any(t.get('id')==latest.get('id') for t in current.get('turns',[])):
+                    ingest_enriched({**current,'attachment_readings':archive.message_readings(tid,ENGINE)})
+            task=asyncio.create_task(asyncio.to_thread(repair))
+            _photo_repairs[key]=task
+            def done(finished):
+                _photo_repairs.pop(key,None)
+                if not finished.cancelled():finished.exception()
+            task.add_done_callback(done)
+    finished,_=await asyncio.wait({task},timeout=.35)
+    return (await read(),False) if finished else (rows,True)
 
 
 def reading_details(thread_id,generation):

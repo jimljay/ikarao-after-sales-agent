@@ -179,6 +179,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.evaluate("const p=fixture.profiles.alpha.profile;Object.assign(p.product_summary,{serial_number:'UNVERIFIED-SN',order_number:'CROSS-THREAD',channel:'ERP-ONLY'});Object.assign(p.product_summary_sources,{serial_number:{thread_id:'alpha',method:'attachment_ocr',reading_status:'read',reading_reliability:'needs_review'},order_number:{thread_id:'beta',method:'customer_mail'},channel:{thread_id:'alpha',method:'lingxing_readonly'}});document.getElementById('customer-retry').onclick()")
     loaded('alex@example.test')
     assert view.locator('dt').all_text_contents()==['电话']
+    assert panel.locator('.sn-conflict').inner_text()=='图片中的 SN 待核对'
     assert not any(v in panel.text_content() for v in ['UNVERIFIED-SN','CROSS-THREAD','ERP-ONLY'])
     passed('Source binding keeps unconfirmed OCR, other conversations and ERP-only fields out of view and editor')
 
@@ -448,6 +449,179 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.wait_for_function("fixture.calls.filter(c=>c.path==='/review/connect').at(-1).body.username==='old.staff'")
     assert page.locator('#login-form input:visible').count()==2 and not errors
     passed('One identity field for setup and login, explicit historical alias uses a separate request after an authentication failure')
+    # Only backend-provided, current-inquiry metadata may decorate the model.
+    page.set_viewport_size({'width':1440,'height':980})
+    page.goto('http://fixture.test/workbench');loaded('alex@example.test')
+    chips=page.locator('#consultation-models')
+    def sn_reply(serial,models,**metadata):
+        page.evaluate("""({serial,models,metadata})=>{
+          const {profile,inquiry}=fixture.profiles.alpha;
+          profile.product_summary={serial_number:serial};
+          profile.product_summary_sources={serial_number:{method:'customer_mail',thread_id:'alpha',message_id:'demo-current'}};
+          delete inquiry.sn_color;delete inquiry.sn_conflict;
+          Object.assign(inquiry,{models,source:{method:'sn_prefix',message_id:'demo-current',evidence_method:'customer_mail'}},metadata);
+          return document.getElementById('customer-retry').onclick()
+        }""",dict(serial=serial,models=models,metadata=metadata))
+        assert chips.locator('.consultation-chip').all_text_contents()==models
+    sn_reply('bkX01-DEMO001',['Break X1'],sn_color='黑色',sn_conflict=False)
+    assert chips.locator('.sn-color').inner_text()=='SN 颜色 · 黑色'
+    assert chips.locator('.consultation-serial bdi').inner_text()=='bkX01-DEMO001' and 'bkX01-DEMO001' not in view.inner_text()
+    assert 'SN 前缀识别' in chips.locator('.consultation-chip').get_attribute('title')
+    shot('sn-color.png')
+    sn_reply('SLX1-DEMO002',['Break X1'],sn_color='',sn_conflict=False)
+    assert chips.locator('.consultation-serial bdi').inner_text()=='SLX1-DEMO002' and not chips.locator('.sn-color').count()
+    sn_reply('BKX2-DEMO003',[])
+    assert chips.inner_text()=='' and 'BKX2-DEMO003' in view.inner_text()
+    sn_reply('',[],sn_conflict=True)
+    assert chips.locator('.sn-conflict').is_visible() and not chips.locator('.sn-color').count()
+    passed('SN metadata displays supplied color and model source, omits unknown colors and legacy fields, flags conflicts even without a model')
+    sn_reply('gds02-DEMO004',['Shell S2'],sn_color='金色',sn_conflict=False)
+    assert chips.locator('.sn-color').inner_text()=='SN 颜色 · 金色'
+    page.locator('#editor').fill('Keep my unsaved reply.')
+    page.locator('#customer-edit').click()
+    assert page.locator('#customer-product').input_value()=='Shell S2'
+    assert page.locator('#customer-serial_number').input_value()=='gds02-DEMO004'
+    page.locator('#customer-product').fill('Shell S3')
+    page.evaluate("Object.assign(fixture.profiles.alpha.inquiry,{sn_conflict:true,sn_color:''})")
+    page.locator('#customer-profile-save').click()
+    chips.locator('.sn-conflict').wait_for()
+    assert chips.locator('.consultation-chip').inner_text()=='Shell S3' and '客服更正' in chips.inner_text()
+    assert not chips.locator('.consultation-serial').count()
+    assert not chips.locator('.sn-color').count() and page.locator('#editor').input_value()=='Keep my unsaved reply.'
+    saved=page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body")
+    assert saved['inquiry']=={'models':['Shell S3'],'revision':1} and saved['fields']=={}
+    assert 'sn_color' not in saved and 'sn_conflict' not in saved
+    shot('sn-conflict.png')
+    page.set_viewport_size({'width':390,'height':860})
+    assert chips.locator('.sn-conflict').is_visible() and page.locator('#customer-edit').is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth<=window.innerWidth")
+    shot('sn-conflict-mobile.png')
+    page.set_viewport_size({'width':1440,'height':980})
+    page.evaluate("fixture.pendingGet=fixture.hold('/review/threads/alpha/customer-profile');void document.getElementById('customer-retry').onclick()")
+    page.wait_for_function('fixture.waiters.has(fixture.pendingGet)')
+    page.evaluate("openRow('beta')");loaded('blair@example.test')
+    page.evaluate('fixture.release(fixture.pendingGet)');page.wait_for_timeout(70)
+    assert chips.inner_text()=='' and 'BETA-ONLY' in view.inner_text()
+    passed('Manual model edit keeps draft and omits derived SN fields, conflict wraps on mobile and late profile cannot cross threads')
+    # A completed image may change only the derived summary, with no draft
+    # event or profile revision bump. Never require a new generation for it.
+    page.goto('http://fixture.test/workbench');loaded('alex@example.test')
+    page.evaluate("""()=>{
+      const row=fixture.profiles.alpha;
+      Object.assign(row.inquiry,{models:['Ikarao Break X1'],resolution_status:'resolved',latest_message_id:'demo-current'});
+      row.erp.status='ready';
+      fixture.semanticTurns=[{id:'demo-current',sender:row.email,body:'Here is the label on my Break X1. Can you check it?',
+        attachments:[{filename:'label.png',mime_type:'image/png'}]}];
+      return openRow('alpha')
+    }""")
+    loaded('alex@example.test')
+    assert chips.inner_text()=='Ikarao Break X1'
+    page.evaluate("selected.subject='Break X1 label';showThread(selected)")
+    page.locator('#editor').fill('Please keep this unsaved text.')
+    serial='BKX01-DEMO-012345678901234567890123456789'
+    page.evaluate("""serial=>{
+      fixture.snStart=fixture.calls.length;
+      const row=fixture.profiles.alpha;
+      row.profile.product_summary={serial_number:serial};row.inquiry.sn_color='黑色';
+      row.profile.product_summary_sources.serial_number={thread_id:'alpha',message_id:'demo-current',method:'attachment_ocr',
+          reading_status:'read',reading_reliability:'high_confidence_ocr',attachment:'label.png'};
+    }""",serial)
+    full=chips.locator('.consultation-serial bdi')
+    full.wait_for(timeout=6000)
+    assert full.inner_text()==serial and chips.locator('.sn-color').is_visible()
+    assert page.locator('.inbound-reading').inner_text()=='已读取'
+    assert page.locator('#editor').input_value()=='Please keep this unsaved text.'
+    assert page.evaluate("fixture.calls.slice(fixture.snStart).every(c=>c.method==='GET')")
+    shot('sn-late-photo.png')
+    page.set_viewport_size({'width':390,'height':860})
+    assert full.is_visible() and full.evaluate("e=>e.parentElement.scrollWidth<=e.parentElement.clientWidth+1")
+    assert page.evaluate("document.documentElement.scrollWidth<=window.innerWidth")
+    shot('sn-late-photo-mobile.png')
+    page.set_viewport_size({'width':1440,'height':980})
+    page.evaluate("delete fixture.semanticTurns;openRow('beta')");loaded('blair@example.test')
+    assert serial not in panel.inner_text()
+    page.evaluate("openRow('alpha')");loaded('alex@example.test')
+    assert full.inner_text()==serial
+    passed('Late same-revision label OCR fills the full SN beside the model without re-drafting, survives narrow layout, switching and reopening')
+    page.evaluate("""()=>{
+      fixture.profiles.alpha.profile.product_summary_sources.serial_number.thread_id='beta';
+      return document.getElementById('customer-retry').onclick()
+    }""")
+    assert serial not in panel.inner_text()
+    page.evaluate("""()=>{
+      const p=fixture.profiles.alpha.profile;p.product_summary_sources.serial_number.thread_id='alpha';
+      p.ambiguous_fields=['serial_number'];return document.getElementById('customer-retry').onclick()
+    }""")
+    assert serial not in panel.inner_text() and chips.locator('.sn-conflict').is_visible()
+    page.locator('#customer-edit').click()
+    assert page.locator('#customer-serial_number').input_value()==''
+    page.locator('#customer-serial_number').fill('BKX1-MANUAL001')
+    page.locator('#customer-profile-save').click()
+    full.wait_for()
+    assert full.inner_text()=='BKX1-MANUAL001' and '客服更正' in chips.inner_text()
+    assert page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body.fields")=={'serial_number':'BKX1-MANUAL001'}
+    passed('Cross-thread and ambiguous SN never populate the editor, manual correction is sent alone and remains visible')
+    # A read-complete event received while editing must not clobber the
+    # in-place inputs. Cancel later picks up the new label, even on a saved draft.
+    page.evaluate("""()=>{
+      const row=fixture.profiles.alpha;
+      row.profile.product_summary={};row.profile.product_summary_sources={};
+      row.profile.ambiguous_fields=[];row.inquiry.sn_color='';
+      selected.turns.at(-1).attachments=[{filename:'label.png'}];
+      selected.attachment_readings=[{message_id:'demo-current',index:0,status:'processing'}];
+      showThread(selected);
+      return document.getElementById('customer-retry').onclick()
+    }""")
+    page.locator('#customer-edit').click()
+    page.locator('#customer-serial_number').fill('Staff entry in progress')
+    page.evaluate("""()=>{
+      const p=fixture.profiles.alpha.profile;
+      p.product_summary.serial_number='BKX1-PHOTO555';
+      p.product_summary_sources.serial_number={method:'attachment_ocr',thread_id:'alpha',message_id:'demo-current',
+        attachment:'label.png',reading_status:'read',reading_reliability:'high_confidence_ocr'};
+      updateIncomingReadings({...selected,attachment_readings:[{message_id:'demo-current',index:0,status:'read'}]})
+    }""")
+    page.wait_for_function("document.getElementById('customer-error').textContent.includes('当前编辑保留')",timeout=3500)
+    assert page.locator('#customer-serial_number').input_value()=='Staff entry in progress'
+    page.locator('#customer-edit-cancel').click()
+    full.wait_for(timeout=3500)
+    assert full.inner_text()=='BKX1-PHOTO555'
+    passed('A reading completion while editing preserves typed SN, cancel reconciles the new profile without rewriting the draft')
+    # Low-confidence image text is only returned in candidates, never promoted
+    # from a discarded/foreign clue into the consultation or edit fields.
+    page.evaluate("""()=>{
+      const row=fixture.profiles.alpha;
+      row.profile.product_summary={};row.profile.product_summary_sources={};
+      row.candidates=[{thread_id:'alpha',message_id:'demo-old',method:'attachment_ocr',reading_reliability:'needs_review',
+        field:'serial_number',value:'NOT-A-VERIFIED-LABEL'}];
+      return document.getElementById('customer-retry').onclick()
+    }""")
+    assert not chips.locator('.sn-conflict,.consultation-serial').count()
+    page.evaluate("""()=>{
+      fixture.profiles.alpha.candidates[0].message_id='demo-current';
+      return document.getElementById('customer-retry').onclick()
+    }""")
+    assert chips.locator('.sn-conflict').inner_text()=='图片中的 SN 待核对'
+    assert 'NOT-A-VERIFIED-LABEL' not in panel.text_content()+page.locator('#customer-candidates').text_content()
+    page.locator('#customer-edit').click()
+    assert page.locator('#customer-serial_number').input_value()==''
+    passed('Only current weak OCR candidates prompt verification and their unverified numbers never fill the consultation or editor')
+    page.locator('#customer-edit-cancel').click()
+    page.evaluate("""()=>{
+      const row=fixture.profiles.alpha;
+      row.candidates=[];row.inquiry.sn_reading_pending=true;row.inquiry.resolution_status='pending';
+      return document.getElementById('customer-retry').onclick()
+    }""")
+    assert page.locator('#inquiry-pending').inner_text()=='正在读取图片资料…'
+    page.evaluate("""()=>{
+      const row=fixture.profiles.alpha;delete row.inquiry.sn_reading_pending;row.inquiry.resolution_status='resolved';
+      row.profile.product_summary_sources.serial_number={method:'attachment_ocr',thread_id:'alpha',message_id:'demo-current',
+        reading_status:'read',reading_reliability:'needs_review',attachment:'label.png'};
+    }""")
+    chips.locator('.sn-conflict').wait_for(timeout=5000)
+    assert not page.locator('#inquiry-pending').is_visible() and not full.count()
+    assert chips.locator('.sn-conflict').inner_text()=='图片中的 SN 待核对'
+    passed('Server photo repair pending resolves into a review-only source without exposing or inventing an SN')
     exercise_learning(page,passed,shot)
     assert not errors,errors
 (out/'ui-check-results.json').write_text(json.dumps({'checks':checks,'preview':str(preview),'errors':errors},ensure_ascii=False,indent=2))

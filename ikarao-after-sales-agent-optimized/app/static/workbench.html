@@ -108,7 +108,14 @@ body{overflow:hidden;font-size:14px}.app{height:100dvh;min-height:0;overflow:hid
 .product-compact.empty-facts:not(.editing) .customer-heading{min-height:22px}
 .product-compact #customer-error:empty{display:none}
 .product-compact .customer-heading{flex-wrap:wrap}
-.consultation-chip{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.consultation-chip,.sn-color,.sn-conflict{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.sn-color,.sn-conflict,.consultation-serial{font-size:12px;color:#526058}
+.consultation-serial,.compact-fields .serial-field dd{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;overflow:visible}
+.consultation-serial bdi{font-weight:550;color:#273e30;user-select:all}
+.consultation-serial .inline-origin{white-space:nowrap}
+.product-compact:not(.editing) .customer-heading:has(.consultation-serial){flex-wrap:nowrap;align-items:baseline}
+#consultation-models:has(.consultation-serial){flex:1 1 0}
+.sn-conflict{color:#86430f;background:#fff1da;border-radius:5px;padding:3px 6px}
 .compact-fields dd{color:#354a3c;overflow-wrap:anywhere}.compact-fields dt{color:#59695e;font-size:12px}
 .personal-card .file-bar{margin-bottom:12px}.personal-card .personal-actions{display:flex;flex-wrap:wrap;gap:6px}
 .personal-card #identity-form label{display:grid;gap:5px;margin:12px 0;font-size:13px}.personal-card #identity-form input{font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px}

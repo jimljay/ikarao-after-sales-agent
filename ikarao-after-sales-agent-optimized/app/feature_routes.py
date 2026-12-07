@@ -326,6 +326,15 @@ async def customer_view(thread_id):
         raise HTTPException(409,detail='该邮件是平台自动通知，无客户咨询资料。')
     email=identity(view,review.services().get_settings().support_email)
     if not email:raise HTTPException(409,detail='无法确认客户邮箱，请核查真实发件人。')
+    # Read local extraction results only. Old mirrors may predate automatic SN indexing.
+    from app.document_reading import profile_readings
+    from app.customer_profiles import scoped_view
+    archive=mail_store()
+    turns=scoped_view(view,email,archive.mailbox).get('turns',[])
+    readings,pending=await profile_readings(archive,view,turns[-1] if turns else {})
+    if pending:view={**view,'sn_reading_pending':True}
+    if readings:
+        view={**view,'attachment_readings':readings}
     return view,email
 
 
@@ -348,11 +357,18 @@ class CustomerEdit(BaseModel):
 async def customer(thread_id:str):
     from app.mail_sync import store as mail_store
     view,email=await customer_view(thread_id)
-    from app.customer_profiles import ingest,scoped_view
-    await asyncio.to_thread(ingest,view,None,store())
+    from app.customer_profiles import ingest,ingest_enriched,scoped_view
+    from app.sn_device import attachment_facts
+    if view.get('attachment_readings'):
+        await asyncio.to_thread(ingest_enriched,scoped_view(view,email,store().mailbox),store())
+    else:
+        await asyncio.to_thread(ingest,view,None,store())
     # All saved information is already in the profile. Historical backfill runs
     # once over the local mirror, never a full scan/download for every selection.
-    candidates=extract_candidates(scoped_view(view,email,store().mailbox))
+    scoped=scoped_view(view,email,store().mailbox)
+    candidates=extract_candidates(scoped)
+    for turn in scoped.get('turns',[]):
+        candidates.extend(attachment_facts(scoped,turn.get('id'),include_uncertain=True))
     unique={(c['message_id'],c['field'],c['value'],c.get('purchase_order','')):c for c in candidates}
     from app.customer_erp import current
     erp=await current(view)
@@ -362,6 +378,15 @@ async def customer(thread_id:str):
     profile=store().customer(email)
     profile['product_summary'],profile['ambiguous_fields'],profile['product_summary_sources']=product_summary(view,email,inquiry,profile,store().mailbox,True)
     profile['summary_scope']='current_inquiry'
+    if view.get('sn_reading_pending'):
+        inquiry={**inquiry,'sn_reading_pending':True,'resolution_status':'pending'}
+    if not inquiry.get('sn_manual') and 'serial_number' not in profile['product_summary']:
+        unclear=next((c for c in candidates if c.get('field')=='serial_number' and
+                      c.get('message_id')==inquiry.get('latest_message_id') and
+                      c.get('reading_reliability')=='needs_review'),None)
+        if unclear:
+            profile['product_summary_sources']['serial_number']={k:v for k,v in unclear.items()
+                if k in {'method','thread_id','message_id','reading_status','reading_reliability','attachment'}}
     return {'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
 
 

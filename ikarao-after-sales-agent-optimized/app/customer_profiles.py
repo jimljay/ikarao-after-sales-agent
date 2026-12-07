@@ -86,7 +86,12 @@ def _merge_customer_once(s,email,candidates,thread_id):
     # Source order is oldest to latest, preserving the first recorded address
     # until a human resolves later differences rather than silently replacing it.
     by_message={}
-    for c in candidates:by_message.setdefault(c.get('message_id',''),[]).append(c)
+    for c in candidates:
+        if (c.get('method')=='attachment_ocr' and c['field']=='serial_number' and c.get('review_only')):
+            if c not in value['unassigned_candidates']:
+                value['unassigned_candidates'].append(c)
+            continue
+        by_message.setdefault(c.get('message_id',''),[]).append(c)
     all_orders={c['value'] for c in candidates if c['field']=='order_number'}
     # Group by the explicit order association extracted from a message.
     # Multiple orders in one email always create separate purchase rows.
@@ -194,6 +199,19 @@ def ingest(view,summary=None,s=None):
     for email,turns in groups.items():
         scoped={**view,'turns':turns}
         candidates=extract_candidates(scoped)
+        from app import sn_device
+        from app.customer_inquiry import models_in
+        for c in candidates:
+            if c.get('method')!='attachment_ocr' or c['field']!='serial_number':
+                continue
+            origin=next((t for t in turns if not t.get('profile_file') and t.get('id')==c.get('message_id')), {})
+            names=models_in(origin.get('body',''))
+            hints=sn_device.hints(c['value'],c.get('message_id'),'attachment_ocr')
+            different=any(x['field']=='serial_number' and x['message_id']==c['message_id']
+                          and x['value'].casefold()!=c['value'].casefold() for x in candidates)
+            if (different or hints and names and (len(names)!=1 or not sn_device.compatible(names[0],hints[0]['model']))
+                    or c.get('reading_reliability')=='needs_review' and (hints or c.get('attachment','').lower().endswith(('.png','.jpg','.jpeg','.webp','.heic')))):
+                c['review_only']=True
         for t in turns:
             from app.email_parser import is_website_support_form,parse_website_form_submission
             if is_website_support_form({'from':t.get('sender') or t.get('from',''),'subject':t.get('subject','')}):
@@ -222,12 +240,15 @@ def ingest(view,summary=None,s=None):
 def ingest_enriched(context,s=None):
     if not context.get('thread_id') or context.get('attachment_error'):return
     turns=list(context.get('turns',[]))
+    from app.sn_device import reliability,reading_parts
     for reading in context.get('attachment_readings',[]):
+        if reading.get('thread_id',context['thread_id']) != context['thread_id']:
+            continue
         origin=next((t for t in turns if t.get('id')==reading.get('message_id') and not t.get('is_support') and t.get('role')!='support'),None)
         if origin and reading.get('status')=='read' and reading.get('text'):
-            engine=reading.get('engine','');confidence=reading.get('confidence')
-            reliability='text' if engine in {'text','pdf-text','xlsx-text'} or engine=='docx-text' and not reading.get('embedded_images_read') else 'high_confidence_ocr' if isinstance(confidence,(int,float)) and confidence>=.85 else 'needs_review'
-            turns.append({**origin,'body':reading['text'],'profile_file':reading['filename'],'profile_reading_status':'read','profile_reading_reliability':reliability})
+            for part in reading_parts(reading):
+                turns.append({**origin,'subject':'','body':part['text'],'profile_file':reading.get('filename') or 'attachment',
+                              'profile_reading_status':'read','profile_reading_reliability':reliability(part)})
     ingest({**context,'turns':turns},s=s)
 
 
@@ -265,13 +286,28 @@ def manual_save(s,email,fields,purchases,revision,actor,thread_id='',inquiry_edi
     value['deleted_orders']=list(set(value['deleted_orders'])|{p['order_number'] for p in value['purchases'] if p['id'] not in ids and p.get('order_number') and not p.get('erp_link_id')})
     value['deleted_erp_links']=list(set(value['deleted_erp_links'])|{p['erp_link_id'] for p in value['purchases'] if p['id'] not in ids and p.get('erp_link_id')})
     value.update(purchases=result,confirmed=True,confirmed_by=actor,confirmed_at=time.time(),updated_at=time.time())
-    if inquiry_edit is None and inquiry_revision is None:return s.put_customer(email,value,revision)
+    if inquiry_edit is None and inquiry_revision is None:
+        if thread_id and 'serial_number' in fields:
+            value['sources']['serial_number']['message_id']=read_inquiry(s,thread_id,email).get('latest_message_id','')
+        return s.put_customer(email,value,revision)
     from app.customer_inquiry import read,manual_value
     from app.profile_records import normalize
     inquiry=read(s,thread_id,email)
     expected=inquiry_edit['revision'] if inquiry_edit else inquiry_revision
     if inquiry['revision']!=expected:raise FeatureConflict('咨询话题已变化，请重新载入后修改。')
     revised=manual_value(inquiry,inquiry_edit['models'],actor) if inquiry_edit else None
+    if 'serial_number' in fields:
+        from app import sn_device
+        mid=inquiry.get('latest_message_id','')
+        value['sources']['serial_number']['message_id']=mid
+        if revised is None:
+            revised={k:v for k,v in inquiry.items() if k not in {'revision','email','thread_id'}}
+            if revised.get('source',{}).get('method')=='sn_prefix' and not revised.get('manual'):
+                revised.update(models=[],status='unknown',source={'method':'current_customer_message','message_id':mid})
+        revised['sn_manual']=True
+        revised['sn_hints']=sn_device.hints(fields['serial_number'],mid,'manual')
+        sn_device.apply(revised,revised['sn_hints'])
+        value['sources']['serial_number']['inquiry_models']=revised['models']
     with s.db() as db:
         db.execute('BEGIN IMMEDIATE')
         row=db.execute('SELECT revision FROM customers WHERE mailbox=? AND email=?',(s.mailbox,email)).fetchone()

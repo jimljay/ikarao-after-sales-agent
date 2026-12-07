@@ -25,16 +25,31 @@ def file_parts(payload):
     return result
 
 
+def cached_attachment(mailbox, thread_id, message_id, index):
+    """Local bytes only. A cache miss must never initiate a Gmail request."""
+    directory=os.getenv('MAIL_ATTACHMENT_CACHE_DIR')
+    if not directory:
+        return None
+    key=hashlib.sha256((mailbox+'\0'+thread_id+'\0'+message_id+'\0'+str(index)).encode()).hexdigest()
+    cache=Path(directory)/key
+    try:
+        data=cache.with_suffix('.bin')
+        if data.stat().st_size>MAX_BYTES:
+            return None
+        meta=json.loads(cache.with_suffix('.json').read_text())
+        return {'filename':meta['filename'],'mime_type':meta['mime_type'],'data':data.read_bytes()}
+    except (OSError,ValueError,KeyError,TypeError):
+        return None
+
+
 def read_attachment(client, thread_id: str, message_id: str, index: int):
     cache=None
     if os.getenv('MAIL_ATTACHMENT_CACHE_DIR'):
         folder=Path(os.environ['MAIL_ATTACHMENT_CACHE_DIR']);folder.mkdir(parents=True,exist_ok=True);folder.chmod(0o700)
         key=hashlib.sha256((client.support_email+'\0'+thread_id+'\0'+message_id+'\0'+str(index)).encode()).hexdigest()
         cache=folder/key
-        if cache.with_suffix('.bin').exists() and cache.with_suffix('.json').exists():
-            meta=json.loads(cache.with_suffix('.json').read_text())
-            data=cache.with_suffix('.bin').read_bytes()
-            if len(data)<=MAX_BYTES:return {'data':data,**meta}
+        cached=cached_attachment(client.support_email,thread_id,message_id,index)
+        if cached is not None:return cached
     message = client.service.users().messages().get(userId='me', id=message_id, format='full').execute()
     if message.get('threadId') != thread_id:
         raise AttachmentError('附件不属于当前邮件对话。')

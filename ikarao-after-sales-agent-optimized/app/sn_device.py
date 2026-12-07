@@ -1,0 +1,223 @@
+"""Serial prefixes describe a product family, never a hardware revision or purchase."""
+import re
+
+COLORS = {'BK': '黑色', 'GD': '金色', 'SL': ''}
+PREFIX = r'(?:BK|GD|SL)(?:X0?[12]|S0?[123])'
+TOKEN = re.compile(r'(?<![A-Za-z0-9_-])(' + PREFIX + r')([A-Z0-9-]{0,46})(?![A-Za-z0-9_-])', re.I | re.ASCII)
+# A prefix alone is useful for identifying the family, but is never a full SN.
+BARE_SERIAL = re.compile(r'(?<![A-Za-z0-9_-])(' + PREFIX + r'(?=[A-Z0-9-]*\d)[A-Z0-9-]{4,46})(?![A-Za-z0-9_-])', re.I | re.ASCII)
+
+
+_OTHER_ID = re.compile(
+    r'(?:\b(?:sku|asin|order|tracking|invoice|receipt|ticket|reference|shipment|part|model)'
+    r'(?:\s*(?:number|id|no\.?|code))?|订单(?:号|编号)?|物流单号|运单号|快递单号|商品编码|订单号码)'
+    r'[\s:：#=-]*(?:is\s+)?$', re.I)
+_LINK = re.compile(r'(?:https?://|www\.|[^\s<>@]{1,254}@|[^\s<>/]{1,254}\.[a-z]{2,}/)[^\s<>]*',re.I)
+
+
+def matches(text, *, complete=False):
+    """Reject URL/mailbox tokens and non-serial labels at the actual match position."""
+    if not TOKEN.search(text):
+        return
+    links=iter(_LINK.finditer(text))
+    link=next(links,None)
+    for match in (BARE_SERIAL if complete else TOKEN).finditer(text):
+        while link and link.end()<=match.start():
+            link=next(links,None)
+        if link and link.start()<match.end():
+            continue
+        if _OTHER_ID.search(text[max(0,match.start()-80):match.start()]):
+            continue
+        if text[max(0,match.start()-1):match.start()] in ('/','@','='):
+            continue
+        yield match
+
+
+def prefix_only(text):
+    match=TOKEN.fullmatch(text or '')
+    return bool(match and not match[2])
+
+
+def hints(text, mid, method):
+    result = []
+    for match in matches(text or ''):
+        prefix, suffix = match.groups()
+        if suffix and not BARE_SERIAL.fullmatch(match[0]):
+            continue
+        code = prefix.upper()
+        family = 'Break X' if code[2] == 'X' else 'Shell S'
+        hint = dict(model=family+code[-1], color=COLORS[code[:2]], message_id=mid,
+                    method=method, prefix_only=not suffix)
+        if hint not in result:
+            result.append(hint)
+    return result
+
+
+def normalize_label(line):
+    """Join spaced digit groups only on an isolated serial label. Never substitute characters."""
+    match=re.fullmatch(r'(\s*(?:(?:S\s*/?\s*N|Serial (?:number|no\.?)|序列号)\s*[:：#]?\s*)?)'
+                       r'('+PREFIX+r'\d*(?:[ \t]+\d+){1,6})\s*',line,re.I)
+    if match and len(re.sub(r'\s','',match[2]))>=12:
+        return match[1]+re.sub(r'\s','',match[2])
+    return line
+
+
+def reading_parts(row):
+    """Use individual serial scores without promoting the rest of a weak OCR result."""
+    if not row.get('sn_scores') or row.get('engine') not in {'apple-vision','tesseract'}:
+        if row.get('engine') in {'apple-vision','tesseract'}:
+            row={**row,'text':'\n'.join(normalize_label(line) for line in row['text'].split('\n'))}
+        yield row
+        return
+    other=[]
+    for i,line in enumerate(row.get('text','').split('\n')):
+        if str(i) in row['sn_scores']:
+            yield {**row,'text':line,'confidence':row['sn_scores'][str(i)]}
+        else:
+            other.append(line)
+    if other:
+        yield {**row,'text':'\n'.join(other)}
+
+
+def compatible(model, family):
+    return bool(re.fullmatch(r'(?:Ikarao\s+)?'+re.escape(family)+r'(?:\s*[（(]?WBT\d+[A-Z]*[）)]?)?',model.strip(),re.I))
+
+
+def serial_context(view, latest, profile, text):
+    """Read only same-message customer evidence, including already available file readings."""
+    mid = latest.get('id','')
+    items = hints(text, mid, 'customer_mail')
+    for record in profile.get('purchases', []) + profile.get('product_clues', []):
+        for item in record.get('evidence', []):
+            if (mid and item.get('message_id') == mid and item.get('thread_id') == view['thread_id']
+                    and item.get('field') == 'serial_number' and item.get('method') == 'attachment_ocr'
+                    and item.get('reading_status') == 'read' and item.get('reading_reliability') in {'text','high_confidence_ocr'}):
+                items.extend(hints(item['value'],mid,'attachment_ocr'))
+    for reading in trusted_readings(view,mid):
+        items.extend(hints(reading['text'],mid,'attachment_ocr'))
+    return [h for i,h in enumerate(items) if h not in items[:i]]
+
+
+def reliability(row):
+    # DOCX/XLSX extraction can mix typed text and unscored OCR from embedded images.
+    if row.get('engine') in {'text','pdf-text','xlsx-text','docx-text'} and not row.get('embedded_images_read'):
+        return 'text'
+    confidence=row.get('confidence')
+    if type(confidence) in (int,float) and .85 <= confidence <= 1:
+        return 'high_confidence_ocr'
+    return 'needs_review'
+
+
+def trusted_readings(view,mid):
+    for row in view.get('attachment_readings') or []:
+        if (mid and row.get('message_id') == mid and row.get('status') == 'read' and row.get('text')
+                and row.get('thread_id',view.get('thread_id')) == view.get('thread_id')):
+            for part in reading_parts(row):
+                if reliability(part) != 'needs_review':
+                    yield part
+
+
+def apply(value, items):
+    """Preserve explicit/manual choices. Never assign a disputed colour to a device."""
+    value.update(sn_color='',sn_conflict=False)
+    if not items:
+        return value
+    models = value.get('models',[])
+    names = {h['model'] for h in items}
+    colors = {h['color'] for h in items}
+    item = items[0]
+    name = item['model']
+    mismatch = models and (len(models)!=1 or not compatible(models[0],name))
+    value['sn_conflict'] = bool(len(names)>1 or len(colors)>1 or mismatch)
+    if not models and not value.get('manual') and len(names)==1:
+        value.update(models=[name],status='identified',source={'method':'sn_prefix','message_id':item['message_id'],
+                     'evidence_method':item['method']},source_message_ids=[item['message_id']],
+                     model_sources=[{'model':name,'method':'sn_prefix','message_id':item['message_id']}])
+    if not value['sn_conflict'] and value.get('models'):
+        value['sn_color']=item['color']
+    return value
+
+
+def attachment_facts(view, mid, *, include_uncertain=False):
+    from app.workbench_features import extract_candidates
+    rows=trusted_readings(view,mid)
+    if include_uncertain:
+        rows=(part for raw in view.get('attachment_readings',[]) if mid and raw.get('message_id')==mid
+              and raw.get('thread_id',view['thread_id'])==view['thread_id'] and raw.get('status')=='read'
+              and raw.get('text') for part in reading_parts(raw))
+    for row in rows:
+        turn = {'id':mid,'body':row['text'],'profile_file':row.get('filename') or 'attachment',
+                'profile_reading_status':'read','profile_reading_reliability':reliability(row)}
+        for fact in extract_candidates({'thread_id':view['thread_id'],'turns':[turn]}):
+            if fact['field']=='serial_number':
+                yield fact
+
+
+# Strip only the specific uncertainty phrase. An independent claim later in the
+# sentence still goes through the same checks, even after a disclaimer.
+_UNKNOWN_SILVER = re.compile(
+    r'(?:不能|无法|不能够|不能单独|不足以|没法|尚未|难以)(?:仅凭(?:此|该)?\s*(?:SN|序列号)\s*)?'
+    r'(?:确认|判断|确定|推断|看出|辨别|识别)(?:(?:该|此|您的?|这台)?(?:设备|产品|机器|机身|音箱|颜色|它))?'
+    r'(?:是否|是不是|为不为|是)?(?:为|是|属于)?(?:银色|銀色)'
+    r"|(?:cannot|can't|can’t|can not|unable to|does not|doesn['’]t|not enough to|insufficient to)\s+"
+    r"(?:confirm|verify|establish|determine|show|indicate|tell(?: us)?|say)\s+"
+    r"(?:(?:from|using|based on)\s+(?:the |your |this )?(?:serial number|s/?n)(?: alone)?\s+)?"
+    r"(?:(?:whether|if|that)\s+)?(?:(?:the |your |this )?(?:unit|device|speaker|product|colou?r|it)\s*(?:is|['’]s)\s+)?"
+    r"(?:a\s+)?silver\b", re.I)
+_SERIAL_CONTEXT = re.compile(r'(?<![a-z0-9])(?:s/?n|serial(?: number)?|prefix)(?![a-z0-9])|序列号|序號|前缀|编码',re.I)
+_BATCH_OR_REVISION = re.compile(
+    r'20\d{2}\s*年\s*(?:\d{1,2}\s*月\s*)?(?:份|的|所)?\s*(?:生产|出厂|制造|批次|批产品)'
+    r'|(?:较新|较旧|更新|更旧|最新|较早|较晚|新款|老款|新版|旧版|新一代|老一代)的?硬件(?:版本|版|代次|批次)?'
+    r'|硬件(?:版本|版|代次)?(?:属于|是|为|比较|相对)?(?:较新|较旧|更新|更旧|最新|较早|较晚|新版|旧版)'
+    r'|\b(?:newer|older|latest|earlier|later|recent|new|old|updated|upgraded)[ -]+hardware(?:[ -]+(?:revision|version|generation))?\b'
+    r'|\bhardware(?: revision| version)?\s+(?:is|looks|seems)\s+(?:newer|older|more recent)\b'
+    r'|\b(?:20\d{2}\s+(?:production |manufacturing |factory )?(?:batch|run|lot|build)|'
+    r'(?:batch|built|production run|manufacturing lot)\s+(?:from |of |in )?(?:[a-z]+ )?20\d{2})\b',re.I)
+_UNCERTAIN = re.compile(r'无法|不能|不代表|不足以|不确定|无法得知|是否|不能据此|'
+                        r"\b(?:cannot|can not|can['’]t|does not|doesn['’]t|unable to|whether|not enough to)\b",re.I)
+
+
+def _serial_inference(body):
+    for sentence in re.split(r'[。！？.!?\n]',body):
+        if not (_SERIAL_CONTEXT.search(sentence) or TOKEN.search(sentence)):
+            continue
+        for clause in re.split(r'[，,；;]|但是|但|然而|\b(?:but|however|yet)\b',sentence,flags=re.I):
+            if _BATCH_OR_REVISION.search(clause) and not _UNCERTAIN.search(clause):
+                return True
+    return False
+
+
+def reply_problem(body, inquiry, knowledge):
+    """Check the final generated prose, including any reviewer/translation replacement."""
+    items=inquiry.get('sn_hints') or []
+    if not items or not body:
+        return ''
+    color=inquiry.get('sn_color','')
+    colors=_UNKNOWN_SILVER.sub('',body)
+    if (re.search(r'\b(?:silver|silber|argenté[e]?|platead[oa]|argento|pratead[oa]|zilver)\b|银色|銀色|银灰|シルバー|실버',colors,re.I)
+            or color!='金色' and re.search(r'\bgold(?:en)?\b|金色|ゴールド',colors,re.I)
+            or color!='黑色' and re.search(r'\bblack\b(?!\s+(?:screen|display|out))|黑色(?!屏幕)|ブラック',colors,re.I)):
+        return '序列号无法证实回复中的颜色'
+    if _serial_inference(body):
+        return '序列号不能证实生产批次或硬件新旧'
+    if re.search(r'\b(?:manufactured|manufacturing date|production date|produced in|built in|made in|'
+                 r'(?:first|second|third|fourth|\d+(?:st|nd|rd|th))[- ](?:gen|generation)|'
+                 r'(?:generation|gen|hardware (?:revision|version))\s*[-:#]?\s*(?:[a-z]?\d+[a-z]?|[a-z])|20\d{2}\s+(?:edition|model|batch))\b'
+                 r'|(?:生产|出厂|制造)(?:日期|时间|年份|于)|第[一二三四五六七八九十\d]+代|20\d{2}年.{0,10}(?:生产|出厂|制造)|硬件(?:版本|代次)[为是：:\s]*[A-Z0-9]',body,re.I):
+        return '序列号不能证实生产日期、批次或硬件代际'
+    stated=' '.join(inquiry.get('models',[])).upper()
+    if any(code.upper() not in stated.split() for code in re.findall(r'\bWBT\d+[A-Z]*\b',body,re.I)):
+        return '序列号不能确定硬件版本'
+    voltages=re.findall(r'(?<![\d.])\d+(?:[.,]\d+)?\s*(?:volts?\b|v\b|伏特?)',body,re.I)
+    if voltages and (inquiry.get('sn_conflict') or knowledge.get('requires_version')):
+        facts=' '.join(str(ref.get('value','')) for ref in knowledge.get('references',[]))
+        def norm(value):
+            return re.sub(r'\s+','',re.sub(r'volts?|伏特?', 'v',value.lower())).replace(',','.')
+        if inquiry.get('sn_conflict') or any(not re.search(r'(?<![\d.])'+re.escape(norm(v)),norm(facts)) for v in voltages):
+            return '存在型号冲突或没有跨版本一致的电压依据'
+    if inquiry.get('models') and not inquiry.get('sn_conflict') and re.search(
+            r'\b(?:what|which)\s+(?:is\s+)?(?:your\s+|the\s+|device\s+|speaker\s+|exact\s+)*model\b|'
+            r'\b(?:provide|send|share|tell us|confirm)\b.{0,26}\bmodel (?:name|number)\b|'
+            r'(?:请|能否|麻烦).{0,12}(?:提供|告知|确认).{0,8}(?:设备|机器|产品|音箱)?型号',body,re.I):
+        return '已能识别设备型号，回复仍在重复询问'
+    return ''

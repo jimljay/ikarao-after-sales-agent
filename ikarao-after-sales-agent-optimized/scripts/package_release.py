@@ -33,7 +33,7 @@ def included(path: Path) -> bool:
 
 
 def build(output: Path | None = None) -> Path:
-    output = output or ROOT.parent / "ikarao-after-sales-agent-v1.7.2-optimized.zip"
+    output = output or ROOT.parent / "ikarao-after-sales-agent-v1.7.3-optimized.zip"
     files = sorted(path for path in ROOT.rglob("*") if included(path))
     manifest = []
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:

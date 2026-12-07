@@ -485,6 +485,12 @@ class AfterSalesAgentRunner:
         from app.email_parser import thread_notice
         if reason:=thread_notice(thread_ctx):
             return {'processing_error':True,'detected_category':'system-notice','draft_reply':'','reason':reason}
+        readings=thread_ctx.get('attachment_readings') or []
+        if any(r.get('thread_id',thread_ctx.get('thread_id'))!=thread_ctx.get('thread_id') for r in readings):
+            # A mixed aggregate cannot establish which text belongs to this conversation.
+            readings=[r for r in readings if r.get('thread_id',thread_ctx.get('thread_id'))==thread_ctx.get('thread_id')]
+            thread_ctx={**thread_ctx,'attachment_readings':readings,'attachment_text':'\n'.join(
+                r.get('text','') for r in readings if r.get('status')=='read')}
         system_instruction = load_rules_and_skills(self.settings.rules_dir, self.settings.skills_dir)
         turns = thread_ctx.get("turns") or []
         attachments = thread_ctx.get("attachments") or []
@@ -563,6 +569,15 @@ class AfterSalesAgentRunner:
                 inquiry_store=FeatureStore(Path(self.settings.operations_db_path).with_name('workbench-features.db'),self.settings.support_email)
                 inquiry=await resolve_inquiry(inquiry_store,thread_ctx,email,self.settings)
         except Exception:pass
+        system_instruction+='\nDo not derive product models or colors from arbitrary codes, URLs, other IDs or unverified OCR. Only use the scoped serial interpretation from the current inquiry.\n'
+        if inquiry.get('sn_hints') or inquiry.get('sn_conflict'):
+            focus['serial_device']={k:inquiry.get(k) for k in ('models','sn_color','sn_conflict','manual')}
+            guidance=(' A known serial prefix identifies only the product family. Do not ask for an already '
+                      'identified model or a supplied serial number. A prefix alone is not a full SN. Never '
+                      'infer hardware revision, manufacture date or warranty from it. When evidence conflicts, '
+                      'respect the staff correction or clarify only the discrepancy before model-specific advice.')
+            focus['instruction']=focus.get('instruction','')+guidance
+            system_instruction+=guidance
         if inquiry.get('resolution_status')=='superseded':
             return {'processing_error':True,'status_label':'AI-Escalation','draft_reply':'',
                     'internal_summary':'本轮已有更新的客户消息，请重新载入后起草。'}
@@ -641,7 +656,7 @@ class AfterSalesAgentRunner:
         confirmed_scope = [o for o in erp.get('orders',[]) if o.get('order_number','').lstrip('#').upper() in order_scope]
         verified_models = {i['product_mapping']['model'] for o in confirmed_scope for i in o.get('items',[])
                            if i.get('product_mapping',{}).get('status')=='matched'}
-        if semantic and not inquiry.get('models') and len(verified_models)==1 and len(confirmed_scope)==1:
+        if semantic and not inquiry.get('models') and not inquiry.get('sn_conflict') and len(verified_models)==1 and len(confirmed_scope)==1:
             # A verified order explicitly relevant to this request can supply specs.
             # Keep its source separate from the customer's stated consultation model.
             erp_model=next(iter(verified_models))
@@ -649,6 +664,8 @@ class AfterSalesAgentRunner:
                 knowledge=await asyncio.to_thread(retrieve,{'preferred_product':erp_model,'knowledge_subject':subject,'turns':[{'role':'customer','body':latest_customer_text}]})
         elif semantic and not inquiry.get('models'):
             knowledge={'status':'model_unknown','references':[],'models':[],'requires_version':False}
+        if inquiry.get('sn_conflict') and not inquiry.get('manual'):
+            knowledge={'status':'serial_conflict','references':[],'models':[],'requires_version':False}
         # Preserve import warnings for audit, but keep them out of all model prompts.
         audit_references = knowledge['references']
         knowledge = {**knowledge, 'references': [r for r in audit_references if r.get('status') == 'ready']}
@@ -881,6 +898,13 @@ class AfterSalesAgentRunner:
         from app.quick_reply import is_generic_reply
         if review_blocked:
             outgoing = ''
+        if inquiry.get('sn_hints') and SAFETY_RISK not in triage.business_risks:
+            from app.sn_device import reply_problem
+            if problem:=reply_problem(outgoing,inquiry,knowledge):
+                guarded['internal_summary'] += ' '+problem+'，已阻止生成，请人工核对。'
+                guarded['status_label']='AI-Escalation'
+                focus_verdict={'status':'blocked','reason':problem}
+                outgoing=''
         if internal_leak(outgoing):
             # Never trim a suspicious paragraph and pretend the rest is safe.
             guarded["internal_summary"] += " 检测到内部备注，已阻止草稿写入。"
@@ -934,4 +958,6 @@ class AfterSalesAgentRunner:
             guarded['internal_summary'] += (f' 已收到{material}，请人工审核，勿重复索取。' if material else
                                             ' 客户不便提供材料，请根据描述人工审核。')
         guarded['inquiry_devices']=inquiry.get('models',[])
+        if inquiry.get('sn_conflict'):
+            guarded['internal_summary']+=' 序列号与设备资料有差异，请人工核对。'
         return guarded

@@ -6,9 +6,10 @@ import json
 import re
 import time
 from app.customer_profiles import scoped_view
+from app import sn_device
 from app.workbench_features import FeatureConflict
 
-MODEL=re.compile(r'(?<![A-Za-z0-9_])(?:Break\s*X[12](?:[-\s]*(?:power\s+cable|carrying\s+case|dust\s+bag))?|Shell\s*S[123]|Sparkle\s*K1|Sense\s*(?:500|Sub)|TurnUp|Prism\s*L1|MICBOX\s*PRO|M(?:27|29B?|36)|K(?:10|30|50|70|90)|(?:SS|MS|DB|LUG|STRAP)\s*\d+|X[12]|S[123]|WBT\d+[A-Z]?)(?![A-Za-z0-9_])',re.I)
+MODEL=re.compile(r'(?<![A-Za-z0-9_])(?:Break\s*X0?[12](?:[-\s]*(?:power\s+cable|carrying\s+case|dust\s+bag))?|Shell\s*S0?[123]|Sparkle\s*K1|Sense\s*(?:500|Sub)|TurnUp|Prism\s*L1|MICBOX\s*PRO|M(?:27|29B?|36)|K(?:10|30|50|70|90)|(?:SS|MS|DB|LUG|STRAP)\s*\d+|X0?[12]|S0?[123]|WBT\d+[A-Z]?)(?![A-Za-z0-9_])',re.I)
 QUESTION=re.compile(r'\?|？|\b(?:about|compar\w*|vs\.?|versus|which|difference|interested|consider\w*|buy|purchase|looking\s+(?:at|for)|new question)\b|咨询|想问|对比|比较|哪个|区别|想买',re.I)
 
 
@@ -35,6 +36,7 @@ def clean(body):
 
 def canonical(raw):
     value=re.sub(r'\s+',' ',raw).strip()
+    value=re.sub(r'(?i)^((?:Break\s*|Shell\s*)?[XS])0([123])(?=$|[\s-])',r'\1\2',value)
     family=re.fullmatch(r'(?:(Break|Shell|Sparkle|Prism)\s*)?([XSKL])(\d)(.*)',value,re.I)
     if family:
         prefix=family[1] or {'X':'Break','S':'Shell'}.get(family[2].upper())
@@ -115,7 +117,7 @@ def receipt_fields(view, turns):
 def read(s,thread_id,email):
     initialize(s)
     with s.db() as db:row=db.execute('SELECT value,revision FROM customer_inquiries WHERE mailbox=? AND thread_id=? AND email=?',(s.mailbox,thread_id,email)).fetchone()
-    return {**(json.loads(row[0]) if row else {'models':[],'status':'unknown','manual':False,'history':[],'source':{}}),
+    return {'sn_color':'','sn_conflict':False,**(json.loads(row[0]) if row else {'models':[],'status':'unknown','manual':False,'history':[],'source':{}}),
             'revision':row[1] if row else 0,'thread_id':thread_id,'email':email}
 
 
@@ -124,9 +126,11 @@ def ensure(s,view,email):
     turns=[t for t in scoped_view(view,email,s.mailbox).get('turns',[]) if not t.get('profile_file')]
     latest=turns[-1] if turns else {};last_models=models_in(latest.get('body',''))
     latest_key=latest.get('id') or 'body:'+hashlib.sha256(clean(latest.get('body','')).encode()).hexdigest()
+    profile=s.customer(email)
+    serial_hints=sn_device.serial_context(view,latest,profile,clean(latest.get('body','')))
     selected=last_models;origin=latest
     reset=bool(re.search(r'(?i)different (?:device|product|model)|another (?:device|product)|new (?:topic|question)|换个|另一个(?:设备|型号|问题)',clean(latest.get('body',''))))
-    if not selected and not reset:
+    if not selected and not reset and not serial_hints:
         for turn in reversed(turns[:-1]):
             selected=models_in(turn.get('body',''))
             if selected:origin=turn;break
@@ -139,7 +143,7 @@ def ensure(s,view,email):
             if prior_models:topic_start=prior.get('id','')
     attachment_context=[]
     if not selected and not reset:
-        profile=s.customer(email);ids={t.get('id') for t in turns}
+        ids={t.get('id') for t in turns}
         for record in profile.get('purchases',[])+profile.get('product_clues',[]):
             for item in record.get('evidence',[]):
                 if item.get('field')=='product' and item.get('method')=='attachment_ocr' and item.get('reading_status')=='read' and item.get('reading_reliability') in {'text','high_confidence_ocr'} and item.get('thread_id')==tid and item.get('message_id') in ids:
@@ -148,7 +152,14 @@ def ensure(s,view,email):
         if len(options)==1:
             selected=options;origin={'id':attachment_context[-1].get('message_id',''),'attachment':attachment_context[-1].get('attachment','')}
             topic_start=attachment_context[0].get('message_id','')
-    fingerprint=hashlib.sha256(json.dumps([3,[(t.get('id',''),message_subject(view,t,s.mailbox,email),clean(t.get('body',''))) for t in turns],attachment_context],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    source=profile.get('sources',{}).get('serial_number',{})
+    manual_sn=(source.get('method')=='manual' and source.get('thread_id')==tid
+               and (source.get('message_id')==latest_key or
+                    bool(selected) and source.get('inquiry_models')==selected and not reset))
+    if manual_sn:
+        serial_hints=sn_device.hints(profile.get('fields',{}).get('serial_number',''),latest_key,'manual')
+    fingerprint=hashlib.sha256(json.dumps([6,manual_sn,serial_hints,
+        sorted((f['value'],f.get('attachment',''),f.get('reading_reliability','')) for f in sn_device.attachment_facts(view,latest.get('id',''),include_uncertain=True)),[(t.get('id',''),message_subject(view,t,s.mailbox,email),clean(t.get('body',''))) for t in turns],attachment_context],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
     with s.db() as db:
         db.execute('BEGIN IMMEDIATE')
         row=db.execute('SELECT value,revision FROM customer_inquiries WHERE mailbox=? AND thread_id=? AND email=?',(s.mailbox,tid,email)).fetchone()
@@ -170,6 +181,9 @@ def ensure(s,view,email):
         value['topic_start_message_id']=(current.get('topic_start_message_id') or topic_start) if keep_manual or not reset and current.get('models')==selected else topic_start
         value['source']=current.get('source',{}) if keep_manual else {'method':'customer_attachment_context' if origin.get('attachment') else 'current_customer_message' if origin is latest else 'same_conversation_customer_context','message_id':origin.get('id',''),**({'attachment':origin['attachment']} if origin.get('attachment') else {})}
         value['status']='comparison' if len(value['models'])>1 else 'identified' if value['models'] else 'unknown'
+        value['sn_manual']=manual_sn
+        value['sn_hints']=serial_hints
+        sn_device.apply(value,serial_hints)
         revision=(row[1] if row else 0)+1
         db.execute('INSERT OR REPLACE INTO customer_inquiries VALUES (?,?,?,?,?)',(s.mailbox,tid,email,json.dumps(value,ensure_ascii=False),revision))
     return {**value,'revision':revision,'thread_id':tid,'email':email}
@@ -185,9 +199,11 @@ def manual_value(current,models,actor):
         if unique != current.get('models'):
             metadata['relevant_facts']=[]
             metadata['model_sources']=[]
-    return {**{k:v for k,v in current.items() if k not in {'revision','email','thread_id'}},**metadata,'models':unique,
+    value={**{k:v for k,v in current.items() if k not in {'revision','email','thread_id'}},**metadata,'models':unique,
         'status':'comparison' if len(unique)>1 else 'identified' if unique else 'unknown','manual':True,
         'source':{'method':'manual_inquiry','actor':actor,'message_id':current.get('latest_message_id','')},'history':history[-30:],'updated_at':time.time()}
+
+    return sn_device.apply(value,value.get('sn_hints',[]))
 
 
 def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
@@ -201,23 +217,40 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     phone_candidates=extract_candidates({**view,'turns':[{**t,'body':clean(t.get('body','')),'subject':''} for t in turns]})
     candidates.extend(c for c in phone_candidates if c['field']=='phone' and c not in candidates)
     span_ids={t.get('id') for t in span}
+    for mid in span_ids:candidates.extend(sn_device.attachment_facts(view,mid))
     for record in profile.get('purchases',[])+profile.get('product_clues',[]):
         candidates.extend(e for e in record.get('evidence',[]) if e.get('field')!='phone' and e.get('method')=='attachment_ocr' and e.get('reading_status')=='read' and e.get('reading_reliability') in {'text','high_confidence_ocr'} and e.get('thread_id')==view['thread_id'] and e.get('message_id') in span_ids)
     if 'relevant_facts' in inquiry:
         candidates.extend(receipt_fields(view,span))
         relevant={tuple(f) for f in inquiry['relevant_facts']}
-        candidates=[c for c in candidates if (c.get('message_id'),c['field'],c['value']) in relevant]
+        # A matching label in this customer turn is direct evidence even if a cached
+        # semantic verdict omitted the SN fact or staff corrected just the model.
+        def current_label(c):
+            if c['field']!='serial_number' or c.get('method')!='attachment_ocr' or len(inquiry.get('models',[]))!=1:
+                return False
+            if not turns or c.get('message_id')!=turns[-1].get('id'):
+                return False
+            clues=sn_device.hints(c['value'],c['message_id'],'attachment_ocr')
+            return bool(clues and sn_device.compatible(inquiry['models'][0],clues[0]['model']))
+        candidates=[c for c in candidates if (c.get('message_id'),c['field'],c['value']) in relevant or current_label(c)]
     models=inquiry.get('models',[])
     summary={'product':models[0] if len(models)==1 else ''};sources={'product':inquiry.get('source',{})}
     ambiguous=['product'] if len(models)>1 else []
-    presales=bool(re.search(r'(?i)\b(?:compar\w*|vs\.?|versus|consider\w*|looking to buy|interested in|which|before (?:I )?buy)\b|售前|想买|对比|比较|考虑买',clean(span[-1].get('body','')) if span else ''))
+    presales=bool(re.search(r'(?i)\b(?:compar\w*|vs\.?|versus|consider\w*|looking to buy|interested in|which (?:one|model) (?:should|would) (?:I|we) buy|before (?:I )?buy)\b|售前|想买|对比|比较|考虑买',clean(span[-1].get('body','')) if span else ''))
     for key in ('serial_number','channel','order_number','phone'):
         vals=list(dict.fromkeys(c['value'] for c in candidates if c['field']==key)) if key=='phone' or not presales and len(models)<2 else []
+        if key=='serial_number':
+            vals=list({v.casefold():v for v in vals if not sn_device.prefix_only(v)}.values())
+            if inquiry.get('sn_conflict') or (len(models)==1 and any(
+                    not sn_device.compatible(models[0],h['model']) for v in vals
+                    for h in sn_device.hints(v,'','attachment_ocr'))):
+                vals=[]
+                ambiguous.append(key)
         summary[key]=vals[0] if len(vals)==1 else ''
         if len(vals)==1:sources[key]=next(c for c in reversed(candidates) if c['field']==key and c['value']==vals[0])
         if len(vals)>1:ambiguous.append(key)
         source=profile.get('sources',{}).get(key,{})
-        if source.get('method')=='manual' and source.get('thread_id')==view['thread_id'] and (key=='phone' or source.get('inquiry_models')==models):
+        if source.get('method')=='manual' and source.get('thread_id')==view['thread_id'] and (key=='phone' or source.get('inquiry_models')==models or key=='serial_number' and source.get('message_id')==inquiry.get('latest_message_id') and source.get('message_id')):
             summary[key]=profile.get('fields',{}).get(key,'')
             sources[key]=source
             if key in ambiguous:ambiguous.remove(key)

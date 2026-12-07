@@ -324,9 +324,12 @@ def extract_candidates(view):
         # An English word after “S/N” (e.g. “S/N attached”) is not a label
         # value. A deliberate identifier or label delimiter can support an all-letter SN.
         from app.profile_records import serial_placeholder
+        from app.sn_device import TOKEN, matches as serial_tokens
         serial_matches=[m for m in re.finditer(patterns['serial_number'],text,re.I)
-                        if not serial_placeholder(m[1]) and (any(ch.isdigit() for ch in m[1]) or '-' in m[1]
+                        if not TOKEN.fullmatch(m[1]) and not serial_placeholder(m[1]) and (any(ch.isdigit() for ch in m[1]) or '-' in m[1]
                         or m[1].isupper() or re.search(r'[:：#]',text[m.start():m.start(1)]))]
+        serial_matches.extend(serial_tokens(body,complete=True))
+        serial_matches.sort(key=lambda match:match.start())
         correction=bool(re.search(r'\b(?:correction|correct (?:serial|s\s*/?\s*n)|previous.{0,30}(?:wrong|incorrect)|only (?:have )?one (?:unit|device))\b|更正|纠正|之前.{0,8}(?:错|不对)|只有一台',body,re.I))
         additional=not correction and (bool(re.search(r'\b(?:second|another|additional|two|three|[2-9])\b.{0,35}\b(?:unit|device|speaker|microphone|Shell|Break)\b|\b(?:first|second|another|additional)\s+(?:unit|device)\b|第二台|另一台|两台|三台',body,re.I)) or len(serial_matches)>1 and len({m.group().casefold() for m in model_matches})>1)
         for field,pattern in patterns.items():

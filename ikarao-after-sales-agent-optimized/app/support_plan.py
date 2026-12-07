@@ -316,8 +316,12 @@ def evidence_intake(view, sop, mailbox):
     if any(extract_external_media_links(body(t)) for t in window) or (
             len(view['turns']) == 1 and view.get('external_media_links')):
         kinds.add('media_link')
-    if any(x['field']=='serial_number' for x in extract_candidates({'turns':window})) or any(
-            re.search(r'序列号[为是：:\s]*[A-Za-z0-9-]{5,}', body(t)) for t in window):
+    from app.sn_device import TOKEN, trusted_readings
+    if (any(x['field']=='serial_number' for x in extract_candidates({'turns':window}))
+            or any(not TOKEN.fullmatch(m[1]) for t in window
+                   for m in re.finditer(r'序列号[为是：:\s]*([A-Za-z0-9-]{5,})', body(t)))
+            or any(x['field']=='serial_number' for mid in ids for row in trusted_readings(view,mid)
+                   for x in extract_candidates({'turns':[{'body':row['text']}]}))):
         kinds.add('serial')
     # A standalone submission can have a generic subject and no description.
     technical = any(k.startswith(('02.','03.','04.')) for k in sop['ids'])
