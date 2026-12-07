@@ -16,6 +16,7 @@ from app.followup_scanner import (
     TIER_HIGH_NPS,
     TIER_RESOLVED_CARE,
     TIER_UNCONFIRMED,
+    DraftNotCreatedError,
     FollowupScanner,
     FollowupStore,
     classify_followup_tier,
@@ -34,13 +35,15 @@ SUPPORT = "support@ikarao.com"
 
 def make_thread(customer_body="The microphone cuts out. Can you help me?",
                 support_body="Please try restarting the device.", *, thread_id="thread-1",
-                support_id="<support-1@example.com>", support_ts=NOW - 5 * DAY):
+                support_id="gmail-support-1", support_ts=NOW - 5 * DAY,
+                support_rfc_id="<support-1@example.com>"):
     return {
         "thread_id": thread_id,
         "subject": "Microphone support",
         "turns": [
             {"id": "customer-1", "from": CUSTOMER, "timestamp": support_ts - HOUR, "body": customer_body},
-            {"id": support_id, "from": SUPPORT, "timestamp": support_ts, "body": support_body},
+            {"id": support_id, "from": SUPPORT, "timestamp": support_ts, "body": support_body,
+             "payload": {"headers": [{"name": "Message-ID", "value": support_rfc_id}]}},
         ],
     }
 
@@ -118,6 +121,17 @@ class TestFollowupEligibility(unittest.TestCase):
         pending = {**make_thread(), "has_pending_draft": True}
         draft_turn = make_thread()
         draft_turn["turns"].append({"id": "draft-1", "labelIds": ["DRAFT"]})
+        mismatched_form = make_thread(f"Email: {CUSTOMER}\nBody: The microphone cuts out.")
+        mismatched_form["turns"][0].update({
+            "from": "mailer@shopify.com",
+            "subject": "New customer message on December 7",
+            "payload": {"headers": [{"name": "Reply-To", "value": "other@example.com"}]},
+        })
+        refund_after_shipment = make_thread(support_body="Your refund has been issued.")
+        refund_after_shipment["turns"].insert(1, {
+            "role": "support", "timestamp": NOW - 5 * DAY - HOUR / 2,
+            "body": "Your replacement was shipped.",
+        })
         cases = (
             ("Auto-Submitted", auto_reply, "automated_message"),
             ("bounce subject", bounce, "automated_message"),
@@ -130,6 +144,11 @@ class TestFollowupEligibility(unittest.TestCase):
             ("hostility", make_thread("This is the worst service."), "severe_emotion"),
             ("pending draft flag", pending, "pending_draft"),
             ("Gmail draft label", draft_turn, "pending_draft"),
+            ("Shopify recipient mismatch", mismatched_form, "form_recipient_mismatch"),
+            ("support confirmed refund", make_thread(support_body="Your refund was processed."), "refund_closed"),
+            ("customer received refund", make_thread("I received my refund. The issue is resolved!", "Happy to help."),
+             "refund_closed"),
+            ("refund after replacement shipment", refund_after_shipment, "refund_closed"),
         )
         for case, thread, reason in cases:
             with self.subTest(case=case):
@@ -154,6 +173,33 @@ class TestFollowupEligibility(unittest.TestCase):
         )
         creator.assert_not_called()
         self.assertEqual(store.list_records(), [])
+
+    def test_resolves_current_form_recipient_from_trusted_customer_turn(self):
+        for sender, body, reply_to in (
+            ("no-reply@powerfulform.com", f"Email: {CUSTOMER}\nBody: Help, please.", ""),
+            ("mailer@shopify.com", f"Email: {CUSTOMER}\nBody: Help, please.", f"Customer <{CUSTOMER}>"),
+            ("mailer@shopify.com", "Body: Help, please.", CUSTOMER),
+        ):
+            with self.subTest(sender=sender, body=body):
+                thread = make_thread(body)
+                thread["website_form"] = {"customer_email": "older-customer@example.com"}
+                thread["turns"][0].update({
+                    "from": sender, "subject": "New customer message on December 7", "reply_to": reply_to,
+                })
+                result = evaluate_thread_eligibility(thread, now_ts=NOW)
+                self.assertTrue(result.eligible)
+                self.assertEqual(result.recipient_email, CUSTOMER)
+
+    def test_refund_exclusion_requires_a_confirmation_and_allows_later_replacement(self):
+        for customer_body, support_body in (
+            ("Could I get a refund?", "We will let you know once your refund has been processed."),
+            ("I haven't received my refund.", "Your refund was not processed."),
+            ("The microphone cuts out.", "We are looking into it.\n> Your refund was processed."),
+            ("I received my refund.", "Your replacement unit was delivered."),
+        ):
+            with self.subTest(customer_body=customer_body, support_body=support_body):
+                result = evaluate_thread_eligibility(make_thread(customer_body, support_body), now_ts=NOW)
+                self.assertTrue(result.eligible)
 
     def test_additional_opt_out_phrases(self):
         for body in (
@@ -221,8 +267,9 @@ class TestFollowupDrafts(unittest.TestCase):
             ("The replacement works well.", "Happy to help.", TIER_RESOLVED_CARE),
             ("The microphone cuts out.", "Your replacement has been shipped.", TIER_RESOLVED_CARE),
             ("The microphone cuts out.", "Your replacement was delivered.", TIER_RESOLVED_CARE),
-            ("The microphone cuts out.", "Your refund was processed.", TIER_RESOLVED_CARE),
-            ("The microphone cuts out.", "Your tracking number is ABC123.", TIER_RESOLVED_CARE),
+            ("The microphone cuts out.", "Your refund was processed.", TIER_UNCONFIRMED),
+            ("The microphone cuts out.", "Your tracking number is ABC123.", TIER_UNCONFIRMED),
+            ("The microphone cuts out.", "Your replacement tracking number is ABC123.", TIER_RESOLVED_CARE),
             ("The microphone cuts out.", "We'll share the tracking number once it ships.", TIER_UNCONFIRMED),
             ("I love my Ikarao!", "Happy to help.", TIER_HIGH_NPS),
             ("The replacement works great!", "Happy to help.", TIER_HIGH_NPS),
@@ -251,7 +298,10 @@ class TestFollowupDrafts(unittest.TestCase):
                 with self.subTest(lang=lang, tier=tier):
                     draft = generate_followup_draft(tier, [], reply_language=lang, customer_name="Taylor")
                     self.assertEqual(draft["language"], lang)
-                    self.assertIn("Taylor", draft["body"])
+                    greeting, template_body = draft["body"].split("\n\n", 1)
+                    self.assertIn("Taylor", greeting)
+                    self.assertEqual(template_body, followup_scanner._FOLLOWUP_TEMPLATES[lang][tier])
+                    self.assertFalse(draft["body"].rstrip().endswith("Ikarao Support"))
                     self.assertEqual(draft["compliance_warnings"], [])
                     localized_bodies.add(draft["body"])
             self.assertEqual(len(localized_bodies), 3)
@@ -365,17 +415,34 @@ class TestFollowupScanner(unittest.TestCase):
         self.assertEqual(self.creator.call_count, 1)
         self.assertEqual(len(reopened.list_records()), 1)
 
-    def test_draft_reply_id_falls_back_to_thread_context_then_internal_id(self):
-        for source, thread_rfc_id in (("context", "<thread-context@example.com>"), ("internal", "")):
-            with self.subTest(source=source):
-                thread = make_thread(thread_id=f"thread-{source}", support_id="gmail-support-1")
-                thread["rfc_message_id"] = thread_rfc_id
+    def test_draft_reply_id_falls_back_to_thread_context(self):
+        thread = make_thread()
+        del thread["turns"][-1]["payload"]
+        thread["rfc_message_id"] = "<thread-context@example.com>"
 
-                result = self.scanner.run([thread], dry_run=False, now_ts=NOW)
+        result = self.scanner.run([thread], dry_run=False, now_ts=NOW)
 
-                self.assertEqual(result["drafts_created"], 1)
-                self.assertEqual(self.creator.call_args.kwargs["rfc_message_id"],
-                                 thread_rfc_id or "gmail-support-1")
+        self.assertEqual(result["drafts_created"], 1)
+        self.creator.assert_called_once()
+        self.assertEqual(self.creator.call_args.kwargs["rfc_message_id"], thread["rfc_message_id"])
+
+    def test_missing_rfc_message_id_queues_locally(self):
+        thread = make_thread()
+        del thread["turns"][-1]["payload"]
+
+        result = self.scanner.run([thread], dry_run=False, now_ts=NOW)
+
+        self.assertEqual(result["queued"], 1)
+        self.assertEqual(result["drafts_created"], 0)
+        self.assertEqual(result["results"][0]["action"], "queued")
+        self.creator.assert_not_called()
+        record, = self.store.list_records()
+        self.assertEqual(record["status"], "queued")
+        self.assertEqual(record["last_message_id"], "gmail-support-1")
+        self.assertEqual(record["draft_id"], "")
+        self.assertEqual(record["metadata"]["queue_reason"], "missing_rfc_message_id")
+        self.assertEqual(record["metadata"]["recipient_email"], CUSTOMER)
+        self.assertIn("still need a hand", record["metadata"]["draft_body"])
 
     def test_cooldown_expires_but_the_same_message_remains_idempotent(self):
         first = make_thread()
@@ -409,19 +476,41 @@ class TestFollowupScanner(unittest.TestCase):
         self.assertEqual(record["metadata"]["language"], "en")
         self.assertIn("still need a hand", record["metadata"]["draft_body"])
 
-    def test_failed_callback_is_recorded_and_batch_continues(self):
-        self.creator.side_effect = [RuntimeError("callback failure"), "draft-2"]
+    def test_draft_not_created_callback_can_retry_the_same_message(self):
+        self.creator.side_effect = [DraftNotCreatedError("draft creation did not start"), "draft-1"]
+        thread = make_thread()
+
+        first = self.scanner.run([thread], dry_run=False, now_ts=NOW)
+        self.assertEqual(first["drafts_created"], 0)
+        self.assertEqual(first["results"][0]["action"], "draft_not_created")
+        self.assertEqual(first["results"][0]["error"], "DraftNotCreatedError")
+        record, = self.store.list_records()
+        self.assertEqual(record["status"], "draft_not_created")
+        self.assertEqual(record["draft_id"], "")
+
+        retry = self.scanner.run([thread], dry_run=False, now_ts=NOW)
+        self.assertEqual(retry["drafts_created"], 1)
+        self.assertEqual(retry["results"][0]["action"], "draft_created")
+        self.assertEqual(self.creator.call_count, 2)
+        record, = self.store.list_records()
+        self.assertEqual(record["status"], "draft_created")
+        self.assertEqual(record["draft_id"], "draft-1")
+
+    def test_generic_callback_failure_blocks_retry_and_batch_continues(self):
+        self.creator.side_effect = [Exception("callback failure"), "draft-2"]
         failed_thread = make_thread()
         threads = [failed_thread, make_thread(thread_id="thread-2")]
         report = self.scanner.run(threads, dry_run=False, now_ts=NOW)
         self.assertEqual(report["drafts_created"], 1)
         self.assertEqual(report["results"][0]["action"], "draft_failed")
-        self.assertEqual(report["results"][0]["error"], "RuntimeError")
+        self.assertEqual(report["results"][0]["error"], "Exception")
         records = {row["thread_id"]: row for row in self.store.list_records()}
         self.assertEqual(records["thread-1"]["status"], "draft_failed")
         self.assertEqual(records["thread-1"]["draft_id"], "")
         self.assertEqual(records["thread-2"]["status"], "draft_created")
         repeat = self.scanner.run([failed_thread], dry_run=False, now_ts=NOW)
+        self.assertEqual(repeat["drafts_created"], 0)
+        self.assertEqual(repeat["results"][0]["action"], "skipped")
         self.assertEqual(repeat["results"][0]["reason"], "already_followed_up")
         self.assertEqual(self.creator.call_count, 2)
 

@@ -92,12 +92,21 @@ def customer_turn_bodies(turns: list[dict]) -> list[str]:
             if turn.get("role") != "support" and not turn.get("is_support")]
 
 
+ACTIVE_FIRE_PATTERNS = [
+    re.compile(
+        r"\b(?:(?:set\s+on\s+|caught\s+(?:on\s+)?|catch(?:ing)?\s+|on\s+)fire"
+        r"(?![\s-]+(?:tv|stick|os|tablets?|hd|cube)\b)|flames?|exploded(?!\s+view)|exploding|"
+        r"(?:is|was|started|began|still)\s+burning(?!\s+(?:smell|odor|odour)\b)|"
+        r"burning (?:device|speaker|charger|battery|plug))\b", re.I,
+    ),
+    re.compile(r"着火|起火(?!隐患|风险)|烧毁"),
+]
+
 SAFETY_ESCALATION_PATTERNS = [
+    *ACTIVE_FIRE_PATTERNS,
     re.compile(
         r"\b(?:smok(?:e|ed|es|ing)|burning|burnt smell|overheat\w*|spark(?:s|ed|ing)?|"
-        r"swollen battery|electric shock|(?:set\s+on\s+|caught\s+(?:on\s+)?|catch(?:ing)?\s+|on\s+)fire"
-        r"(?![\s-]+(?:tv|stick|os|tablets?|hd|cube)\b)|"
-        r"fire (?:risk|hazard)|flames?|melted|melting|exploded(?!\s+view)|exploding)\b", re.I,
+        r"swollen battery|electric shock|fire (?:risk|hazard)|melted|melting)\b", re.I,
     ),
     re.compile(r"冒烟|起火隐患|起火|着火|烧焦|烧毁|发烫|鼓包|漏电|冒火花|火花|过热"),
     re.compile(r"\b(?:dégag(?:e|é|er|eait)|émet(?:tait|tre)?|émis)\s+de la fumée\b", re.I),
@@ -167,6 +176,11 @@ USED_ITEM_RISK = "疑似二手/开封件"
 FOLLOW_UP_RISK = "多次排查/催办失信"
 EVENT_DEADLINE_RISK = "活动/送礼截止期"
 HARDWARE_DOA_RISK = "硬件DOA/严重故障"
+HARDWARE_DOA_PATTERN = re.compile(
+    r"\b(?:dead on arrival|doa|won['’]t (?:turn on|power on|boot)|"
+    r"(?:no|has no) power|does not (?:turn on|power on|boot)|"
+    r"(?:the )?(?:problem|issue|fault) (?:still )?persists|completely dead)\b|到货即坏|无法开机", re.I,
+)
 LOGISTICS_RISK = "物流异常/丢件"
 _HIGH_RISK_TAGS = {
     SAFETY_RISK, DISPUTE_RISK, REFUND_RISK, USED_ITEM_RISK, FOLLOW_UP_RISK,
@@ -190,11 +204,7 @@ _BUSINESS_RISK_PATTERNS = {
     SAFETY_RISK: SAFETY_ESCALATION_PATTERNS,
     DISPUTE_RISK: [LEGAL_DISPUTE_REVIEW, FRAUD_ACCUSATION],
     REFUND_RISK: REFUND_OR_REPLACEMENT,
-    HARDWARE_DOA_RISK: [re.compile(
-        r"\b(?:dead on arrival|doa|won['’]t (?:turn on|power on|boot)|"
-        r"(?:no|has no) power|does not (?:turn on|power on|boot)|"
-        r"(?:the )?(?:problem|issue|fault) (?:still )?persists|completely dead)\b|到货即坏|无法开机", re.I,
-    )],
+    HARDWARE_DOA_RISK: [HARDWARE_DOA_PATTERN],
     USED_ITEM_RISK: [re.compile(
         r"\b(?:second[- ]hand|open[- ]box|previously (?:used|opened)|"
         r"(?:arrived|received|came) (?:already )?(?:opened|unsealed|used)|"

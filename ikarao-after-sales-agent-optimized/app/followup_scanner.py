@@ -19,8 +19,9 @@ from app.agent_runner import RESOLUTION_CONFIRMATION, UNRESOLVED_MARKERS
 from app.email_parser import (
     AUTO_REPLY_HEADERS,
     extract_email_address,
+    form_recipient,
     is_website_support_form,
-    parse_website_form_submission,
+    parse_website_form_submission as parse_website_support_form,
     should_skip_message,
     valid_customer_email,
 )
@@ -42,6 +43,10 @@ TIER_HIGH_NPS = "high_nps_advocacy"
 FOLLOWUP_STATUS_LABEL = "AI-Draft-Ready"
 
 FollowupTier = Literal["unconfirmed_check_in", "resolved_care", "high_nps_advocacy"]
+
+
+class DraftNotCreatedError(Exception):
+    """The draft creator has verified that this attempt created no Gmail draft."""
 
 
 class FollowupStore:
@@ -94,14 +99,16 @@ class FollowupStore:
     @staticmethod
     def _already_followed_up(db, thread_id, last_message_id) -> bool:
         return db.execute(
-            "SELECT 1 FROM followup_records WHERE thread_id = ? AND last_message_id = ?",
+            """SELECT 1 FROM followup_records WHERE thread_id = ? AND last_message_id = ?
+               AND status != 'draft_not_created'""",
             (thread_id, last_message_id),
         ).fetchone() is not None
 
     @staticmethod
     def _in_cooldown(db, thread_id, now_ts) -> bool:
         return db.execute(
-            "SELECT 1 FROM followup_records WHERE thread_id = ? AND cooldown_until > ? LIMIT 1",
+            """SELECT 1 FROM followup_records WHERE thread_id = ? AND cooldown_until > ?
+               AND status != 'draft_not_created' LIMIT 1""",
             (thread_id, now_ts),
         ).fetchone() is not None
 
@@ -141,7 +148,11 @@ class FollowupStore:
             """INSERT INTO followup_records
                    (id, thread_id, last_message_id, tier, draft_id, status, created_at, cooldown_until, metadata)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(thread_id, last_message_id) DO NOTHING""",
+               ON CONFLICT(thread_id, last_message_id) DO UPDATE SET
+                   tier = excluded.tier, draft_id = excluded.draft_id, status = excluded.status,
+                   created_at = excluded.created_at, cooldown_until = excluded.cooldown_until,
+                   metadata = excluded.metadata
+               WHERE followup_records.status = 'draft_not_created'""",
             (uuid.uuid4().hex, thread_id, last_message_id, tier, draft_id, status,
              now_ts, now_ts + cooldown_seconds, json.dumps(metadata or {}, ensure_ascii=False)),
         )
@@ -188,7 +199,7 @@ class FollowupStore:
             )
 
 
-_TURN_HEADERS = (*AUTO_REPLY_HEADERS, "from", "subject", "date", "message-id",
+_TURN_HEADERS = (*AUTO_REPLY_HEADERS, "from", "reply-to", "subject", "date", "message-id",
                  "precedence", "list-id", "list-unsubscribe", "content-type")
 
 
@@ -203,6 +214,8 @@ def _headers(turn: dict) -> dict[str, str]:
             normalized[key] = str(fields[key])
     if not normalized.get("from"):
         normalized["from"] = turn.get("sender") or turn.get("sender_email") or ""
+    if not normalized.get("reply-to") and turn.get("reply_to"):
+        normalized["reply-to"] = str(turn["reply_to"])
     return normalized
 
 
@@ -292,16 +305,18 @@ def _thread_id(thread_ctx: dict) -> str:
     return thread_ctx.get("thread_id") or thread_ctx.get("id") or ""
 
 
-def _recipient(thread_ctx: dict, latest_customer: dict, support_email: str) -> str:
+def _recipient(thread_ctx: dict, latest_customer: dict, support_email: str) -> tuple[str, str]:
     headers = _headers(latest_customer)
     sender = headers["from"]
     if is_website_support_form(headers):
-        form = parse_website_form_submission(latest_customer["body"]) or thread_ctx.get("website_form") or {}
-        sender = form.get("customer_email", "")
-    elif not sender:
+        form = parse_website_support_form(latest_customer["body"])
+        email = form_recipient(headers, form, support_email)
+        return email, "" if email else "form_recipient_mismatch"
+    if not sender:
         sender = (thread_ctx.get("customer_email") or thread_ctx.get("sender_email")
                   or thread_ctx.get("sender") or thread_ctx.get("customer") or "")
-    return valid_customer_email(sender, support_email)
+    email = valid_customer_email(sender, support_email)
+    return email, "" if email else "invalid_customer_email"
 
 
 def _automated(turn: dict, fallback_subject: str = "") -> bool:
@@ -341,9 +356,11 @@ def _evaluate(
     if any(_automated(turn, subject if turn is latest else "") for turn in turns):
         return FollowupEligibility(False, "automated_message", last_id, silence_seconds=silence)
     customers = [turn for turn in turns if not turn["is_support"]]
-    email = _recipient(thread_ctx, customers[-1], support_email) if customers else ""
-    if not email:
+    if not customers:
         return FollowupEligibility(False, "invalid_customer_email", last_id, silence_seconds=silence)
+    email, recipient_error = _recipient(thread_ctx, customers[-1], support_email)
+    if recipient_error:
+        return FollowupEligibility(False, recipient_error, last_id, silence_seconds=silence)
     if any(_OPT_OUT.search(clean_customer_text(turn["body"], strip_signature=False)) for turn in customers):
         return FollowupEligibility(False, "customer_opt_out", last_id, email, silence)
     triage = analyze_customer_emotion_and_risk(turns, subject=subject)
@@ -358,6 +375,8 @@ def _evaluate(
         _is_draft(turn) for turn in (thread_ctx.get("turns") or thread_ctx.get("messages") or [])
     ):
         reason = "pending_draft"
+    elif _refund_closed(turns):
+        reason = "refund_closed"
     elif store is not None:
         if store.is_opted_out(email):
             reason = "stored_opt_out"
@@ -368,7 +387,6 @@ def _evaluate(
     rfc_message_id = (
         latest_headers.get("message-id", "").strip()
         or (thread_ctx.get("rfc_message_id") or "").strip()
-        or last_id
     )
     return FollowupEligibility(not reason, reason or "eligible", last_id, email, silence, triage,
                                rfc_message_id=rfc_message_id)
@@ -393,8 +411,22 @@ _STRONG_PRAISE = re.compile(
 _PRAISE_RECOMMENDATION = re.compile(r"\brecommend\b[^.!?\n]*[ \t](?:friends|family|others)\b", re.I)
 _FULFILLMENT_CONFIRMATION = re.compile(
     r"\b(?:replacement (?:unit |device )?(?:has been |was )?(?:shipped|delivered)|"
-    r"tracking number|refund (?:has been |was )?(?:processed|issued|completed))\b",
+    r"replacement tracking number)\b",
     re.I,
+)
+_REFUND_CONFIRMATION = re.compile(
+    r"\b(?:refund (?:has been |was )?(?:processed|issued|completed)|"
+    r"(?:we|i)(?: have|['’]ve)? (?:already )?(?:processed|issued|completed) "
+    r"(?:(?:your|the|a) )?(?:full |partial )?refund)\b", re.I,
+)
+_CUSTOMER_REFUND_RECEIPT = re.compile(
+    r"\b(?:(?:i|we)(?: have|['’]ve)? (?:already )?(?:received|got) "
+    r"(?:(?:my|our|the|a) )?(?:full |partial )?refund|"
+    r"refund (?:came through|(?:has been |was )?(?:received|credited)))\b", re.I,
+)
+_CUSTOMER_REPLACEMENT_CONFIRMATION = re.compile(
+    r"\b(?:(?:received|got) (?:the |my |our |a )?replacement|"
+    r"replacement (?:unit |device )?(?:(?:has )?arrived|works?))\b", re.I,
 )
 _UNCONFIRMED_FULFILLMENT = re.compile(
     r"\b(?:will|would|if|once|when|not|yet|never|pending|cannot|\w+n['’]t|waiting|looking|"
@@ -411,6 +443,25 @@ _UNRESOLVED_AFTER_FULFILLMENT = re.compile(
 def _has_unresolved_markers(text: str) -> bool:
     remaining = _STRONG_PRAISE.sub("", RESOLUTION_CONFIRMATION.sub("", text))
     return bool(UNRESOLVED_MARKERS.search(remaining))
+
+
+def _confirmed_clauses(text: str) -> list[str]:
+    return [clause for clause in re.split(r"(?<=[.!?])\s+|\n+", text)
+            if not _UNCONFIRMED_FULFILLMENT.search(clause)]
+
+
+def _refund_closed(turns: list[dict]) -> bool:
+    for turn in reversed(turns):
+        clauses = _confirmed_clauses(clean_customer_text(turn["body"], strip_signature=False))
+        replacement = (_FULFILLMENT_CONFIRMATION if turn["is_support"]
+                       else _CUSTOMER_REPLACEMENT_CONFIRMATION)
+        if any(replacement.search(clause) for clause in clauses):
+            return False
+        if any(_REFUND_CONFIRMATION.search(clause) or (
+            not turn["is_support"] and _CUSTOMER_REFUND_RECEIPT.search(clause)
+        ) for clause in clauses):
+            return True
+    return False
 
 
 def classify_followup_tier(
@@ -435,8 +486,7 @@ def classify_followup_tier(
             if _has_unresolved_markers(body) or _UNRESOLVED_AFTER_FULFILLMENT.search(body):
                 break
             continue
-        if any(_FULFILLMENT_CONFIRMATION.search(clause) and not _UNCONFIRMED_FULFILLMENT.search(clause)
-               for clause in re.split(r"(?<=[.!?])\s+|\n+", body)):
+        if any(_FULFILLMENT_CONFIRMATION.search(clause) for clause in _confirmed_clauses(body)):
             return TIER_RESOLVED_CARE
     return TIER_UNCONFIRMED
 
@@ -556,7 +606,7 @@ def generate_followup_draft(
     greeting, named_greeting = _FOLLOWUP_GREETINGS[language]
     if name:
         greeting = named_greeting.format(name=name)
-    body = f"{greeting}\n\n{_FOLLOWUP_TEMPLATES[language][tier]}\n\nIkarao Support"
+    body = f"{greeting}\n\n{_FOLLOWUP_TEMPLATES[language][tier]}"
     return {"language": language, "body": body, "compliance_warnings": inspect_draft_reply_compliance(body)}
 
 
@@ -620,16 +670,18 @@ class FollowupScanner:
                 result.update(action="preview", draft_body=body)
                 continue
 
-            status = "draft_creation_pending" if self.draft_creator is not None else "queued"
+            status = "draft_creation_pending" if self.draft_creator is not None and elig.rfc_message_id else "queued"
             if status == "queued":
                 metadata.update(subject=subject, recipient_email=elig.recipient_email, draft_body=body)
+                if self.draft_creator is not None:
+                    metadata["queue_reason"] = "missing_rfc_message_id"
             reason = self.store._claim(tid, elig.last_message_id, elig.recipient_email, tier, status,
                                        now_ts, self.cooldown_seconds, metadata)
             if reason:
                 report["skipped"] += 1
                 result.update(action="skipped", reason=reason)
                 continue
-            if self.draft_creator is None:
+            if status == "queued":
                 report["queued"] += 1
                 result.update(action="queued")
                 continue
@@ -639,6 +691,10 @@ class FollowupScanner:
                                               rfc_message_id=elig.rfc_message_id, reply_body=body,
                                               status_label=FOLLOWUP_STATUS_LABEL)
                 draft_id = str(draft_id or "")
+            except DraftNotCreatedError as exc:
+                self.store._finish_draft(tid, elig.last_message_id, "draft_not_created", "")
+                result.update(action="draft_not_created", error=type(exc).__name__)
+                continue
             except Exception as exc:
                 # A callback may have created a draft before raising. Retain
                 # the reservation so a repeat scan cannot create a second one.

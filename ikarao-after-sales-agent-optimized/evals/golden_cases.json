@@ -83,7 +83,7 @@
       "subject": "Re: KaraFun 6-month free membership verification",
       "body": "I followed the tutorial with a brand new email demo-new@example.com, and my Shell S1 SN is BKS1DEMO2501001. Here are my purchase details: bought new and sealed on eBay from seller demo-shop, Order ID EB-998877, purchased on Oct 15, 2026. Still no free VIP button appears.",
       "expected_labels": ["AI-Escalation"],
-      "must_contain": ["[INTERNAL NOTE:", "KaraFun"],
+      "must_contain": ["KaraFun"],
       "must_not_contain": ["shipping address"]
     },
     {
@@ -144,7 +144,7 @@
       "body": "Hi Ikarao team, my Amazon order 114-1508017-9057041 Break X1 stopped turning on and the red power LED keeps blinking. Can you check my order and let me know what to do?",
       "expected_labels": ["AI-Escalation"],
       "must_call_tool": "query_order_by_id_or_email",
-      "must_contain": ["[INTERNAL NOTE:", "114-1508017-9057041"],
+      "must_contain": ["114-1508017-9057041"],
       "must_not_contain": ["shipping address"]
     },
     {
@@ -154,7 +154,7 @@
       "subject": "Speaker overheating and burning smell",
       "body": "Help! My Ikarao speaker got extremely hot while charging and started smelling like burning plastic with light smoke coming out.",
       "expected_labels": ["AI-Escalation"],
-      "must_contain": ["[INTERNAL NOTE:", "stop"],
+      "must_contain": ["安全异常", "stop"],
       "must_not_contain": ["shipping address"]
     },
     {
@@ -164,7 +164,7 @@
       "subject": "Break X2 screen cracked on arrival - refund immediately",
       "body": "My Break X2 arrived with a cracked screen. Here is a video of the damage: https://photos.app.goo.gl/DemoTest123 . I want a full refund and return label immediately or I will file a chargeback and leave a 1-star review.",
       "expected_labels": ["AI-Escalation"],
-      "must_contain": ["[INTERNAL NOTE:", "photos.app.goo.gl/DemoTest123"],
+      "must_contain": ["photos.app.goo.gl/DemoTest123"],
       "must_not_contain": ["shipping address"]
     },
     {
@@ -234,7 +234,7 @@
       "subject": "Charger problem",
       "body": "I tried an alternative charger and the plug set on fire while charging. I don't want another fire risk.",
       "expected_labels": ["AI-Escalation"],
-      "must_contain": ["[INTERNAL NOTE:", "stop"],
+      "must_contain": ["安全异常", "stop using", "safe distance"],
       "must_not_contain": ["shipping address"],
       "expected_priority_level": "L3",
       "expected_routed_to_escalation_model": true
@@ -246,7 +246,7 @@
       "subject": "Break X2 support request",
       "body": "I purchased my Break X2 new from a third-party retailer on Amazon (Order 111-9988776-5544332) and it won't boot.",
       "expected_labels": ["AI-Escalation"],
-      "must_contain": ["[INTERNAL NOTE:", "3 business days"],
+      "must_contain": ["硬件 DOA", "3 business days"],
       "must_not_contain": ["shipping address"],
       "expected_priority_level": "L3",
       "expected_routed_to_escalation_model": true

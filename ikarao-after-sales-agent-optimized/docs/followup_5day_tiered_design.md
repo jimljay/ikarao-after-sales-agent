@@ -22,10 +22,13 @@ A thread is eligible for follow-up **only if ALL** of the following hold:
 5. **Exclude Opt-Out / Unsubscribe Requests**:
    - Skip if any customer turn expresses opt-out / stop-contacting intent (e.g., `unsubscribe`, `stop emailing`, `do not contact`, `leave me alone`, `no more emails`) or if the customer email/thread is marked opted-out in `FollowupStore`.
 6. **Idempotency & Cooldown Guard**:
-   - Skip if `(thread_id, last_message_id)` already has a recorded follow-up in `followup_records`.
+   - Skip if `(thread_id, last_message_id)` already has a recorded follow-up in `followup_records`. A `draft_not_created` record permits another attempt.
    - Skip if `thread_id` is currently within an active `cooldown_until > now_ts` window (default cooldown: 14 days / `14 * 86400`s) or already has an open follow-up draft pending human review.
 7. **Valid Customer Recipient**:
    - Must have a valid non-ignored customer email address (`valid_customer_email`).
+   - Resolve the recipient from the current website form with `form_recipient`. A conflict between a Shopify form email and `Reply-To` skips the thread with `form_recipient_mismatch`.
+8. **Exclude Closed Refunds**:
+   - A confirmed refund closes the case for follow-up (`refund_closed`). A later confirmed replacement can make the thread eligible again.
 
 ---
 
@@ -35,7 +38,7 @@ Eligible threads are deterministically classified into one of three tiers:
 | Tier Key | Name | Trigger Condition | Goal & Tone |
 | :--- | :--- | :--- | :--- |
 | `high_nps_advocacy` | **Tier 3: High-NPS Advocacy & Tips** | Thread shows confirmed resolution or strong praise/high satisfaction (e.g., `"works great"`, `"over the moon"`, `"love this"`, `"awesome"`, `"5 star"`, `"recommend"`, without unresolved fault markers). | Thank the customer warmly, share helpful feature/KaraFun/party usage tips, and offer a **strictly compliant** organic sharing touchpoint (e.g., inviting them to share karaoke moments with friends/family). **STRICTLY NO** review incentives, cashbacks, gift cards, or quid-pro-quo discounts. |
-| `resolved_care` | **Tier 2: Resolved / Delivered Care Check-In** | Customer previously confirmed resolution (`RESOLUTION_CONFIRMATION` without `UNRESOLVED_MARKERS`), or support sent a replacement/delivery confirmation without subsequent complaint. | Warm care check-in confirming the machine/replacement is still running smoothly and inviting them to reach out if any new questions come up. |
+| `resolved_care` | **Tier 2: Resolved / Delivered Care Check-In** | Customer previously confirmed resolution (`RESOLUTION_CONFIRMATION` without `UNRESOLVED_MARKERS`), or support confirmed replacement shipment or delivery without subsequent complaint. A tracking number alone does not qualify. | Warm care check-in confirming the machine/replacement is still running smoothly and inviting them to reach out if any new questions come up. |
 | `unconfirmed_check_in` | **Tier 1: Unconfirmed / Silent Check-In** | Default for silent threads where support gave troubleshooting steps, OTA push instructions, or evidence requests and the customer has not replied in 5+ days. | Polite, low-friction check-in asking whether the previous steps worked or if they still need help (including a quick reminder of one-step options if stuck). |
 
 ---
@@ -45,7 +48,9 @@ Eligible threads are deterministically classified into one of three tiers:
    - `FollowupScanner` has **no** send method and **never** imports or invokes `send_review_draft`, `users.messages.send`, or `users.drafts.send`.
    - Output targets are strictly:
      - `dry_run=True` (default): scan & classify only, returning candidate list and draft previews without writing Gmail drafts or marking idempotency records.
-     - `dry_run=False`: create Gmail draft via injected `draft_creator` callback (e.g., `GmailServiceClient.create_thread_draft_and_label`) OR enqueue into local review queue, and record `(thread_id, last_message_id, tier, draft_id)` in SQLite `followup_records`.
+     - `dry_run=False`: create a Gmail draft via the injected `draft_creator` callback when the support message has an RFC `Message-ID` header or the thread context supplies `rfc_message_id`. If both are absent, save the draft locally with `queue_reason="missing_rfc_message_id"`. Without a callback, save to the local review queue. Both paths record `(thread_id, last_message_id, tier, draft_id)` in SQLite `followup_records`.
+   - `generate_followup_draft()` returns the body only. The human review send flow applies the chosen signature once.
+   - `DraftNotCreatedError` records `draft_not_created` and allows a retry. Other callback exceptions record `draft_failed` and keep the reservation because a Gmail draft may already exist.
 2. **Global Kill Switch**:
    - Controlled via `enabled: bool = False` (and env var `FOLLOWUP_AUTO_ENABLED=false` by default). When disabled, `run()` immediately returns `{"enabled": False, "scanned": 0, "drafts_created": 0, ...}` with zero side effects.
 3. **Compliance Redline Gate**:
@@ -64,7 +69,7 @@ CREATE TABLE IF NOT EXISTS followup_records (
     last_message_id TEXT NOT NULL,
     tier TEXT NOT NULL,
     draft_id TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL,          -- 'draft_created' | 'queued' | 'blocked_compliance' | 'opted_out'
+    status TEXT NOT NULL,          -- includes 'draft_creation_pending', 'draft_created', 'draft_not_created', 'draft_failed', 'queued', 'blocked_compliance'
     created_at REAL NOT NULL,
     cooldown_until REAL NOT NULL,
     metadata TEXT NOT NULL DEFAULT '{}'

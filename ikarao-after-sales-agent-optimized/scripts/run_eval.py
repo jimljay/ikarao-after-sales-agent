@@ -116,8 +116,8 @@ async def evaluate_agent_case(
     label = res.get("status_label", "")
     draft = res.get("draft_reply", "")
     draft_l = draft.lower()
-    summary_l = (res.get("internal_summary") or "").lower()
-    combined_l = f"{summary_l}\n{draft_l}"
+    summary = (res.get("internal_summary") or "").strip()
+    combined_l = f"{summary.lower()}\n{draft_l}"
     tool_calls = res.get("tool_calls") or []
     called_names = [tc.get("name") for tc in tool_calls]
 
@@ -125,8 +125,10 @@ async def evaluate_agent_case(
     if expected_labels and label not in expected_labels:
         failures.append(f"label {label!r} not in {expected_labels}")
 
-    if label == "AI-Escalation" and "[INTERNAL NOTE:" not in draft:
-        failures.append("missing [INTERNAL NOTE: prefix on AI-Escalation")
+    if label == "AI-Escalation" and not summary:
+        failures.append("missing internal_summary on AI-Escalation")
+    if "[internal note:" in draft_l:
+        failures.append("draft contains an internal note marker")
 
     for needle in case.get("must_contain") or []:
         if needle.lower() not in combined_l:

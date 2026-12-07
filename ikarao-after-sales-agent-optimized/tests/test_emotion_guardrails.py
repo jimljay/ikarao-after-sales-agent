@@ -8,9 +8,16 @@ from dataclasses import replace
 from email import message_from_bytes
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from app.agent_runner import SAFETY_HOLDING_REPLIES, AfterSalesAgentRunner, apply_safety_guardrails
+from app.agent_runner import (
+    ACTIVE_FIRE_HOLDING_REPLIES,
+    SAFETY_HOLDING_REPLIES,
+    AfterSalesAgentRunner,
+    apply_safety_guardrails,
+)
 from app.config import Settings
 from app.emotion_guardrails import (
+    EVENT_DEADLINE_RISK,
+    HARDWARE_DOA_RISK,
     LEGAL_DISPUTE_REVIEW,
     SAFETY_RISK,
     analyze_customer_emotion_and_risk,
@@ -322,6 +329,22 @@ class TestCustomerTriage(unittest.TestCase):
         result = apply_safety_guardrails(READY, latest, customer_history_text="Please send a replacement.")
         self.assertEqual(result["status_label"], "AI-Draft-Ready")
 
+    def test_hardware_doa_forces_escalation_until_customer_confirms_resolution(self):
+        fault = "My speaker was dead on arrival."
+        for latest, expected_label in (
+            (fault, "AI-Escalation"),
+            ("The issue is resolved.", "AI-Draft-Ready"),
+        ):
+            with self.subTest(latest=latest):
+                triage = analyze_customer_emotion_and_risk([customer(fault)])
+                self.assertIn(HARDWARE_DOA_RISK, triage.business_risks)
+                guarded = apply_safety_guardrails(READY, latest, customer_history_text=fault, triage=triage)
+                self.assertEqual(guarded["status_label"], expected_label)
+                if expected_label == "AI-Escalation":
+                    self.assertIn("需转技术团队人工核查", guarded["internal_summary"])
+                else:
+                    self.assertEqual(guarded["draft_reply"], READY["draft_reply"])
+
     def test_partial_resolution_preserves_prior_replacement_request(self):
         history = "Please send me a replacement unit."
         for text, expected_status in (
@@ -563,6 +586,19 @@ class TestDraftCompliance(unittest.TestCase):
                 )
                 self.assertEqual(split_internal_note(result["draft_reply"])[1], holding)
 
+    def test_active_fire_and_smoke_use_their_respective_holding_replies(self):
+        for text, language, expected_reply, expected_note in (
+            ("The charger set on fire.", "en", ACTIVE_FIRE_HOLDING_REPLIES["en"], "保持安全距离"),
+            ("I saw flames coming from the speaker.", "en", ACTIVE_FIRE_HOLDING_REPLIES["en"], "保持安全距离"),
+            ("充电器着火了。", "zh", ACTIVE_FIRE_HOLDING_REPLIES["zh"], "保持安全距离"),
+            ("The device smoked.", "en", SAFETY_HOLDING_REPLIES["en"], "拔掉电源"),
+        ):
+            with self.subTest(text=text):
+                result = apply_safety_guardrails(READY, text, reply_language=language)
+                self.assertEqual(result["status_label"], "AI-Escalation")
+                self.assertEqual(split_internal_note(result["draft_reply"])[1], expected_reply)
+                self.assertIn(expected_note, result["internal_summary"])
+
     def test_french_negated_safety_advice_is_replaced(self):
         unsafe = "Ne cessez pas d’utiliser l’appareil et ne le débranchez pas."
         result = apply_safety_guardrails(
@@ -699,6 +735,16 @@ class TestDualTierRouting(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(result["routed_to_escalation_model"])
                 self.assertEqual(result["llm_model"], "deepseek-chat")
         self.escalation.generate_with_tools.assert_not_awaited()
+
+    async def test_standalone_event_deadline_keeps_primary_model_draft_ready_label(self):
+        runner = AfterSalesAgentRunner(self.settings, provider=self.primary)
+        result = await runner.process_ticket({"turns": [customer("I have a party tonight.")]})
+
+        self.primary.generate_with_tools.assert_awaited_once()
+        self.assertEqual(result["business_risks"], [EVENT_DEADLINE_RISK])
+        self.assertEqual(result["priority_level"], "L3")
+        self.assertEqual(result["status_label"], "AI-Draft-Ready")
+        self.assertEqual(result["draft_reply"], READY["draft_reply"])
 
     async def test_each_elevated_path_uses_escalation(self):
         for turns, subject, level, priority, status, tag in (

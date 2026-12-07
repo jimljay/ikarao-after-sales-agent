@@ -6,6 +6,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from app.agent_runner import (
     AfterSalesAgentRunner,
@@ -33,7 +34,9 @@ from app.lingxing_mcp_service import (
     sanitize_multiplatform_order,
 )
 from app.llm_providers import (
+    BaseLLMProvider,
     GeminiProvider,
+    LLMGenerationResult,
     OpenAICompatibleProvider,
     build_llm_provider,
     normalize_chat_completions_url,
@@ -186,6 +189,38 @@ class TestAgentGuardrailsAndKnowledge(unittest.TestCase):
         self.assertEqual(guarded["status_label"], "AI-Escalation")
         self.assertIn("screen_bug.mp4", guarded["draft_reply"])
         self.assertTrue(guarded["draft_reply"].startswith("[INTERNAL NOTE:"))
+
+
+class TestProcessTicket(unittest.IsolatedAsyncioTestCase):
+    async def test_escalation_summary_and_customer_draft_are_separate(self) -> None:
+        with patch.dict(os.environ, {"LLM_PROVIDER": "deepseek"}, clear=True), patch("dotenv.load_dotenv"):
+            settings = Settings.from_env()
+        internal_note = "客户反馈音箱无法开机，请人工核查故障。"
+        reply_body = "Please send a photo of the serial number so our technical team can review the issue."
+        response = {
+            "status_label": "AI-Escalation",
+            "detected_category": "power",
+            "internal_summary": internal_note,
+            "draft_reply": f"[INTERNAL NOTE: {internal_note}]\n\n---\n\n{reply_body}\n\nBest regards,\nIkarao Support",
+        }
+        provider = BaseLLMProvider(settings)
+        provider.generate_with_tools = AsyncMock(return_value=LLMGenerationResult(
+            json.dumps(response, ensure_ascii=False), "deepseek", settings.llm_model, [], [],
+        ))
+        runner = AfterSalesAgentRunner(settings, provider=provider)
+        thread = {"turns": [{"role": "customer", "body": "My speaker won't turn on."}], "reply_language": "en"}
+
+        with patch("app.customer_erp.prepare", return_value={"status": "unavailable", "orders": []}) as erp:
+            result = await runner.process_ticket(thread)
+
+        erp.assert_awaited_once_with(thread, settings, service=None)
+        provider.generate_with_tools.assert_awaited_once()
+        self.assertFalse(result["processing_error"])
+        self.assertEqual(result["status_label"], "AI-Escalation")
+        self.assertEqual(result["priority_level"], "L3")
+        self.assertIn(internal_note, result["internal_summary"])
+        self.assertIn("需转技术团队人工核查", result["internal_summary"])
+        self.assertEqual(result["draft_reply"], reply_body)
 
 
 class TestUnifiedLLMProviders(unittest.TestCase):

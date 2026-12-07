@@ -12,8 +12,11 @@ from app.config import Settings
 from app.emotion_guardrails import (
     FOLLOW_UP_RISK,
     FRAUD_ACCUSATION,
+    HARDWARE_DOA_PATTERN,
+    HARDWARE_DOA_RISK,
     LEGAL_DISPUTE_REVIEW,
     REPEATED_TROUBLE,
+    ACTIVE_FIRE_PATTERNS,
     RISK_ESCALATION_PATTERNS as RISK_ESCALATION_PATTERNS,
     SAFETY_ESCALATION_PATTERNS,
     SAFETY_RISK,
@@ -85,6 +88,40 @@ SAFETY_HOLDING_REPLIES = {
     "ja": "直ちに機器の使用を中止し、電源プラグを抜いてください。"
           "担当チームが至急状況を確認しております。",
     "ko": "즉시 기기 사용을 중단하고 전원 플러그를 뽑아 주세요. "
+          "담당 팀에서 해당 건을 긴급히 검토하고 있습니다.",
+}
+
+ACTIVE_FIRE_HOLDING_REPLIES = {
+    "en": "Stop using the device immediately and keep a safe distance. Do not touch the device while "
+          "it is burning or smoking. Cut power only from a breaker or outlet you can reach safely "
+          "without approaching the device. Our team is urgently reviewing your case.",
+    "de": "Verwenden Sie das Gerät sofort nicht mehr und halten Sie sicheren Abstand. Berühren Sie es "
+          "nicht, solange es brennt oder raucht. Unterbrechen Sie die Stromzufuhr nur über eine Sicherung "
+          "oder Steckdose, die Sie erreichen können, ohne sich dem Gerät zu nähern. "
+          "Unser Team prüft Ihren Fall mit Dringlichkeit.",
+    "fr": "Cessez immédiatement d’utiliser l’appareil et gardez vos distances. Ne le touchez pas tant "
+          "qu’il brûle ou dégage de la fumée. Coupez l’alimentation uniquement depuis un disjoncteur "
+          "ou une prise que vous pouvez atteindre sans vous approcher de l’appareil. "
+          "Notre équipe examine votre dossier en urgence.",
+    "es": "Deje de usar el dispositivo de inmediato y mantenga una distancia segura. No lo toque mientras "
+          "arda o emita humo. Corte la corriente solo desde un interruptor automático o una toma a la que "
+          "pueda acceder sin acercarse al dispositivo. Nuestro equipo está revisando su caso con urgencia.",
+    "it": "Interrompa immediatamente l’uso del dispositivo e mantenga una distanza di sicurezza. Non lo "
+          "tocchi mentre brucia o emette fumo. Tolga corrente solo da un interruttore o da una presa che "
+          "possa raggiungere senza avvicinarsi al dispositivo. Il nostro team sta esaminando il caso con urgenza.",
+    "nl": "Stop onmiddellijk met het gebruik van het apparaat en houd veilige afstand. Raak het niet aan "
+          "zolang het brandt of rookt. Schakel de stroom alleen uit via een groep in de meterkast of een "
+          "stopcontact dat u kunt bereiken zonder bij het apparaat te komen. Ons team behandelt uw melding met spoed.",
+    "pt": "Pare imediatamente de usar o aparelho e mantenha uma distância segura. Não toque nele enquanto "
+          "estiver em chamas ou soltando fumaça. Desligue a energia somente por um disjuntor ou uma tomada "
+          "que possa alcançar sem se aproximar do aparelho. Nossa equipe está analisando seu caso com urgência.",
+    "zh": "请立即停止使用设备并保持安全距离。设备燃烧或冒烟时，请勿触碰。只有在无需靠近设备且能安全操作时，"
+          "才从断路器或插座处切断电源。我们的团队正在紧急核查您的情况。",
+    "ja": "直ちに機器の使用を中止し、安全な距離を取ってください。機器が燃えている間や煙が出ている間は触れないでください。"
+          "機器に近づかず安全に操作できる場合に限り、ブレーカーやコンセント側で電源を遮断してください。"
+          "担当チームが至急状況を確認しております。",
+    "ko": "즉시 기기 사용을 중단하고 안전거리를 유지해 주세요. 기기가 불에 타거나 연기가 나는 동안에는 만지지 마세요. "
+          "기기에 접근하지 않고 안전하게 조작할 수 있는 차단기나 콘센트에서만 전원을 차단해 주세요. "
           "담당 팀에서 해당 건을 긴급히 검토하고 있습니다.",
 }
 
@@ -263,6 +300,7 @@ def apply_safety_guardrails(
     )
     if safety_hit:
         forced_reasons.append("触发安全异常关键词（请优先核查并建议停止使用设备）")
+    active_fire = safety_hit and any(pattern.search(safety_text) for pattern in ACTIVE_FIRE_PATTERNS)
 
     # A successful follow-up can close an older ordinary request. Earlier
     # safety, legal, dispute, and review threats still require human attention.
@@ -277,6 +315,10 @@ def apply_safety_guardrails(
         not resolved and triage and FOLLOW_UP_RISK in triage.business_risks
     ):
         forced_reasons.append("客户多次排查或催办，需人工核查原工单及履约进展")
+    if not resolved and (
+        (triage and HARDWARE_DOA_RISK in triage.business_risks) or HARDWARE_DOA_PATTERN.search(actionable_text)
+    ):
+        forced_reasons.append("检测到硬件 DOA 或严重故障信号，需转技术团队人工核查")
 
     compliance_warnings = inspect_draft_reply_compliance(reply)
     forced_reasons.extend(compliance_warnings)
@@ -284,7 +326,10 @@ def apply_safety_guardrails(
     existing_note, reply = split_internal_note(reply)
     replacement_reasons = list(compliance_warnings)
     if safety_hit:
-        reason = "已强制使用安全暂缓回复，明确要求停止使用并拔掉电源"
+        reason = (
+            "已强制使用安全暂缓回复，要求立即停止使用、保持安全距离并避免触碰设备，需紧急核查"
+            if active_fire else "已强制使用安全暂缓回复，明确要求停止使用并拔掉电源"
+        )
         replacement_reasons.append(reason)
         forced_reasons.append(reason)
     if replacement_reasons:
@@ -329,6 +374,8 @@ def apply_safety_guardrails(
         status = "AI-Escalation"
         language = reply_language or detect_language(latest_text) or detect_language(history_text)
         holding_replies = SAFETY_HOLDING_REPLIES if safety_hit else HOLDING_REPLIES
+        if active_fire:
+            holding_replies = ACTIVE_FIRE_HOLDING_REPLIES
         reply = holding_replies.get(language, holding_replies["en"])
         if not summary:
             summary = "模型未生成有效草稿正文，已自动转为人工复核并提供基础安抚模板。"
