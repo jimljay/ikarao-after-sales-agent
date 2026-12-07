@@ -129,7 +129,7 @@ FRAUD_ACCUSATION = re.compile(
 )
 HOSTILITY = re.compile(
     r"\b(?:shit show|what a joke|complete joke|totally (?:a )?shame|"
-    r"terrible|horrible|worst (?:product|experience|service))\b", re.I,
+    r"very unprofessional|lost (?:all )?trust|terrible|horrible|worst (?:product|experience|service))\b", re.I,
 )
 REFUND_OR_REPLACEMENT = (
     re.compile(
@@ -148,7 +148,7 @@ _E3_PATTERNS = (LEGAL_DISPUTE_REVIEW, FRAUD_ACCUSATION, HOSTILITY)
 RISK_ESCALATION_PATTERNS = [*_E3_PATTERNS, *REFUND_OR_REPLACEMENT]
 
 FRUSTRATION = re.compile(
-    r"\b(?:frustrat(?:ed|ing|ion)|disappoint(?:ed|ing|ment)|still waiting|"
+    r"\b(?:frustrat(?:ed|ing|ion)|disappoint(?:ed|ing|ment)|still waiting|embarrassed|discouraging|"
     r"no (?:response|reply)|unacceptable|(?:following up|checking in|writing|contacting you) again)\b",
     re.I,
 )

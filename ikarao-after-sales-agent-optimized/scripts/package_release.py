@@ -7,7 +7,7 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-BLOCKED_DIRS = {".git", ".data", "__pycache__", ".pytest_cache", "node_modules"}
+BLOCKED_DIRS = {".git", ".data", ".qa", "__pycache__", ".pytest_cache", "node_modules"}
 PRIVATE_DOCUMENTS = {'emotion_factor_calibration_audit_v2.md', 'emotion_factor_supplement_v2.csv', 'emotion_factor_analysis_1000_v3.md',
                      'emotion_factor_dataset_1000_v3.csv', 'emotion_factor_solutions_scoring_1000_v3.csv'}
 
@@ -29,11 +29,11 @@ def included(path: Path) -> bool:
         return True
     if name in ("Dockerfile", ".gitignore", ".dockerignore", ".gcloudignore"):
         return True
-    return path.suffix in {".py", ".md", ".json", ".txt", ".sh", ".command", ".html", ".css", ".js", ".csv", ".yml", ".yaml", ".swift"}
+    return path.suffix in {".py", ".md", ".json", ".txt", ".sh", ".command", ".html", ".css", ".js", ".cjs", ".csv", ".yml", ".yaml", ".swift"}
 
 
 def build(output: Path | None = None) -> Path:
-    output = output or ROOT.parent / "ikarao-after-sales-agent-v1.6.15-optimized.zip"
+    output = output or ROOT.parent / "ikarao-after-sales-agent-v1.7.0-optimized.zip"
     files = sorted(path for path in ROOT.rglob("*") if included(path))
     manifest = []
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:

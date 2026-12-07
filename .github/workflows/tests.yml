@@ -37,6 +37,13 @@ jobs:
       - name: Run offline tests
         run: python -m unittest discover -s tests -v
 
+      - name: Replay synthetic support cases
+        if: matrix.requirements == 'requirements.txt'
+        run: |
+          python -m pip install -r requirements-qa.txt
+          python -m pytest -q evals/support
+          node evals/support/check_replay.cjs
+
   docker-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 30

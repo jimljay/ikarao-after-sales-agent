@@ -101,6 +101,12 @@ class FeatureStore:
         if not path.is_file():raise FeatureConflict('发送预览文件已失效，请重新预览。')
         metadata=json.loads(row[0]);raw=path.read_text()
         if metadata.get('raw_sha256')!=hashlib.sha256(raw.encode()).hexdigest():raise FeatureConflict('发送预览文件校验失败，请重新预览。')
+        # Carry the server-validated adoption through the existing knowledge
+        # audit allowlist. Never infer generation identity from the message body.
+        view=metadata['view']
+        preview_id=view.get('reviewed_preview_id')
+        if isinstance(preview_id,str) and re.fullmatch(r'[0-9a-f]{32}',preview_id):
+            view['knowledge_generation_id']=preview_id
         return {**metadata,'raw':raw}
 
     def discard_preview(self,token,actor):

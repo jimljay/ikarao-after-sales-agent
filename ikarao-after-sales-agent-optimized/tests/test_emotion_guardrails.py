@@ -591,7 +591,7 @@ class TestDraftCompliance(unittest.TestCase):
             ("The charger set on fire.", "en", ACTIVE_FIRE_HOLDING_REPLIES["en"], "保持安全距离"),
             ("I saw flames coming from the speaker.", "en", ACTIVE_FIRE_HOLDING_REPLIES["en"], "保持安全距离"),
             ("充电器着火了。", "zh", ACTIVE_FIRE_HOLDING_REPLIES["zh"], "保持安全距离"),
-            ("The device smoked.", "en", SAFETY_HOLDING_REPLIES["en"], "拔掉电源"),
+            ("The device smoked.", "en", SAFETY_HOLDING_REPLIES["en"], "不触碰设备"),
         ):
             with self.subTest(text=text):
                 result = apply_safety_guardrails(READY, text, reply_language=language)
@@ -643,15 +643,16 @@ class TestDraftCompliance(unittest.TestCase):
         result = apply_safety_guardrails({**READY, "draft_reply": " "}, "Please contact me.", triage=triage)
         self.assertEqual(result["status_label"], "AI-Escalation")
         _, body = result["draft_reply"].split("\n\n---\n\n", 1)
-        self.assertIn("immediately stop using the device and unplug it", body)
-        self.assertIn("urgently reviewing", body)
+        self.assertIn("stop using the device immediately", body)
+        self.assertNotIn("urgently reviewing", body)
+        self.assertNotIn("unplug", body)
 
-    def test_safety_holding_reply_keeps_stop_use_and_unplug_instructions(self):
+    def test_safety_holding_reply_avoids_contact_and_unverified_handoff(self):
         for text, language, instructions, urgency in (
-            ("The device smoked.", "", ("stop using", "unplug", "immediately"), "urgently"),
-            ("The device smoked.", "unsupported", ("stop using", "unplug", "immediately"), "urgently"),
+            ("The device smoked.", "", ("stop using", "do not touch", "immediately"), "emergency services"),
+            ("The device smoked.", "unsupported", ("stop using", "do not touch", "immediately"), "emergency services"),
             ("Bonjour, mon appareil a dégagé de la fumée.", "fr",
-             ("cessez", "débranchez", "immédiatement"), "en urgence"),
+             ("cessez", "ne le touchez pas", "immédiatement"), "secours"),
         ):
             with self.subTest(text=text, language=language):
                 result = apply_safety_guardrails(
@@ -766,10 +767,14 @@ class TestDualTierRouting(unittest.IsolatedAsyncioTestCase):
                 if tag:
                     self.assertIn(tag, result["business_risks"])
                 prompt = self.escalation.generate_with_tools.call_args.kwargs["user_prompt"]
+                # The current follow-up is neutral even when the earlier delivery issue was frustrating.
+                current = "E1" if turns[-1]["body"] == "Any update?" else level
+                self.assertEqual(result["support_plan"]["current_emotion"], current)
                 self.assertIn(
-                    f"[DETERMINISTIC TRIAGE PRE-CHECK]\nEmotion Level: {level}\nPriority Level: {priority}\n",
+                    f"[DETERMINISTIC TRIAGE PRE-CHECK]\nEmotion Level: {current}\nPriority Level: {priority}\n",
                     prompt,
                 )
+                self.assertIn(f"Historical peak (context only, not current tone): {level}", prompt)
                 self.assertIn("pending human review", prompt)
         self.primary.generate_with_tools.assert_not_awaited()
 
@@ -786,17 +791,17 @@ class TestDualTierRouting(unittest.IsolatedAsyncioTestCase):
 
     async def test_malformed_escalation_response_retries_primary_without_stale_evidence(self):
         async def malformed_response(**kwargs):
-            await kwargs["tool_executor"]("query_order_by_id_or_email", {"order_id": "test-order"})
+            await kwargs["tool_executor"]("search_after_sales_kb", {"topic": "stale-attempt"})
             return LLMGenerationResult("not JSON", "deepseek", "deepseek-reasoner", [], ["photo.png"])
 
         self.escalation.generate_with_tools.side_effect = malformed_response
         with (
-            patch("app.customer_erp.tool_result", return_value={"status": "ok"}) as lookup,
+            patch.object(self.runner, "_execute_tool", return_value={"status": "ok", "matches": [{"source": "stale"}]}) as lookup,
             self.assertLogs("ikarao.agent_runner", "WARNING") as logs,
         ):
             result = await self.runner.process_ticket({"turns": [customer("I'm frustrated.")]})
 
-        lookup.assert_called_once()
+        lookup.assert_awaited_once_with("search_after_sales_kb", {"topic": "stale-attempt"})
         self.escalation.generate_with_tools.assert_awaited_once()
         self.primary.generate_with_tools.assert_awaited_once()
         self.assertIn("Escalation model failed (JSONDecodeError); retrying with primary", logs.output[0])
@@ -836,17 +841,17 @@ class TestDualTierRouting(unittest.IsolatedAsyncioTestCase):
                 self.primary.generate_with_tools.reset_mock()
 
                 async def incomplete_response(**kwargs):
-                    await kwargs["tool_executor"]("query_order_by_id_or_email", {"order_id": "test-order"})
+                    await kwargs["tool_executor"]("search_after_sales_kb", {"topic": "stale-attempt"})
                     return LLMGenerationResult(json.dumps(payload), "deepseek", "deepseek-reasoner", [], [])
 
                 self.escalation.generate_with_tools.side_effect = incomplete_response
                 with (
-                    patch("app.customer_erp.tool_result", return_value={"status": "ok"}) as lookup,
+                    patch.object(self.runner, "_execute_tool", return_value={"status": "ok", "matches": [{"source": "stale"}]}) as lookup,
                     self.assertLogs("ikarao.agent_runner", "WARNING") as logs,
                 ):
                     result = await self.runner.process_ticket({"turns": [customer("I'm frustrated.")]})
 
-                lookup.assert_called_once()
+                lookup.assert_awaited_once_with("search_after_sales_kb", {"topic": "stale-attempt"})
                 self.escalation.generate_with_tools.assert_awaited_once()
                 self.primary.generate_with_tools.assert_awaited_once()
                 self.assertIn("Escalation model failed (ValueError); retrying with primary", logs.output[0])

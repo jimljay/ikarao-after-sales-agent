@@ -30,6 +30,7 @@ class MailArchive:
               mailbox TEXT, id TEXT, subject TEXT, customer TEXT, state TEXT, latest_ms INTEGER,
               recent INTEGER, summary TEXT, snapshot BLOB, updated REAL, PRIMARY KEY(mailbox,id));
             CREATE INDEX IF NOT EXISTS mail_list ON mail_threads(mailbox,recent,state,latest_ms DESC);
+            CREATE INDEX IF NOT EXISTS mail_pending_page ON mail_threads(mailbox,state,latest_ms DESC,id);
             CREATE TABLE IF NOT EXISTS mail_people(mailbox TEXT,email TEXT,thread_id TEXT,
               PRIMARY KEY(mailbox,email,thread_id));
             CREATE TABLE IF NOT EXISTS mail_sync(mailbox TEXT PRIMARY KEY,state TEXT);
@@ -123,6 +124,28 @@ class MailArchive:
             where+=' AND (instr(lower(t.subject),lower(?))>0 OR instr(lower(t.customer),lower(?))>0 OR instr(lower(t.summary),lower(?))>0)'
             args.extend([query]*3)
         return where,args
+
+    def pending_page(self, query, draft_filter, cursor=None, limit=100):
+        """All mirrored pending conversations. An earlier removal must not shift the next page."""
+        where,args = self.list_filter('pending', query, 'archive')
+        if draft_filter != 'all':
+            where += " AND COALESCE(json_extract(t.summary,'$.has_agent_draft'),0)=?"
+            args.append(int(draft_filter == 'ready'))
+        with self.connection() as db:
+            db.execute('BEGIN')
+            total = db.execute('SELECT COUNT(*) FROM mail_threads t WHERE '+where,args).fetchone()[0]
+            if cursor:
+                ms, tid = cursor
+                where += ' AND (latest_ms < ? OR (latest_ms = ? AND id > ?))'
+                args.extend([ms, ms, tid])
+            rows = db.execute('SELECT latest_ms,id,summary FROM mail_threads t WHERE '+where+
+                              ' ORDER BY latest_ms DESC,id LIMIT ?', [*args,limit+1]).fetchall()
+        token = ''
+        if len(rows)>limit:
+            last = rows[limit-1]
+            token = str(last['latest_ms'])+':'+last['id']
+        return {'threads':[json.loads(r['summary']) for r in rows[:limit]], 'total':total,
+                'next_page_token':token}
 
     def search(self,state='all',query='',offset=0,limit=100,scope=None):
         scope=scope or ('archive' if state=='no_reply' else 'recent')

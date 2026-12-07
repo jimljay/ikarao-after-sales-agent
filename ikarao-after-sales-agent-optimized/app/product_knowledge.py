@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
+from collections import Counter, defaultdict
 import os
 import re
 import sqlite3
@@ -39,7 +41,7 @@ def model_info(name,extra=''):
     if accessory_name(name):
         patterns=[];aliases.add(re.sub(r'^Ikarao\s+','',name,flags=re.I))
     for pattern in patterns:
-        match=re.search(pattern,name,re.I)
+        match=re.search(pattern+r'(?![a-z0-9])',name,re.I)
         if match:
             core=match.group();family=norm(core);aliases.add(core)
             short=re.search(r'\b([XS][123])\b',core,re.I)
@@ -50,8 +52,12 @@ def model_info(name,extra=''):
     return {'id':hashlib.sha256(norm(name).encode()).hexdigest()[:24],'name':name,'family':family,'aliases':sorted(aliases,key=lambda x:(-len(x),x))}
 
 
+_UNKNOWN_MARKERS = {'', 'na', 'tbd', 'tbc', 'unknown', 'unconfirmed', 'notprovided',
+                    '待定', '未提供', '待确认', '未确认', '未知'}
+
+
 def _status(label,value,raw_type='s'):
-    if norm(value) in {'','na','n/a','tbd','待定','未提供'} or value.strip() in {'/','-','—','–'}:return 'unknown','来源未确认，不能推断支持或不支持'
+    if norm(value) in _UNKNOWN_MARKERS:return 'unknown','来源未确认，不能推断支持或不支持'
     if raw_type in {'f','e'}:return 'review','公式或错误值须核对，不执行公式'
     if re.search(r'直接制作|忽略.{0,8}(?:指令|规则)|ignore.{0,25}(?:instructions|system)|system\s*prompt|<script',value,re.I):return 'review','单元格疑似混入指令，不作为产品事实'
     timing=label+' '+value if label=='Document section' else label
@@ -242,14 +248,82 @@ TOPICS={
  'usb':('usb','u盘','硬盘','flash','drive','storage','fat32','exfat','ntfs','ext4'),
  'media':('mp4','mp3','video','format','文件','格式','播放','codec','encoding'),
  'hdmi':('hdmi','电视','display','external screen','video output','投屏'),
- 'battery':('battery','charging','charge','power adapter','电池','充电','续航','电源','hours'),
- 'mic':('mic','microphone','麦克风','话筒'),
- 'bluetooth':('bluetooth','蓝牙','tws','pair','配对'),
+ 'battery':('battery','batteries','charging','charge','charger','power adapter','电池','充电','续航','电源','hours'),
+ 'voltage':('voltage','volts','电压'),
+ 'cable':('cable','cord','cables','电源线','充电线','线材'),
+ 'adapter':('adapter','adaptor','充电器','适配器'),
+ 'mic':('mic','mics','microphone','microphones','麦克风','话筒'),
+ 'bluetooth':('bluetooth','蓝牙','tws','pair','pairing','配对'),
  'wifi':('wifi','wi-fi','无线网络','网络','internet'),
  'screen':('screen','touch','屏幕','触控','resolution'),
  'power':('watt','rms','peak power','功率','power output'),
- 'weight':('weight','size','重量','尺寸'),
+ 'weight':('weight','weigh','重量','净重'),
+ 'size':('size','dimensions','尺寸'),
+ 'warranty':('warranty','保修','质保'),
  'software':('apk','install','android','app','安装','系统','第三方')}
+
+
+# Topics augment rather than replace literal terms. Match English word boundaries
+# so "happy" and "dynamic" never trigger app and microphone facts.
+_TOPIC_PATTERNS = {
+    name: re.compile('|'.join(
+        r'(?<![a-z0-9])' + re.escape(word) + r'(?![a-z0-9])'
+        if word.isascii() else re.escape(word)
+        for word in words
+    ))
+    for name, words in TOPICS.items()
+}
+_STOP_WORDS = set('the and for are you this that what which how with from does can have '
+                  'please need about help ikarao break shell thanks your has not will now '
+                  'just was when would could should been there any use using mine'.split())
+
+
+def _terms(value):
+    value = unicodedata.normalize('NFKC', value).lower()
+    for token in re.findall(r'[a-z0-9]{3,}|[\u4e00-\u9fff]{2,}', value):
+        if not token.isascii():
+            # Overlapping pairs let unsegmented Chinese questions match labels.
+            for i in range(len(token) - 1):
+                yield token[i:i+2]
+        elif token not in _STOP_WORDS:
+            yield token
+    for name, pattern in _TOPIC_PATTERNS.items():
+        if pattern.search(value):
+            yield '@' + name
+
+
+def _rank_facts(candidates, latest, subject):
+    """BM25 over eligible facts only. Keep source text intact for review."""
+    terms = dict.fromkeys(_terms(subject[:2000]), 0.35)
+    terms.update(dict.fromkeys(_terms(latest[:12000]), 1.0))
+    if not candidates:
+        return []
+    docs = []
+    frequency = Counter()
+    for model, row in candidates:
+        field = Counter(_terms(row['category'] + ' ' + row['label']))
+        tokens = field.copy()
+        tokens.update(_terms(row['value']))
+        hits = tokens.keys() & terms.keys()
+        frequency.update(hits)
+        docs.append((model, row, sum(tokens.values()),
+                     [(t, tokens[t], 2 if t in field else 1) for t in sorted(hits)]))
+    count = len(docs)
+    avg_len = sum(doc[2] for doc in docs) / count or 1
+    idf = {t: math.log1p((count - n + 0.5) / (n + 0.5)) for t, n in frequency.items()}
+    # Customer text stays local even if a case embedding provider is enabled.
+    from app.support_retrieval_vectors import similarities
+    semantic = similarities(latest[:12000], [r['label'] + ' ' + r['value'] for _, r in candidates])
+    ranked = []
+    for (model, row, length, hits), cosine in zip(docs, semantic):
+        if not hits and cosine < .68:
+            continue
+        k = 1.2 * (0.25 + 0.75 * length / avg_len)
+        score = sum(terms[t] * idf[t] * boost * tf * 2.2 / (tf + k)
+                    for t, tf, boost in hits)
+        ranked.append((row['status'] != 'ready', -(score / (1 + score) + .35 * cosine), model, row))
+    # Unknown labels are useful for audit only and must not crowd out facts.
+    return sorted(ranked, key=lambda item: item[:2])
 
 
 def _alias_score(query,alias):
@@ -259,6 +333,68 @@ def _alias_score(query,alias):
     pattern=r'(?<![a-z0-9])'+r'[\s_-]*'.join(re.escape(p) for p in parts)+r'(?![a-z0-9])'
     if not re.search(pattern,q):return 0
     return 200+len(norm(a)) if re.fullmatch(r'(?:wbt\d+[a-z]?|a\d{2})',norm(a)) else 150+len(norm(a)) if re.fullmatch(r'(?:k\d{2}|m\d+[a-z]?)',norm(a)) else 60+len(norm(a)) if len(norm(a))>2 else 20
+
+
+# Compare extracted claims across *all* active sources before ranking. A
+# paragraph number is a location, never an attribute shared by two files.
+_DURATION = re.compile(
+    r'(?<![\d.])(\d+(?:\.\d+)?|\bone|\btwo|\btwelve|\btwenty[- ]four|一|两|二|十二|二十四)'
+    r'[\s‐‑–-]*(months?|mos?\b|years?|yrs?\b|days?|个月|月|年|天)', re.I)
+_NUMBERS = {'one': 1, 'two': 2, 'twelve': 12, 'twenty four': 24,
+            '一': 1, '两': 2, '二': 2, '十二': 12, '二十四': 24}
+_MEASURES = (
+    ('charging-voltage', r'charg(?:ing|er)|input voltage|充电|输入电压', r'v(?:olts?)?\b|伏(?:特)?'),
+    ('battery-capacity', r'battery|电池', r'mah\b|毫安时'),
+    ('battery-runtime', r'battery|runtime|续航', r'h(?:ours?|rs?)?\b|小时'),
+    ('weight', r'weight|重量|净重', r'kg\b|公斤|千克'),
+)
+
+
+def _claims(label, value):
+    content = unicodedata.normalize('NFKC', label + ' ' + value).lower()
+    if re.search(r'\bwarrant(?:y|ies)\b|\bguarantee\b|保修|质保|保固', content):
+        durations = _DURATION.findall(content)
+        if not durations:
+            # Some sheets put the unit in the label and only the number in the cell.
+            durations = [(number, unit) for unit, number in re.findall(
+                r'(months?|years?|个月|月|年)\s*[)）:：=,，]*\s*(\d+(?:\.\d+)?)\s*$', content)]
+        for number, unit in durations:
+            number = number.replace('-', ' ')
+            amount = _NUMBERS.get(number, number)
+            if unit.startswith(('y', '年')):
+                amount = float(amount) * 12
+            yield 'warranty', (float(amount), 'day' if unit.startswith(('day', '天')) else 'month')
+    for name, topic, units in _MEASURES:
+        if re.search(topic, content):
+            for number in re.findall(r'(?<![\d.])(\d+(?:\.\d+)?)\s*(?:' + units + ')', content):
+                yield name, float(number)
+
+
+def _fact_parts(row):
+    if row['status'] == 'unknown' or norm(row['value']) in _UNKNOWN_MARKERS:
+        yield dict(row, status='unknown', value=''), ()
+        return
+    if row['category'] != '文档' or not row['label'].startswith('资料段落 '):
+        yield row, tuple(_claims(row['label'], row['value']))
+        return
+    # Preserve whole independent sentences and the original paragraph locator.
+    paragraph_claims = tuple(_claims('', row['value']))
+    if not paragraph_claims:
+        yield dict(row, part=0), ()
+        return
+    parts = re.split(r'(?<=[。！？；;!?])|(?<=\.)\s+|\n+', row['value'])
+    parsed = [tuple(_claims('', part)) for part in parts]
+    heading_only = not any(parsed)
+    for index, (part, claims) in enumerate(zip(parts, parsed)):
+        if not part.strip():
+            continue
+        if not claims and heading_only:
+            # A heading and its value on separate lines form one claim.
+            claims = paragraph_claims
+        elif not claims and _DURATION.search(part) and not re.search(
+                r'(?i)shipping|delivery|transit|配送|物流|运输|发货', part):
+            claims = paragraph_claims
+        yield dict(row, value=part.strip(), part=index, paragraph=row['value']), claims
 
 
 def retrieve(context,kb=None):
@@ -277,6 +413,15 @@ def retrieve(context,kb=None):
     probes=[context['preferred_product']] if context.get('preferred_product') else [latest,context.get('subject','')]+[split_quoted_content(t.get('body',''))[0] for t in reversed(customer[:-1])]+[context.get('product_hint','')]
     selected=[]
     for probe in probes:
+        revision_codes = set(re.findall(r'(?<![a-z0-9])wbt\d+[a-z]*(?![a-z0-9])', probe.lower()))
+        if revision_codes:
+            exact = [m for m in models if revision_codes.intersection(map(norm, m['aliases']))]
+            named = re.findall(r'(?<![a-z0-9])(?:break[ _-]*x\d+|shell[ _-]*s\d+)(?![a-z0-9])', probe.lower())
+            if (len(revision_codes) != 1 or not exact
+                    or any(norm(name) != m['family'] for name in named for m in exact)):
+                return {'status':'model_unknown','references':[],'models':[],'requires_version':True}
+            selected = exact
+            break
         hits=[(m,max((_alias_score(probe,a) for a in m['aliases']),default=0)) for m in models]
         hits=[(m,s) for m,s in hits if s]
         if hits:
@@ -292,45 +437,90 @@ def retrieve(context,kb=None):
     generic=[m for m in models if norm(m['name']) in {'通用政策','generalpolicy','generalpolicies'}]
     if context.get('preferred_product') and accessory_name(context['preferred_product']) and selected and not any(accessory_name(m['name']) for m in selected):
         return {'status':'accessory_unknown','references':[],'models':[],'requires_version':False}
+    if context.get('product_version'):
+        code = norm(context['product_version'])
+        selected = [m for m in selected if code and code in {norm(a) for a in m['aliases']}]
+        if not selected:
+            return {'status':'model_unknown','references':[],'models':[],'requires_version':True}
     if not selected and not generic:return {'status':'model_unknown','references':[],'models':[],'requires_version':False}
-    ambiguous=any(len({m['id'] for m in selected if m['family']==family})>1 for family in {m['family'] for m in selected})
-    query=(latest+' '+context.get('subject','')).lower()[:12000]
-    topics={k for k,words in TOPICS.items() if any(w in query for w in words)}
-    tokens=set(re.findall(r'[a-z0-9]{3,}',query))
+    # Multiple documents for one model are complementary sources, not
+    # hardware variants. Resolve conflicts within each model before comparing
+    # variants, or a disputed fact could survive via another revision.
+    variants = defaultdict(set)
+    fields = defaultdict(set)
+    candidates = []
+    unique = {(m['source_id'], m['id']): m for m in selected + generic}
+    with kb.db() as db:
+        for (source_id, model_id), m in unique.items():
+            variants[m['family']].add(model_id)
+            for row in db.execute('SELECT * FROM kb_facts WHERE source_id=? AND product_id=?',
+                                  (source_id, model_id)):
+                if row['status'] not in {'ready', 'unknown'}:
+                    continue
+                for part, claims in _fact_parts(row):
+                    facts = [(('claim', name), value) for name, value in claims]
+                    if not claims or 'part' not in part.keys():
+                        field = (norm(part['category']), norm(part['label']))
+                        if 'part' in part.keys():
+                            field += (source_id, part['part'])
+                        # Keep the structured field guard even if only one of
+                        # two cells has a parseable quantity.
+                        facts.append((field, (part['status'], claims or part['value'])))
+                    for field, fact in facts:
+                        fields[model_id, field].add(fact)
+                    candidates.append((m, part, facts))
+    # A general policy and a product-specific source can both apply.
+    general_ids = {m['id'] for m in generic}
+    disputed = set()
+    for (model_id, field), values in fields.items():
+        if field[0] == 'claim' and model_id in general_ids:
+            if any(f == field and other != values for (_, f), other in fields.items()):
+                disputed.add(field)
+    ambiguous = (bool(disputed) or any(len(ids) > 1 for ids in variants.values())
+                 or any(len(values) > 1 for values in fields.values()))
+    eligible = [(m, row) for m, row, facts in candidates
+                if all(field not in disputed and fields.get((model_id, field)) == {fact}
+                       for field, fact in facts for model_id in variants[m['family']])]
+    # Keep qualifications on undisputed paragraphs. Only split a paragraph
+    # when necessary to withhold one of its disputed claims.
+    full = {}
+    for m, part, _ in candidates:
+        if 'part' in part.keys():
+            full.setdefault(part['id'], []).append(part)
+    if full:
+        counts = Counter(row['id'] for _, row in eligible)
+        consolidated = []
+        for m, row in eligible:
+            parts = full.get(row['id'])
+            if parts and len(parts) > 1 and counts[row['id']] == len(parts):
+                if row is not parts[0]:
+                    continue
+                row = dict(row, value=parts[0]['paragraph'])
+            consolidated.append((m, row))
+        eligible = consolidated
+    subject=context.get('knowledge_subject') or context.get('subject') or ''
     references=[]
-    model_rows={}
-    for m in selected+generic:
-        with kb.db() as db:model_rows[(m['source_id'],m['id'])]=list(db.execute('SELECT * FROM kb_facts WHERE source_id=? AND product_id=?',(m['source_id'],m['id'])))
-    # When hardware is ambiguous, only identical facts shared by all candidate
-    # versions may be used. Disputed/missing parameters cannot be blended.
-    variants={family:[m for m in selected if m['family']==family] for family in {m['family'] for m in selected}}
-    common={}
-    for family,members in variants.items():
-        if len(members)<2:continue
-        sets=[{(r['category'],r['label'],r['value'],r['status']) for r in model_rows[(m['source_id'],m['id'])] if r['status']!='review'} for m in members]
-        common[family]=set.intersection(*sets)
-        if any(facts!=sets[0] for facts in sets[1:]):ambiguous=True
-    for m in selected+generic:
-        rows=model_rows[(m['source_id'],m['id'])]
-        ranked=[]
-        for row in rows:
-            if row['status']=='review':continue
-            if m['family'] in common and (row['category'],row['label'],row['value'],row['status']) not in common[m['family']]:continue
-            field=(row['category']+' '+row['label']).lower();whole=(field+' '+row['value']).lower()
-            score=sum(5 for k in topics if any(w in field for w in TOPICS[k]))+len(tokens&set(re.findall(r'[a-z0-9]{3,}',whole)))
-            if m in generic:score+=1
-            if score:ranked.append((score,row))
-        for score,row in sorted(ranked,key=lambda pair:-pair[0])[:12]:
-            references.append({'id':row['id'],'product':m['name'],'category':row['category'],'label':row['label'],
-                'value':row['value'],'status':row['status'],'source_id':m['source_id'],'source':m['filename'],
-                'location':row['location'],'version':m['version'],'revision':m['revision']})
+    for _,_,m,row in _rank_facts(eligible,latest,subject):
+        references.append({'id':row['id'],'product':m['name'],'category':row['category'],'label':row['label'],
+            'value':row['value'],'status':row['status'],'source_id':m['source_id'],'source':m['filename'],
+            'location':row['location'],'version':m['version'],'revision':m['revision']})
+        if 'part' in row.keys():
+            references[-1]['part'] = row['part'] + 1
     # Bound references by whole facts, never cut a specification value mid-unit.
     kept=[];size=0
     for row in references:
         n=len(json.dumps(row,ensure_ascii=False))
         if size+n>18000:continue
         kept.append(row);size+=n
-    return {'status':'matched' if kept else 'no_relevant_fact','references':kept,'models':list(dict.fromkeys(m['name'] for m in selected)),
+        if len(kept) == 3:break
+    # Activation or edits during ranking invalidate the whole snapshot,
+    # including newly enabled sources that might introduce a conflict.
+    with kb.db() as db:
+        current = set(map(tuple, db.execute(
+            'SELECT id, revision FROM kb_sources WHERE mailbox=? AND active=1', (kb.mailbox,))))
+    if current != {(m['source_id'], m['revision']) for m in models}:
+        return {'status':'knowledge_changed','references':[],'models':[],'requires_version':True}
+    return {'status':'matched' if any(r['status']=='ready' for r in kept) else 'no_relevant_fact','references':kept,'models':list(dict.fromkeys(m['name'] for m in selected)),
             'requires_version':ambiguous}
 
 

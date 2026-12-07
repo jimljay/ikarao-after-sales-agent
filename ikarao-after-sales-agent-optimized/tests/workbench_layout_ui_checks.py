@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """Offline Chrome acceptance of the exact workbench source using synthetic data.
-Run with playwright installed and system Chrome: --output /private/preview/path.
+Run with Playwright Chromium or macOS Chrome: --output /private/preview/path.
 No real Gmail, ERP, model, credentials, customer data or sends are accessed.
 """
 import argparse
 import json
 import re
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from browser_fixture import synthetic_page
+from learning_center_ui import exercise_learning
 ROOT=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser();parser.add_argument('--output',required=True);args=parser.parse_args()
 out=Path(args.output).resolve();out.mkdir(parents=True,exist_ok=True)
@@ -20,9 +21,7 @@ ids=re.findall(r'\bid="([^"<>]+)"',html.split('<script>')[0]);assert len(ids)==l
 preview=out/'workbench-synthetic-preview.html';preview.write_text(html)
 checks=[]
 def passed(name):checks.append(name);print('PASS '+name,flush=True)
-with sync_playwright() as p:
-    browser=p.chromium.launch(executable_path='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless=True)
-    page=browser.new_page(viewport={'width':1440,'height':980},device_scale_factor=1)
+with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_factor=1) as page:
     errors=[];uploads=[];page.on('pageerror',lambda e:errors.append(str(e)))
     def route_fixture(route):
         if route.request.resource_type=='document':route.fulfill(status=200,content_type='text/html',body=html)
@@ -40,6 +39,26 @@ with sync_playwright() as p:
     def close_details():
         if page.locator('#details-panel').is_visible():page.locator('#close-details').click()
     page.goto('http://fixture.test/workbench');loaded('alex@example.test')
+    scores=page.locator('#details-panel #draft-triage')
+    assert scores.count()==1 and not scores.is_visible()
+    details()
+    assert scores.inner_text()=='本轮情绪 E2 · 优先级 4/5'
+    assert '本轮情绪' not in page.locator('#editor').input_value()
+    page.evaluate("showQuality({...selected,stale:true})")
+    assert scores.count()==0
+    page.evaluate("showQuality({...selected,support_plan:{current_emotion:'E4',priority:6}})")
+    assert scores.count()==0
+    page.evaluate("showQuality({...selected,support_plan:{peak_emotion:'E3',priority:true}})")
+    assert scores.count()==0
+    page.evaluate("showQuality({...selected,latest_customer_message_id:'demo-old'})")
+    assert scores.count()==0
+    page.evaluate("showQuality({...selected,support_plan:{current_emotion:'E1',priority:'5'}})")
+    assert scores.inner_text()=='本轮情绪 E1'
+    page.evaluate("showQuality({...selected,support_plan:{priority:1}})")
+    assert scores.inner_text()=='优先级 1/5'
+    page.evaluate("showQuality(selected)")
+    close_details()
+    passed('Current scores appear only in details, excluding stale, invalid and peak-only values')
     panel=page.locator('#customer-profile-panel');view=page.locator('#customer-profile-view');erp=page.locator('#customer-erp')
     assert panel.locator('.consultation-chip').all_text_contents()==['Break X2','Shell S3']
     assert view.locator('dt').count()==0
@@ -74,6 +93,7 @@ with sync_playwright() as p:
       showThread(view);showThread(view);
     }""")
     page.wait_for_function('fixture.waiters.has(fixture.turnRead)')
+    assert scores.count()==0
     assert panel.locator('.consultation-chip').count()==0
     assert not page.locator('#thread-messages details[open]').count()
     reads=page.evaluate("fixture.calls.filter(c=>c.path==='/review/threads/alpha/customer-profile'&&c.method==='GET').length")
@@ -81,7 +101,7 @@ with sync_playwright() as p:
     page.wait_for_function("document.querySelector('.consultation-chip')?.textContent==='Shell S3'")
     assert reads==page.evaluate("fixture.calls.filter(c=>c.path==='/review/threads/alpha/customer-profile'&&c.method==='GET').length")
     assert not page.locator('#thread-messages details[open]').count()
-    page.evaluate("fixture.profiles.alpha.inquiry.models=['Break X2','Shell S3'];showThread(selected)")
+    page.evaluate("fixture.profiles.alpha.inquiry.models=['Break X2','Shell S3'];showQuality(selected);showThread(selected)")
     page.wait_for_function("document.querySelectorAll('.consultation-chip').length===2")
     passed('New customer turn clears prior cached models; resolved model appears while history stays folded')
 
@@ -95,11 +115,12 @@ with sync_playwright() as p:
       fixture.callStart=fixture.calls.length;openRow('beta');
     }""")
     loaded('blair@example.test')
+    assert scores.count()==0
     assert page.locator('#editor').is_visible() and page.locator('#editor').is_editable()
     assert page.locator('#editor').input_value()=='' and page.locator('#send').is_disabled() and not page.locator('#drafting-indicator').is_visible()
     assert panel.locator('.consultation-chip').all_text_contents()==['Break X2']
     assert not page.locator('#thread-messages details[open]').count()
-    assert not page.evaluate("fixture.calls.slice(fixture.callStart).some(c=>/\/(jobs|generate|send)(?:[/?]|$)/.test(c.path))")
+    assert not page.evaluate(r"fixture.calls.slice(fixture.callStart).some(c=>/\/(jobs|generate|send)(?:[/?]|$)/.test(c.path))")
     for message,models in [('Different topic: my tablet has a microphone problem.',[]),
                            ('Which of the two do you mean when you say it?',[]),
                            ('I meant Shell S3, not Break X2.',['Shell S3'])]:
@@ -228,7 +249,7 @@ with sync_playwright() as p:
     page.evaluate("fixtureSetRole('staff')");page.locator('#open-settings').click();page.locator('#settings-dialog').wait_for(state='visible')
     assert not page.locator('#settings-knowledge').is_visible()
     assert page.locator('#settings-scope option[value="company"]').evaluate('(el)=>el.disabled')
-    assert page.locator('.directory-row:visible').count()==1 and not page.locator('#settings-save').is_visible()
+    assert page.locator('.directory-row:visible').count()==2 and not page.locator('#settings-save').is_visible()
     assert page.locator('#to-signature,#composer-settings,#use-personal,#settings-signature').count()==0
     assert page.locator('#to-tracking-summary').inner_text()=='已关闭'
     page.locator('#to-tracking').click();assert not page.locator('#settings-scope-row').is_visible()
@@ -279,7 +300,7 @@ with sync_playwright() as p:
     page.evaluate("document.querySelector('.thread').scrollTop=160")
     scroll=page.locator('.thread').evaluate('el=>el.scrollTop')
     page.locator('#open-settings').click()
-    assert page.locator('.directory-row:visible').count()==3
+    assert page.locator('.directory-row:visible').count()==4
     page.locator('#to-tracking').click();page.locator('#settings-scope').select_option('company')
     assert not page.locator('#settings-tracking').is_checked()
     page.locator('#settings-tracking').check();page.locator('#settings-save').click()
@@ -427,6 +448,7 @@ with sync_playwright() as p:
     page.wait_for_function("fixture.calls.filter(c=>c.path==='/review/connect').at(-1).body.username==='old.staff'")
     assert page.locator('#login-form input:visible').count()==2 and not errors
     passed('One identity field for setup and login, explicit historical alias uses a separate request after an authentication failure')
-    browser.close()
+    exercise_learning(page,passed,shot)
+    assert not errors,errors
 (out/'ui-check-results.json').write_text(json.dumps({'checks':checks,'preview':str(preview),'errors':errors},ensure_ascii=False,indent=2))
 print('Passed %d checks; preview: %s'%(len(checks),preview))

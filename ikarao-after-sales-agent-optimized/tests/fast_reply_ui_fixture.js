@@ -23,9 +23,26 @@ function bootFastInbox(){
         inbox.map(v=>{const r=row(v),d=decisions.get(r.latest_customer_message_id);return d?.active?{...r,reply_state:'no_reply',disposition:d}:r}).filter(r=>state==='all'||r.reply_state===state);
       const list=listSource.filter(v=>(v.subject+' '+v.customer).toLowerCase().includes(q));
       result={threads:list,total:list.length,next_page_token:''};
+    }else if(route==='/review/mailbox/export-count'){
+      result={status:'ready',messages:51,threads:20};
+    }else if(route==='/review/mailbox/export-messages'){
+      const offset=Number(url.searchParams.get('offset'));
+      if(offset && url.searchParams.get('snapshot')!=='demo-snapshot')throw Error('Expected the same export snapshot');
+      const messages=Array.from({length:51},(_,i)=>({message_id:'mail-'+i,subject:'Synthetic message '+i}));
+      result={snapshot:'demo-snapshot',messages:messages.slice(offset,offset+50),next_offset:offset?null:50};
+    }else if(route==='/review/mailbox/export-jobs'&&method==='POST'){
+      const selection=body.selection;
+      const total=selection.kind==='all'?51-selection.excluded_message_ids.length:selection.message_ids.length;
+      result={status:'ready',id:'synthetic',messages:total,format:'txt',download_url:'/review/mailbox/export-jobs/synthetic/download'};
     }else if(route==='/review/jobs/job-case08'){
       result={status:'completed',result:{results:[{action:'draft_created',thread_id:'case08',message_id:'message08',draft_id:'d-case08'}]}};
+    }else if(route==='/review/rewrite-jobs/synthetic'){
+      result={status:'complete',result:fx.rewritePreview};
     }else if(!entry)return originalFetch(path,opt);
+    else if(route.endsWith('/rewrite-jobs')&&method==='POST'){
+      fx.rewritePreview={...entry.rewrite,reviewed_preview_id:'a'.repeat(32),revision:body.revision,saved:false};
+      result={id:'synthetic',status:'queued'};
+    }
     else if(route.endsWith('/disposition')&&method==='PUT'){
       const message=route.split('/').at(-2),old=decisions.get(message),active=body.action==='no_reply';
       if(fx.failDisposition){code=503;result={detail:'模拟服务暂时不可用'}}
@@ -49,7 +66,10 @@ function bootFastInbox(){
     else if(route.endsWith('/composer'))result={uploads:[],tracking:false};
     else if(route.endsWith('/prepare-send'))result={token:'demo',draft:{...draft(entry),body:body.body}};
     else if(method==='GET'&&route==='/review/drafts/d-case08')result={...draft(entry),body:'Old job reply\n\nBest regards,\nIkarao Team',reply_body:'Old job reply\n\nBest regards,\nIkarao Team'};
-    else if(method==='PUT'&&route.startsWith('/review/drafts/')){entry.body=body.body;result=draft(entry)}
+    else if(method==='PUT'&&route.startsWith('/review/drafts/')){
+      if(entry.rewrite&&(entry.rewrite.body===body.body||body.reviewed_preview_id==='a'.repeat(32)))entry.flags={...entry.flags,support_plan:entry.rewrite.support_plan};
+      entry.body=body.body;result=draft(entry);
+    }
     else if(route==='/review/threads/'+tid)result=entry.thread;
     else throw Error('Unexpected synthetic route '+route);
     fx.calls.push({path:route,method,body});const key=method+' '+route;

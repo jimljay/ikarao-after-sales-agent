@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import test_api
 from app import main
 from app.operations import OperationsStore
-from app.review_archive import ReviewArchive
+from app.review_archive import ReviewArchive, review_scores
 from app.review_mail import ReviewConflict, read_draft, update_draft, validate_send, list_drafts, search_threads
 from app.reply_quality import detect_language, review_quality, customer_text
 from app.agent_runner import AfterSalesAgentRunner
@@ -198,6 +198,77 @@ class TestWorkbench(unittest.TestCase):
         self.gmail.read_review_draft.side_effect=[view(),{**view(),'thread_revision':'e'*64}]
         self.assertEqual(self.client.post(path,headers=test_api.HEADERS,json=payload).status_code,409)
         self.gmail.update_review_draft.assert_not_called();self.gmail.send_review_draft.assert_not_called()
+
+    def test_support_scores_stay_with_the_reviewed_draft(self):
+        self.data['turns'][-1]['id'] = 'm-t1'
+        store = ReviewArchive(str(Path(self.settings.operations_db_path).parent/'review-history.db'))
+        current = {'current_emotion': 'E2', 'priority': 4}
+        plan = {**current, 'peak_emotion': 'E3', 'next_step': 'private guidance'}
+        store.save_generated(self.data, {'support_plan': plan}, 'r1')
+        self.assertEqual(store.get_thread('t1')['events'][0]['data']['support_plan'], current)
+        def details():
+            return self.client.get('/review/drafts/r1', headers=test_api.HEADERS).json()
+        self.assertEqual(details()['support_plan'], current)
+        self.data['stale'] = True
+        self.assertNotIn('support_plan', details())
+        self.data['stale'] = False
+        self.runner.process_ticket.return_value = {
+            'draft_reply': 'Hi Alex, please share your order number so we can check this issue.',
+            'support_plan': {**plan, 'current_emotion': 'E1', 'priority': 2}}
+        preview = self.client.post('/review/drafts/r1/rewrite', headers=test_api.HEADERS,
+                                   json={'revision': REV, 'confirmed': True}).json()
+        updated = {'current_emotion': 'E1', 'priority': 2}
+        self.assertEqual(preview['support_plan'], updated)
+        self.assertNotIn('private guidance', json.dumps(store.get_thread('t1')))
+        self.assertEqual(details()['support_plan'], current)
+        saved = self.client.put('/review/drafts/r1', headers=test_api.HEADERS,
+                                json={'revision': REV, 'body': preview['body']}).json()
+        self.assertEqual(saved['support_plan'], updated)
+        self.assertNotIn('private guidance', saved['body'])
+        self.gmail.send_review_draft.assert_not_called()
+
+    def test_no_reply_header_does_not_carry_old_scores_to_next_message(self):
+        store = ReviewArchive(str(Path(self.settings.operations_db_path).parent/'review-history.db'))
+        self.data['turns'][-1]['id'] = 'm-first'
+        store.save_generated(self.data, {'support_plan': {'current_emotion':'E3','priority':5}}, 'r1')
+        self.data['turns'].append({'id':'m-next','sender':'synthetic@example.test','body':'Another question'})
+        # Gmail may report stale=False when the draft has no In-Reply-To header.
+        self.assertFalse(self.data['stale'])
+        result = self.client.get('/review/drafts/r1', headers=test_api.HEADERS)
+        self.assertEqual(result.status_code, 200)
+        self.assertNotIn('support_plan', result.json())
+        saved = self.client.put('/review/drafts/r1', headers=test_api.HEADERS,
+                                json={'revision':REV,'body':'A manual reply to the new question.'})
+        self.assertEqual(saved.status_code, 200)
+        self.assertNotIn('support_plan', saved.json())
+
+    def test_adopt_then_edit_preserves_only_verified_rewrite_scores(self):
+        store = ReviewArchive(str(Path(self.settings.operations_db_path).parent/'review-history.db'))
+        self.data['turns'][-1]['id'] = 'm-t1'
+        store.save_generated(self.data, {'support_plan': {'current_emotion':'E3','priority':5}}, 'r1')
+        new = {'current_emotion':'E1','priority':2}
+        self.runner.process_ticket.return_value = {'draft_reply':'Hi Alex, please check the speaker input and test again.',
+                                                 'support_plan':new,'knowledge_references':[{'id':'not-verbatim'}]}
+        preview = self.client.post('/review/drafts/r1/rewrite', headers=test_api.HEADERS,
+                                   json={'revision':REV,'confirmed':True}).json()
+        payload = {'revision':REV,'body':'Hello Alex, please check the speaker input and test again.',
+                   'reviewed_preview_id':preview['reviewed_preview_id']}
+        for view in (dict(self.data, thread_revision='e'*64), dict(self.data, turns=[{'id':'other'}])):
+            self.assertFalse(store.adopted_preview('r1',REV,payload['body'],'operator',view=view,
+                                                   preview_id=payload['reviewed_preview_id']))
+        saved = self.client.put('/review/drafts/r1', headers=test_api.HEADERS,json=payload)
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(saved.json()['support_plan'],new)
+        self.assertFalse(saved.json().get('knowledge_references'))
+        self.assertEqual(self.client.get('/review/drafts/r1', headers=test_api.HEADERS).json()['support_plan'],new)
+        self.gmail.send_review_draft.assert_not_called()
+
+    def test_review_scores_filter_invalid_and_private_values(self):
+        for malformed in (None, 'E1', [], {'peak_emotion': 'E3'}, {'priority': True},
+                          {'current_emotion': 'E9', 'priority': 0}, {'priority': 6}):
+            self.assertEqual(review_scores(malformed), {})
+        self.assertEqual(review_scores({'priority': 5, 'current_emotion': 'bad'}),
+                         {'support_plan': {'priority': 5}})
 
     def test_rewrite_separates_internal_notes(self):
         self.runner.process_ticket.return_value={'draft_reply':'[INTERNAL NOTE: internal only]\n\n---\n\nGuten Tag, bitte senden Sie Ihre Bestellnummer.','internal_summary':'人工核查'}

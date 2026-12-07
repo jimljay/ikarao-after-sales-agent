@@ -266,10 +266,18 @@ class TestToolsAndRiskRules(unittest.TestCase):
     def test_mcp_alias_fields_survive_in_evidence(self):
         with patch.dict("os.environ", {}, clear=True):
             settings = Settings.from_env()
-        prepared = {"status": "ready", "updated_at": 1, "expires_at": 0, "message": "synthetic",
-                    "capabilities": {}, "sn": {"status": "not_exposed", "message": "synthetic"},
-                    "pending": [],
-                    "orders": [{"platform": "Shopify", "order_number": "IKA-TEST", "tracking_numbers": ["TRACK1", "TRACK2"]}]}
+        from app.agent_runner import _order_facts
+        from app.customer_erp import safe_order
+        order = safe_order({"platform": "Shopify", "platform_order_no": "IKA-TEST",
+                            "tracking_numbers": ["TRACK1", "TRACK2"]})
+        fact = _order_facts([order])[0]
+        self.assertEqual(fact["order_id"], "IKA-TEST")
+        self.assertEqual(fact["platform_order_no"], "IKA-TEST")
+        self.assertEqual(fact["tracking_number"], "TRACK1")
+        self.assertEqual(fact["tracking_numbers"], ["TRACK1", "TRACK2"])
+        cache = MagicMock()
+        cache.read.return_value = {"status": "ready", "updated_at": 1, "expires_at": time.time()+60,
+                                   "orders": [{**order, "match_status": "confirmed"}]}
         seen = {}
         class Provider:
             provider_name = "fake"
@@ -278,14 +286,17 @@ class TestToolsAndRiskRules(unittest.TestCase):
                 return LLMGenerationResult(json.dumps({"draft_reply": "Hello", "status_label": "AI-Draft-Ready"}), "fake", "fake", [], [])
         runner = AfterSalesAgentRunner(settings, provider=Provider())
         runner._execute_tool = AsyncMock(return_value={"status": "found", "orders": [{"platform_order_no": "OTHER-CUSTOMER", "tracking_numbers": ["OTHER"]}]})
-        with patch("app.customer_erp.prepare", AsyncMock(return_value=prepared)):
+        with (patch("app.customer_erp.store", return_value=cache),
+              patch("app.customer_erp.inputs", return_value=("buyer@example.com", "thread-test", ["IKA-TEST"], set(), False)),
+              patch("app.customer_erp.prepare", AsyncMock()) as live):
             result = asyncio.run(runner.process_ticket({"turns": [{"role": "customer", "body": "Shipping?"}], "sender_email": "buyer@example.com"}))
-        fact = result["evidence"][0]["order_facts"][0]
-        self.assertEqual(fact["order_id"], "IKA-TEST")
-        self.assertEqual(fact["tracking_numbers"], ["TRACK1", "TRACK2"])
-        # The dynamic ERP tool is served from the identity-bound preparation,
-        # never from raw upstream results the model can point at any customer.
-        self.assertEqual(seen["tool_response"]["orders"][0]["order_number"], "IKA-TEST")
+        cache.read.assert_called_once_with("buyer@example.com", "thread-test")
+        live.assert_not_called()
+        cached = next(row for row in result["evidence"] if row["source"] == "cached_identity_bound_erp")
+        self.assertEqual(cached["order_facts"][0]["order_id"], "IKA-TEST")
+        self.assertNotIn("TRACK1", json.dumps(result["erp_evidence"]))
+        self.assertEqual(seen["tool_response"]["status"], "blocked")
+        self.assertNotIn("orders", seen["tool_response"])
         runner._execute_tool.assert_not_called()
 
     def test_mcp_error_is_not_reported_as_order_not_found(self):

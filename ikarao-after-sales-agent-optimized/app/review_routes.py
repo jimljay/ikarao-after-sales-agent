@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from app.review_archive import ReviewArchive
+from app.review_archive import ReviewArchive, review_scores, score_message
 from app.review_mail import ReviewConflict
 from app.review_attachments import AttachmentError, IMAGE_TYPES
 from app.reply_quality import review_quality, draft_readiness_error
@@ -171,12 +171,13 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
     generated = await asyncio.to_thread(archive().generated_drafts, [value['id']])
     record = await asyncio.to_thread(archive().get_thread, value['thread_id'])
     reading = next((e['data'].get('attachment_readings') for e in (record or {}).get('events',[]) if e.get('draft_id')==value['id'] and e['action']!='generated_preview' and e['data'].get('attachment_readings') is not None), [])
-    knowledge=await asyncio.to_thread(archive().draft_evidence,value['id'])
+    knowledge=await asyncio.to_thread(archive().draft_evidence,value['id'],value)
     replacement=None if explicit_preview else await asyncio.to_thread(archive().legacy_preview,value,requested_language)
     if replacement is not None:
         body=replacement.get('preview_body','')
         value={**value,'body':body,'reply_body':body,'legacy_machine_placeholder':True,'saved':False}
-        knowledge={**knowledge,**{k:v for k,v in replacement.items() if k.startswith('knowledge_') or k in {'target_reply_language','language_repair','erp_status','erp_evidence','attachment_readings'}}}
+        knowledge.pop('support_plan', None)
+        knowledge={**knowledge,**(review_scores(replacement.get('support_plan')) if score_message(value) else {}),**{k:v for k,v in replacement.items() if k.startswith('knowledge_') or k in {'target_reply_language','language_repair','erp_status','erp_evidence','attachment_readings','reviewed_preview_id'}}}
     language=knowledge.get('target_reply_language','auto') if requested_language=='auto' else requested_language
     generation=knowledge.get('attachment_readings',reading)
     latest=generation
@@ -193,6 +194,8 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
                 display['reply_body']=migrate_authored_signoff(display['reply_body'])
         else:
             display['reply_body']=await asyncio.to_thread(editable_draft_body,value)
+    if display.get('stale'):
+        display.pop('support_plan', None)
     for internal in ('saved_signature','managed_footer','quote_chars'):
         display.pop(internal,None)
     return display
@@ -285,6 +288,7 @@ api = APIRouter(prefix='/review', dependencies=[Depends(access)], tags=['6 · �
 
 
 class Edit(BaseModel):
+    reviewed_preview_id: str | None = Field(default=None,pattern=r'^[a-f0-9]{32}$')
     revision: str = Field(pattern=r'^[a-f0-9]{64}$')
     body: str = Field(min_length=1, max_length=200000)
     body_mode: Literal['full', 'reply'] = 'full'
@@ -293,6 +297,7 @@ class Edit(BaseModel):
 
 
 class Prepare(BaseModel):
+    reviewed_preview_id: str | None = Field(default=None,pattern=r'^[a-f0-9]{32}$')
     revision: str = Field(pattern=r'^[a-f0-9]{64}$')
     thread_revision: str = Field(pattern=r'^[a-f0-9]{64}$')
     body: str | None = Field(default=None,min_length=1,max_length=200000)
@@ -536,7 +541,12 @@ async def edit(draft_id: str, payload: Edit, request: Request):
         body,feature_store,options=compose_edit(previous,payload,request)
         value = await gmail('update_review_draft', draft_id, payload.revision, body, options)
         if payload.upload_ids is not None:await asyncio.to_thread(feature_store.attach,draft_id,payload.upload_ids)
-        evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'])
+        evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'],view=previous,preview_id=payload.reviewed_preview_id)
+        if score_message(previous) != score_message(value):
+            evidence = {}
+        elif not payload.reviewed_preview_id and 'reviewed_preview_id' not in evidence:
+            prior = await asyncio.to_thread(archive().draft_evidence,draft_id,previous)
+            evidence.update(review_scores(prior.get('support_plan')))
         await asyncio.to_thread(archive().save_thread, value)
         await asyncio.to_thread(archive().event, value['thread_id'], draft_id, 'edited',
                                 {'before': previous['body'], 'after': value['body'],
@@ -583,6 +593,8 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
             raise HTTPException(409,detail=str(exc)) from None
         await stage(request,'模型正在分析对话并起草回复')
         result = await main.get_agent_runner().process_ticket({**ctx, 'reply_language': payload.reply_language})
+        if result.get('suggested_no_reply'):
+            raise HTTPException(409, detail=result['reason'])
         if result.get('processing_error') or not result.get('draft_reply', '').strip():
             raise HTTPException(502, detail='模型未能生成完整回复。原草稿保持不变，请稍后重试。')
         # Same separation used by automatic Gmail draft creation: internal
@@ -607,12 +619,14 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
         if await asyncio.to_thread(active,before['thread_id'],ctx.get('latest_message_id')):
             raise HTTPException(409,detail='本封来信已标为不回复，请先撤销处置。')
         await asyncio.to_thread(archive().save_thread, fresh)
-        await asyncio.to_thread(archive().event, before['thread_id'], draft_id, 'generated_preview',
+        preview_id = await asyncio.to_thread(archive().event, before['thread_id'], draft_id, 'generated_preview',
                                {**result, 'preview_body':customer_body,'base_revision':before['revision'],
+                                'parent_message_id':score_message(fresh),'thread_revision':fresh['thread_revision'],
                                 'requested_language': payload.reply_language, 'actor': request.state.actor['username'],'actor_id':request.state.actor['id']})
-        return {'body': customer_body, 'internal_summary': result.get('internal_summary', ''),
+        return {'body': customer_body, 'reviewed_preview_id':preview_id, 'internal_summary': result.get('internal_summary', ''),
                 'revision': before['revision'], **review_quality({**fresh, 'body': customer_body},payload.reply_language),
                 'saved': False, 'attachment_readings':result.get('attachment_readings',[]),
+                **review_scores(result.get('support_plan')),
                 **{k:result[k] for k in ('knowledge_references','knowledge_status','knowledge_models','knowledge_requires_version','erp_evidence','erp_status','reply_focus_review') if k in result}}
 
 
@@ -642,7 +656,9 @@ async def prepare(draft_id: str, payload: Prepare, request: Request):
         body,_,options=compose_edit(previous,payload,request)
         snapshot=await gmail('prepare_review_snapshot',draft_id,payload.revision,payload.thread_revision,body,options)
         view=snapshot['view']=await draft_details(snapshot['view'],explicit_preview=True)
-        preview_evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'])
+        preview_evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'],view=previous,preview_id=payload.reviewed_preview_id)
+        if payload.reviewed_preview_id or 'reviewed_preview_id' in preview_evidence:
+            view.pop('support_plan',None)
         view.update(preview_evidence)
         await require_reply_allowed(view)
         main = services()
@@ -770,8 +786,21 @@ async def mail(q: str = Query('', max_length=500), page_token: str = Query('', m
 
 @api.get('/mailbox')
 async def mailbox(state: Literal['pending', 'replied', 'all', 'notice','no_reply'] = 'pending', q: str = Query('', max_length=500),
-                  page_token: str = Query('', max_length=1024), refresh: bool = False, scope: Literal['recent','archive']|None=None):
+                  page_token: str = Query('', max_length=1024), refresh: bool = False, scope: Literal['recent','archive']|None=None,
+                  draft_filter: Literal['all','ready','attention']|None=None):
     from app.mail_sync import store
+    if draft_filter is not None:
+        if state!='pending' or scope!='archive':
+            raise HTTPException(422,detail='草稿筛选仅适用于全部待回复会话。')
+        cursor = None
+        if page_token:
+            ms, _, tid = page_token.partition(':')
+            if not re.fullmatch(r'[0-9]{1,18}',ms) or not tid:
+                raise HTTPException(422,detail='无效列表分页。')
+            cursor = (int(ms),tid)
+        archive = store()
+        result = await asyncio.to_thread(archive.pending_page,q,draft_filter,cursor)
+        return {**result, 'sync':await asyncio.to_thread(archive.status)}
     if page_token and not page_token.isdigit():
         raise HTTPException(422,detail='无效列表分页。')
     archive=store()

@@ -213,7 +213,10 @@ class TestProcessTicket(unittest.IsolatedAsyncioTestCase):
         with patch("app.customer_erp.prepare", return_value={"status": "unavailable", "orders": []}) as erp:
             result = await runner.process_ticket(thread)
 
-        erp.assert_awaited_once_with(thread, settings, service=None)
+        erp.assert_not_awaited()
+        self.assertEqual(result["erp_status"], "manual_verification")
+        self.assertEqual([t.name for t in provider.generate_with_tools.call_args.kwargs["tools"]],
+                         ["search_after_sales_kb"])
         provider.generate_with_tools.assert_awaited_once()
         self.assertFalse(result["processing_error"])
         self.assertEqual(result["status_label"], "AI-Escalation")

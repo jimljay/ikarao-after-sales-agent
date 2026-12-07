@@ -5,7 +5,10 @@ description: Production-grade Ikarao general after-sales SOP covering global 5-e
 
 # Ikarao General After-Sales Support SOP (Production v2026-12-07)
 
-*(Mined and verified directly from historical `support@ikarao.com` resolutions and Stage 2 50-case/1,000-thread audits. Always combine with `rules/brand_tone_and_guardrails.md` and live Lingxing ERP lookups.)*
+*(Mined and verified directly from historical `support@ikarao.com` resolutions. Always combine with `rules/brand_tone_and_guardrails.md` and the current case SOP. Treat prior examples as conditional guidance. Staff verify transactions manually.)*
+
+## Fault evidence takes precedence over troubleshooting examples
+When the current focus includes evidence_intake, follow its stage before any diagnostic template below. For a new fault request a serial number and one existing photo or short video if available. Accept text when media is impractical. Once any evidence arrives, leave assessment to a person without more tests or requests. Safety overrides intake. Never ask anyone to reproduce damage or a hazard.
 
 ## Official Ikarao Support Resources & Signature
 - **Quick Start Guide**: `https://drive.google.com/file/d/1qLfyVQU84D_vlVWdm2HUSqCyXhVEm09V/view?usp=drive_link`
@@ -46,27 +49,26 @@ description: Production-grade Ikarao general after-sales SOP covering global 5-e
 ---
 
 ## 1. Shipping Progress, Tracking & Not Received
-- **Verify First**: Call `query_order_by_id_or_email` (supports Amazon `111-xxxxxxx-xxxxxxx` and Ikarao Store `#IKAxxxx`) and `query_logistics_tracking`.
+- **Verify First**: Identify the requested delivery milestone for manual confirmation by staff.
 - **Branches**:
   - **Order verified as Shipped with Tracking Number** (`AI-Draft-Ready`):
     - Confirm order number + product model has shipped and share the verified carrier, tracking number, and clickable tracking link (`track123.com` or `swiship.com`).
     - If a replacement order was just created and tracking is pending carrier pickup, politely advise allowing a few days for carrier tracking updates.
   - **Order Unshipped / Delayed / Marked Delivered-Not-Received / Missing Order ID**:
-    - Missing order number & email lookup returns nothing -> `AI-Need-Order-ID` (ask for Order Number and purchase platform).
+    - No usable order reference in the conversation -> `AI-Need-Order-ID` (ask for a single usable order reference).
     - Abnormal delay, stuck transit, or delivered-but-not-received -> `AI-Escalation` (do NOT speculate lost parcel or promise exact arrival dates; if customer already checked neighbors, do NOT repeat "check with neighbors"—escalate directly for carrier investigation/human decision).
 
 ---
 
 ## 2. Power / Boot Failure & Device Not Charging
-- **Safety Red Flag**: Any mention of overheating, smoke, burning smell, sparks, swollen battery, `set on fire`, `fire risk`, `flames`, or `melted` -> **IMMEDIATELY advise stopping use and unplugging** -> `AI-Escalation`.
-- **Email 1 — Quick Safe Baseline Checks** (only if customer has not already tried):
-  - Unplug the cable, press and hold Power for 10 seconds to force-restart, check cable connections at both ends, and test a **confirmed live wall outlet**.
-  - For USB-C powered models (e.g., Break X2) where a third-party/phone charger fails to charge, explain that a **≥ 45W (recommended 65W) USB-C PD power adapter & cable** is required.
+- **Verify**: Reuse known model, prior checks and last observed indicators. Ask only for missing facts that change the next step. If the unit cannot start, use an accessible label instead of the settings page. Never require a fresh video of damage or danger.
+- **Safety Red Flag**: Any mention of overheating, smoke, burning smell, sparks, or swollen battery -> **IMMEDIATELY advise stopping use and charging, stay clear of danger, no handling or testing** -> `AI-Escalation`.
+- Preserve prior results. Never ask for additional power tests, a forced restart or a repeat video to prove a fault. A person must verify the model, hardware revision and approved charging specifications before giving advice.
   - Do NOT advise opening or disassembling the machine.
 - **Email 2 / Routing**:
   - Verify Device model, **Device SN** (`Settings → About` or back/bottom sticker near ports if dead), **Order ID & purchase channel/receipt**, and **10–30s continuous well-lit video** showing the live wall outlet + power-on/LED response (following Section 0's 5 shooting rules).
   - Missing SN or short diagnostic video -> `AI-Escalation` (or `AI-Draft-Ready` if pure first-touch self-check with no refund/DOA/deadline/anger trigger).
-  - DOA, urgent `party`/`gift`/`wedding` deadline, or video + SN already provided -> `AI-Escalation` with Lingxing order status + summary for Technical Team / Supervisor assessment.
+  - DOA, urgent `party`/`gift`/`wedding` deadline, or video + SN already provided -> `AI-Escalation` with the available evidence and a request for manual order verification for Technical Team / Supervisor assessment.
 
 ---
 
@@ -95,13 +97,11 @@ description: Production-grade Ikarao general after-sales SOP covering global 5-e
 
 ---
 
-## 4. Microphone Charging Issues (3-Email Target Loop)
-- **Email 1 — 60-Second Self-Check (`AI-Draft-Ready` on first touch; human reviewer may attach 1-Page Visual Guide before sending)**:
-  1. **Step 0 — Protective Film, Contacts & Type-C 5V Check**: Check the bottom charging contacts and port of BOTH microphones for **transparent factory protective film / insulating paper** and peel it off; gently wipe the metal contacts. Ensure mics sit flush in the correct orientation (red LED = charging; LED off immediately may mean the battery is already 100% full). If the microphone has a **Type-C charging port**, test it with a standard Type-C cable and a 5 V power source.
-  2. **Step 1 — Slot-Swap Isolation Test**: **Swap the two microphones** into each other's charging slots on the machine and check whether the issue **follows the same microphone** or **stays in the same charging slot**. Also note the **Device Serial Number (SN)** (`Settings > About`, or on the back panel label near the ports).
-- **Email 2 — One-Shot Evidence Intake (`AI-Escalation` once received)**:
-  - If the issue persists after Step 0 & Step 1, request in ONE reply: (1) **Slot-swap result** (follows mic vs. stays in slot), (2) **Device SN photo** (`Settings > About` or back panel sticker), (3) **Order Number + purchase platform/receipt** (if not yet verified in Lingxing ERP), and (4) **10–30s well-lit video** showing both mics seated in both slots and LED behavior.
-  - **NEVER ask for shipping address in Email 1 or Email 2**; collect Full Name + Complete Shipping Address + Phone Number ONLY after human/technical approval of replacement.
+## 4. Microphone Charging Issues
+- Both microphones fail together (04.1). Use the customer's prior checks. If speaker power and protective film / insulating paper are already ruled out, flag the shared charging base for technical review. Do not request a slot swap, serial number or purchase details on first contact.
+- One microphone fails (04.2). Slot-Swap Isolation Test results may be used if the customer already supplied them. Leave further diagnostic decisions to the technical reviewer. Use existing results to distinguish a microphone fault from a slot fault.
+- Never repeat steps already completed. Request service identifiers only when they affect the next service decision.
+- Do not ask for a shipping address before human approval. Reuse any previous slot-swap observations. The current evidence intake policy takes precedence over diagnostic examples and timing targets.
 
 ---
 
@@ -136,9 +136,9 @@ description: Production-grade Ikarao general after-sales SOP covering global 5-e
 ---
 
 ## 7. Order Cancellation, Returns & Refunds
-- **Verify First**: Call `query_order_by_id_or_email` and `query_after_sales_work_orders`.
+- **Verify First**: Identify the first missing transaction or service milestone for a human to check. For a returned parcel, reuse the order or return tracking number. If neither is available, ask only for the return tracking number. Do not ask for the platform as well.
 - **Hard Guardrails (`AI-Escalation` ALWAYS)**:
-  - NEVER confirm a cancellation or claim a refund is completed before verified in Lingxing ERP / Sales Team confirmation.
+  - NEVER confirm a cancellation or claim a refund is completed before verified by staff.
   - All refund requests, cancellation requests, return label issuances, and replacement approvals require human confirmation (`AI-Escalation`).
   - **One-Shot Return Packaging Guidance** (only after human approves and attaches prepaid return label):
     1. State clearly whether the return uses **drop-off** (e.g., FedEx drop-off) or **pickup**—never contradict prior pickup/drop-off instructions.
@@ -244,20 +244,11 @@ Thank you for your patience and cooperation!
 
 ```
 
-### Template B: Microphone Charging Slot-Swap Test
+### Template B — Only one microphone fails and the slots are interchangeable
 ```text
 Hi [Customer Name],
 
-Thank you for reaching out! We're sorry to hear that your microphone isn't charging properly.
-
-To help us determine whether the issue is with the microphone or the charging slot, could you please try the following?
-
-0. Check the microphone's charging contacts and port for transparent protective film and remove it if present. If your microphone has a Type-C charging port, test it with a standard Type-C cable and a 5 V power source.
-1. Switch the Microphones: Swap the positions of the two microphones in their charging slots and check whether the same microphone still fails to charge.
-2. Machine Serial Number (SN): Please share your device SN (found under Settings > About, or on the label on the back panel near the ports).
-
-Please let us know the result and we'll be glad to help with the next steps.
-
+Since one microphone still charges, could you swap the two microphones once and tell us whether the problem follows the microphone or stays with the same slot? That will help us determine which part needs attention.
 ```
 
 ### Template C: Firmware Error 904

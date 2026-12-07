@@ -100,7 +100,7 @@ assert.equal(element('final-send').disabled, false);
   context.fetch=async(url,options)=>{calls.push({url,method:options.method});return {ok:true,json:async()=>({threads:[],next_page_token:''})}};
   run("selected=null;tab='mail';busy=false");await run('load()');
   assert.ok(calls.at(-1).url.startsWith('/review/mailbox?state=replied'));
-  // All list pages continue automatically; no manual load-more click.
+  // Archive continues automatically. The pending inbox exposes its own cursor.
   let pages=0;
   context.fetch=async(url,options)=>{calls.push({url,method:options.method});if(url.startsWith('/review/mailbox/export-count?'))return {ok:true,json:async()=>({status:'ready',messages:8,threads:3})};const page=pages++;return {ok:true,json:async()=>({threads:[{id:'auto-'+page,thread_id:'auto-'+page,customer:'Customer',subject:'Question'}],next_page_token:page<2?String(page+1):'',total:3,sync:{phase:'incremental'}})}};
   run("tab='archive';selected=null");await run('load()');
@@ -108,7 +108,25 @@ assert.equal(element('final-send').disabled, false);
   assert.equal(run('rows.length'),3);assert.equal(pages,3);assert.equal(run('next'),'');
   assert.equal(element('history-export-count').textContent,'可导出 8 封邮件');
   assert.ok(calls.slice(-3).every(c=>c.method==='GET'));
-  assert.ok(html.includes("#load-more{display:none!important}"));
+  let fail=true;
+  context.fetch=async(url,options)=>{
+    calls.push({url,method:options.method});
+    assert.ok(url.includes('scope=archive&draft_filter=all'));
+    const later=url.includes('page_token=20%3Ab');
+    if(later&&fail){fail=false;throw Error('offline')}
+    return {ok:true,json:async()=>({threads:later?[{id:'b'},{id:'c'}]:[{id:'a'},{id:'b'}],
+      total:3,next_page_token:later?'':'20:b',sync:{phase:'incremental'}})};
+  };
+  run("tab='drafts';filter='all';selected=null;busy=false");await run('load()');
+  assert.equal(element('load-more').classList.contains('hidden'),false);
+  assert.equal(element('list-state').textContent,'2 / 3 个对话');
+  await element('load-more').onclick();
+  assert.equal(element('load-more').textContent,'重试');
+  assert.equal(run('rows.length'),2);
+  await element('load-more').onclick();
+  assert.equal(run("rows.map(r=>r.id).join(',')"),'a,b,c');
+  assert.equal(element('load-more').classList.contains('hidden'),true);
+  assert.ok(calls.slice(-3).every(c=>c.method==='GET'));
   assert.ok(html.includes('.nav:hover'));
   assert.ok(html.includes('aria-label="保存草稿"'));
   assert.equal(html.includes('data-tab="history"'),false);

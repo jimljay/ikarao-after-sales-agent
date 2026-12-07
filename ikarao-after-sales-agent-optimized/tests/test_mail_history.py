@@ -64,6 +64,29 @@ class TestHistoryAPI(unittest.TestCase):
         self.assertEqual(self.client.get('/review/threads/recent',headers=test_api.HEADERS).json()['turns'][0]['body'],'Question')
         self.assertEqual(self.client.get('/review/history',headers=test_api.HEADERS).json()['total'],0)
         self.runner.process_ticket.assert_not_called();self.gmail.send_review_draft.assert_not_called()
+    def test_full_pending_cursor_filters_and_live_removal(self):
+        archive=store()
+        for i in range(124):
+            tid=f"case{i:03d}"
+            archive.save({'thread_id':tid,'subject':'Headset','turns':[{'id':tid,'received_ms':CUTOFF_MS-1}]},
+                         {'reply_state':'pending' if i<122 else 'replied' if i==122 else 'notice',
+                          'customer':'buyer@example.com','has_agent_draft':i%2==0},[])
+        def get(group='all', token='', q=''):
+            return self.client.get('/review/mailbox',params=dict(state='pending',scope='archive',
+               draft_filter=group,page_token=token,q=q),headers=test_api.HEADERS)
+        first=get().json()
+        self.assertEqual((first['total'],len(first['threads'])),(122,100))
+        self.assertEqual(get('attention').json()['total'],61)
+        self.assertEqual(get('ready',q='Headset').json()['total'],61)
+        self.assertEqual(get(q='not-found').json()['total'],0)
+        archive.remove('case000')
+        last=get(token=first['next_page_token']).json()
+        self.assertEqual([r['id'] for r in last['threads']],[f'case{i:03d}' for i in range(100,122)])
+        self.assertEqual(last['next_page_token'],'')
+        self.assertEqual(get(token='123').status_code,422)
+        self.runner.process_ticket.assert_not_called()
+        self.gmail.send_review_draft.assert_not_called()
+
     def test_profile_returns_server_permissions_and_no_password_data(self):
         self.assertEqual(self.client.get('/review/profile').status_code,401)
         response=self.client.get('/review/profile',headers=test_api.HEADERS).json()

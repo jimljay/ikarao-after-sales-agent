@@ -9,6 +9,29 @@ import uuid
 from pathlib import Path
 
 
+def review_scores(plan):
+    """Only the two bounded display values may leave the internal support plan."""
+    if not isinstance(plan, dict):
+        return {}
+    scores = {}
+    if plan.get('current_emotion') in ('E1', 'E2', 'E3'):
+        scores['current_emotion'] = plan['current_emotion']
+    priority = plan.get('priority')
+    if type(priority) is int and 1 <= priority <= 5:
+        scores['priority'] = priority
+    return {'support_plan': scores} if scores else {}
+
+
+def score_message(view):
+    """A draft ID and an absent In-Reply-To header cannot identify a customer turn."""
+    turns = view.get('turns') or []
+    if view.get('stale') or (turns and (turns[-1].get('is_support') or turns[-1].get('role') == 'support')):
+        return None
+    ids = {v for v in (view.get('latest_message_id'), view.get('latest_customer_message_id'),
+                       turns[-1].get('id') if turns else None) if v}
+    return ids.pop() if len(ids) == 1 else None
+
+
 class ReviewArchive:
     def __init__(self, path: str):
         self.path = path
@@ -57,6 +80,9 @@ class ReviewArchive:
                  json.dumps(snapshot, ensure_ascii=False)))
 
     def event(self, thread_id: str, draft_id: str, action: str, data: dict):
+        if 'support_plan' in data:
+            data = data.copy()
+            data.update(review_scores(data.pop('support_plan')))
         identifier=uuid.uuid4().hex
         with self.connection() as db:
             db.execute('INSERT INTO review_events VALUES (?,?,?,?,?,?)',
@@ -95,12 +121,12 @@ class ReviewArchive:
                     return None
             elif not view.get('created_by_agent'):
                 return None
-            rows=db.execute("SELECT data FROM review_events WHERE draft_id=? AND action='replacement_preview' ORDER BY created_at DESC",(view['id'],))
+            rows=db.execute("SELECT data,id FROM review_events WHERE draft_id=? AND action='replacement_preview' ORDER BY created_at DESC",(view['id'],))
             for row in rows:
                 data=json.loads(row[0])
                 if (data['base_revision']==view.get('revision') and data['thread_revision']==view.get('thread_revision') and
                         (language=='auto' or data['target_reply_language']==language)):
-                    return data
+                    return {**data, 'reviewed_preview_id': row['id']}
         return {}
 
     def machine_signature(self,view):
@@ -119,24 +145,53 @@ class ReviewArchive:
         recorded_body=split_quoted_content(recorded)[0].strip()
         return footer if body==recorded_body else ''
 
-    def draft_evidence(self,draft_id):
-        """Only committed generations/saves describe the saved Gmail draft."""
+    def draft_evidence(self, draft_id, view=None):
+        """Use only the newest committed turn for scores, even when it has none."""
         with self.connection() as db:
-            rows=db.execute("SELECT data FROM review_events WHERE draft_id=? AND action IN ('generated','edited') ORDER BY created_at DESC",(draft_id,)).fetchall()
-        for row in rows:
-            data=json.loads(row[0])
-            evidence={k:v for k,v in data.items() if k.startswith('knowledge_') or k in {'attachment_readings','erp_evidence','erp_status','reply_focus_review','target_reply_language','language_repair'}}
-            if evidence:return evidence
-        return {}
+            thread = view['thread_id'] if view else None
+            rows = db.execute("""SELECT data FROM review_events WHERE draft_id=? AND (? IS NULL OR thread_id=?)
+                AND action IN ('generated','edited') ORDER BY created_at DESC,rowid DESC""", (draft_id,thread,thread)).fetchall()
+        scores = {}
+        for index, row in enumerate(rows):
+            data = json.loads(row['data'])
+            if index == 0 and view:
+                message = score_message(view)
+                if message and message == data.get('parent_message_id'):
+                    scores = review_scores(data.get('support_plan'))
+            evidence = {k:v for k,v in data.items() if k.startswith('knowledge_') or k in
+                        {'attachment_readings','erp_evidence','erp_status','reply_focus_review','target_reply_language','language_repair'}}
+            if evidence:
+                return evidence | scores
+        return scores
 
-    def adopted_preview(self,draft_id,revision,body,actor,actor_id=None):
+    def adopted_preview(self, draft_id, revision, body, actor, actor_id=None, *, view=None, preview_id=None):
         with self.connection() as db:
-            rows=db.execute("SELECT data FROM review_events WHERE draft_id=? AND action IN ('generated_preview','replacement_preview') ORDER BY created_at DESC",(draft_id,)).fetchall()
+            rows = db.execute("""SELECT id,thread_id,data FROM review_events WHERE draft_id=?
+                AND action IN ('generated_preview','replacement_preview') AND (? IS NULL OR id=?)
+                ORDER BY created_at DESC,rowid DESC""", (draft_id,preview_id,preview_id)).fetchall()
         for row in rows:
-            data=json.loads(row[0]);preview=data.get('preview_body','').strip()
-            same_actor=data.get('actor_id')==actor_id if actor_id and data.get('actor_id') else data.get('actor')==actor
-            if data.get('base_revision')==revision and (same_actor or data.get('generated_replacement') is True) and preview and body.strip()==preview:
-                return {k:v for k,v in data.items() if k.startswith('knowledge_') or k in {'attachment_readings','erp_evidence','erp_status','reply_focus_review','target_reply_language','language_repair'}}
+            data = json.loads(row['data'])
+            preview = data.get('preview_body','').strip()
+            same_actor = data.get('actor_id') == actor_id if actor_id and data.get('actor_id') else data.get('actor') == actor
+            replacement = data.get('generated_replacement') is True
+            if not preview or data.get('base_revision') != revision or not (same_actor or replacement):
+                continue
+            if view and (row['thread_id'] != view['thread_id'] or
+                         data.get('thread_revision',view.get('thread_revision')) != view.get('thread_revision')):
+                continue
+            exact = body.strip() == preview
+            if not exact and not preview_id:
+                continue
+            evidence = {k:v for k,v in data.items() if k.startswith('knowledge_') or k in
+                        {'attachment_readings','erp_evidence','erp_status','reply_focus_review','target_reply_language','language_repair'}} if exact else {}
+            message = score_message(view) if view else None
+            bound = message and (message == data.get('parent_message_id') or
+                                 (replacement and data.get('thread_revision') and data['thread_revision'] == view.get('thread_revision')))
+            if bound:
+                # Edited text inherits only the turn's scores, never unverified product evidence.
+                evidence.update(review_scores(data.get('support_plan')))
+                evidence['reviewed_preview_id'] = row['id']
+            return evidence
         return {}
 
     def generated_drafts(self, draft_ids: list[str]) -> set[str]:
@@ -172,8 +227,9 @@ class ReviewArchive:
                  for a in context.get('attachments', [])]
         self.save_thread({**context, 'attachments': files, 'source': 'agent_context',
                           'customer': context.get('sender', '')})
-        self.event(context['thread_id'], draft_id, 'generated', {
-            k: result[k] for k in ('draft_reply', 'internal_summary', 'evidence', 'tool_calls',
+        data = {k: result[k] for k in ('draft_reply', 'internal_summary', 'evidence', 'tool_calls', 'support_plan',
                                    'status_label', 'detected_category', 'llm_provider', 'llm_model', 'attachment_readings',
                                    'knowledge_references','knowledge_status','knowledge_models','knowledge_requires_version',
-                                   'erp_evidence','erp_status','human_decision_guarded','reply_focus_review','inquiry_devices','target_reply_language','language_repair') if k in result})
+                                   'erp_evidence','erp_status','human_decision_guarded','reply_focus_review','inquiry_devices','target_reply_language','language_repair') if k in result}
+        data['parent_message_id'] = score_message(context)
+        self.event(context['thread_id'], draft_id, 'generated', data)

@@ -3,7 +3,7 @@ import argparse
 import json
 import time
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from browser_fixture import synthetic_page
 
 root=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser();parser.add_argument('--output',required=True)
@@ -13,11 +13,15 @@ fixtures='\n'.join((root/'tests'/f).read_text() for f in ['workbench_ui_fixture.
 html=html.replace('<script nonce="__NONCE__">','<script>'+fixtures+'</script><script>',1).replace('\ninit();','\nbootFastInbox();')
 path=out/'workbench.html';path.write_text(html)
 checks=[];timings={};errors=[]
-with sync_playwright() as p:
-    browser=p.chromium.launch(executable_path='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
-    page=browser.new_page(viewport={'width':1440,'height':900},locale='zh-CN');page.set_default_timeout(5000)
+with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') as page:
+    page.set_default_timeout(5000)
     page.on('pageerror',lambda exc:errors.append(str(exc)))
-    page.route('http**://**/*',lambda route:route.abort())
+    def offline_route(route):
+        if route.request.url.split('#')[0]=='http://fixture.test/workbench':
+            route.fulfill(content_type='text/html',body=html)
+        else:
+            route.abort()
+    page.route('**/*',offline_route)
     editor=page.locator('#editor')
     def ready(tid):
         page.wait_for_function('id=>selected?.thread_id===id && !document.querySelector(".compose").classList.contains("reply-empty")',arg=tid)
@@ -29,7 +33,7 @@ with sync_playwright() as p:
     def measure(label,start):
         elapsed=round(time.monotonic()-start,3);assert elapsed<3,(label,elapsed);timings[label]=elapsed
     # Open the empty editor immediately, even while checking saved drafts.
-    start=time.monotonic();page.goto(path.as_uri()+'#slow');ready('case01');measure('default selection, held server',start)
+    start=time.monotonic();page.goto('http://fixture.test/workbench#slow');ready('case01');measure('default selection, held server',start)
     assert editor.input_value()=='' and page.locator('#drafting-indicator').is_visible() and page.locator('#send').is_disabled()
     editor.press_sequentially('Edited before opening finished')
     assert editor.input_value()=='Edited before opening finished\n\nBest regards,\nIkarao Team'
@@ -221,6 +225,110 @@ with sync_playwright() as p:
     page.evaluate("changeTab('drafts')");click('case03');ready('case03')
     assert page.evaluate("selected.latest_customer_message_id")=='new-case03'
     checks.append('Skip failure preserves the editor; success removes exactly one, selects the next and ignores a late draft; toast and history restore by original message ID')
+    # The picker has a different data set from the 20 visible thread rows.
+    page.evaluate("changeTab('archive')")
+    page.locator('#choose-export').click()
+    export=page.locator('#picker-export')
+    # Stop before Chrome's download manager, which can bypass Playwright routing.
+    # test_mail_export_text.py verifies the server-generated file separately.
+    page.evaluate("""() => {
+      fixture.downloads = [];
+      document.addEventListener('click', event => {
+        const link=event.target.closest('a[download]');
+        if (!link) return;
+        event.preventDefault();
+        fixture.downloads.push([link.pathname, link.download]);
+      }, true);
+    }""")
+    def exported_selection():
+        export.click()
+        assert page.evaluate('fixture.downloads.splice(0)')==[
+            ['/review/mailbox/export-jobs/synthetic/download','历史邮件-逐封.txt']
+        ]
+        body=page.evaluate("fixture.calls.filter(c=>c.path==='/review/mailbox/export-jobs').at(-1).body")
+        assert body['snapshot']=='demo-snapshot' and body['format']=='txt' and body['mode']=='messages'
+        return body['selection']
+    first=page.locator('#picker-messages [data-message-id="mail-0"]')
+    first.check()
+    assert exported_selection()=={'kind':'explicit','message_ids':['mail-0']}
+    page.locator('#picker-clear').click()
+    assert export.is_disabled()
+    page.locator('#picker-all').check()
+    assert '51' in export.inner_text()
+    page.locator('#picker-next').click()
+    last=page.locator('#picker-messages [data-message-id="mail-50"]')
+    assert last.is_checked()
+    last.uncheck()
+    page.locator('#picker-prev').click()
+    assert first.is_checked() and '50' in export.inner_text()
+    assert exported_selection()=={'kind':'all','excluded_message_ids':['mail-50']}
+    page.locator('#close-export-picker').click()
+    assert not page.locator('dialog[open]').count()
+    checks.append('TXT download uses the selected message or the full snapshot minus cross-page exclusions')
+    # Exercise the same queued rewrite and archive navigation used in production.
+    page.evaluate("""()=>{const v=fixture.inbox[4];
+      fixture.scoreStart=fixture.calls.length;v.body='Here is the original reply for the current question.';
+      v.flags={support_plan:{current_emotion:'E2',priority:4}};
+      v.rewrite={body:'Here is an updated reply for the current question.',support_plan:{current_emotion:'E1',priority:2}};
+      fixture.inbox[5].state='replied';return load()}""")
+    click('case05');ready('case05')
+    score=page.locator('#details-panel #draft-triage')
+    page.locator('#show-details').click()
+    assert score.is_visible() and score.inner_text()=='本轮情绪 E2 · 优先级 4/5'
+    # Exclude the preceding synthetic export notification from the triage screenshot.
+    page.screenshot(path=str(out/'support-current-turn.png'),style='#toast { visibility: hidden }')
+    page.locator('#close-details').click()
+    page.locator('#rewrite').click();page.locator('#rewrite-preview').wait_for()
+    assert score.text_content()=='本轮情绪 E2 · 优先级 4/5'
+    page.locator('#rewrite-keep').click()
+    assert score.text_content()=='本轮情绪 E2 · 优先级 4/5' and 'original reply' in editor.input_value()
+    page.locator('#rewrite').click();page.locator('#rewrite-apply').click()
+    assert score.text_content()=='本轮情绪 E1 · 优先级 2/5'
+    assert editor.input_value()=='Here is an updated reply for the current question.'
+    editor.fill('A manually updated reply for the current question.')
+    page.locator('#save').click()
+    page.wait_for_function("selected.body.startsWith('A manually updated reply') && !savePromise")
+    assert score.text_content()=='本轮情绪 E1 · 优先级 2/5'
+    writes=page.evaluate("fixture.calls.slice(fixture.scoreStart).filter(c=>c.path==='/review/drafts/d-case05'&&c.method==='PUT')")
+    assert len(writes)==1 and 'support_plan' not in writes[0]['body'] and writes[0]['body']['body']==editor.input_value()
+    assert writes[0]['body']['reviewed_preview_id']=='a'*32
+    checks.append('Archive pending draft shows only current scores. Keeping, adopting and saving a queued rewrite respect the reviewed draft')
+    page.evaluate("fixture.inbox[4].rewrite={body:'A different reply without a score.'}")
+    page.locator('#rewrite').click();page.locator('#rewrite-apply').click()
+    assert score.count()==0 and page.evaluate("!selected.support_plan")
+    click('case07');ready('case07')
+    opener='/review/threads/case05/prepare-reply'
+    hold(opener);click('case05');ready('case05')
+    page.wait_for_function("selected.savedSnapshot===true")
+    assert score.count()==0 and 'updated reply' in editor.input_value()
+    release(opener);score.wait_for(state='attached')
+    assert score.text_content()=='本轮情绪 E1 · 优先级 2/5'
+    # Leave details open while a slow read-only history record is loading.
+    page.locator('#show-details').click()
+    archive='/review/threads/case06'
+    hold(archive,'GET');click('case06')
+    page.wait_for_function("fixture.waiters.has('GET /review/threads/case06')")
+    assert score.count()==0
+    release(archive,'GET');page.wait_for_function("selected?.thread_id==='case06'")
+    assert score.count()==0
+    page.locator('#close-details').click()
+    checks.append('Scoreless rewrite, unverified cached draft and slow read-only history never borrow the previous score')
+    click('case05');ready('case05');score.wait_for(state='attached')
+    job='/review/rewrite-jobs/synthetic'
+    page.evaluate("fixture.inbox[4].rewrite={body:'Outdated preview.',support_plan:{current_emotion:'E2',priority:1}}")
+    hold(job,'GET');page.locator('#rewrite').click()
+    page.wait_for_function("fixture.waiters.has('GET /review/rewrite-jobs/synthetic')")
+    page.evaluate("""()=>{const v=fixture.inbox[4];v.thread.latest_customer_message_id='next-05';
+      v.thread.turns.push({id:'next-05',sender:v.email,body:'A different question.'});
+      v.body='Reply to a different question.';v.flags={support_plan:{current_emotion:'E3',priority:5}};return load()}""")
+    hold(opener);click('case05')
+    page.wait_for_function("selected?.latest_customer_message_id==='next-05' && selected.fromList")
+    assert score.count()==0
+    release(opener);score.wait_for(state='attached');release(job,'GET')
+    assert score.text_content()=='本轮情绪 E3 · 优先级 5/5'
+    assert editor.input_value()=='Reply to a different question.' and not page.locator('#rewrite-preview').is_visible()
+    assert count('/send')==0
+    checks.append('Same thread and draft ID with a new customer turn rejects the old rewrite result and cached score')
     assert not errors,errors
     # Keep the artifact useful on opening without a hash.
     path.write_text(html.replace("location.hash==='#attachments'","!location.hash||location.hash==='#attachments'"))

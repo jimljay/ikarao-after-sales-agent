@@ -230,6 +230,11 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
     result = await get_agent_runner().process_ticket({**ctx, 'reply_language': reply_language})
     if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
         return ignored
+    if result.get('suggested_no_reply'):
+        # Advisory only. Do not mark processed, mutate Gmail or set a disposition.
+        return {'thread_id':thread_id,'message_id':message_id,'action':'needs_manual',
+                'status_label':'AI-Escalation','suggested_no_reply':True,
+                'reason':result['reason'],'case_sop':result['case_sop']}
     result['attachment_readings']=[{k:v for k,v in r.items() if k!='text'} for r in ctx.get('attachment_readings',[])]
     if result.get("processing_error"):
         raise RuntimeError("model_generation_failed")
@@ -256,7 +261,7 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
                         existing['id']==previous['id'] and existing.get('thread_revision')==previous.get('thread_revision') and
                         await asyncio.to_thread(archive().legacy_preview,existing,reply_language)=={}):
                     await asyncio.to_thread(archive().event,thread_id,existing['id'],'replacement_preview',
-                        {**{k:v for k,v in result.items() if k.startswith('knowledge_') or k in {'language_repair','erp_status','erp_evidence','attachment_readings'}},
+                        {**{k:v for k,v in result.items() if k.startswith('knowledge_') or k in {'language_repair','erp_status','erp_evidence','attachment_readings','support_plan','reply_focus_review'}},
                          'base_revision':existing['revision'],'thread_revision':existing.get('thread_revision'),
                          'target_reply_language':reply_language,'generated_replacement':True,'preview_body':result['draft_reply']})
                 return {'thread_id':thread_id,'message_id':message_id,'action':'draft_available','draft_id':existing['id']}
@@ -907,3 +912,5 @@ app.include_router(feature_router)
 app.include_router(public_mail_router)
 from app.knowledge_routes import router as knowledge_router
 app.include_router(knowledge_router)
+from app.learning_routes import router as learning_router
+app.include_router(learning_router)

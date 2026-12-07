@@ -1,0 +1,14 @@
+[
+  {"id":"A14","subject":"KaraFun","message":"I need my KaraFun app updated to the latest version. Here are my device and app versions.","intent":"software_update"},
+  {"id":"A20","subject":"Broken display","message":"Before shipping the speaker back, should I include the microphones and other accessories?","intent":"return_packing"},
+  {"id":"B04","subject":"Register device Shell 1","message":"I need this for a wedding this Saturday. Please tell me when it is registered so I can test it.","intent":"device_registration"},
+  {"id":"B10","subject":"Battery will not charge","message":"Another cable worked to charge it. Do you sell just the charging cable?","intent":"accessory_purchase"},
+  {"id":"C07","subject":"Microphones sound bad","message":"I am still waiting after sending it back. If you can't send a replacement I want my original speaker back.","intent":"return_status"},
+  {"id":"C12","subject":"Replacement cable","message":"The alternative charger set on fire while charging. Can I buy a safe one?","intent":"safety"},
+  {"id":"A14-closed","subject":"KaraFun upgrade","message":"The firmware update worked and my issue with KaraFun has been resolved.","intent":"resolved"},
+  {"id":"C07-first","subject":"It wouldn't charge and both microphones sound bad","message":"Sent from my iPhone","intent":"charging"},
+  {"id":"C07-pickup","subject":"Exchange","message":"The driver already picked it up but I got no receipt and a different driver is coming today.","intent":"pickup_exception"},
+  {"id":"refund","subject":"Shipment","message":"I still have not received the parcel. I want my money back.","intent":"refund"},
+  {"id":"mic","subject":"Shell S1","message":"Both microphones will not charge in their slots.","intent":"microphone"},
+  {"id":"activation","subject":"KaraFun","message":"How do I activate my KaraFun subscription?","intent":"membership"}
+]
