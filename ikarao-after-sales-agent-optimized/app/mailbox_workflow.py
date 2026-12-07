@@ -33,10 +33,10 @@ def classify_thread(thread: dict, mailbox: str) -> dict | None:
             customers.append((index, message, headers))
     if not customers:
         return None
-    # A new payout notice at the tail of an older human thread is still a notice.
-    from app.email_parser import shopify_notice
+    # A new platform notice at the tail of an older human thread is still a notice.
+    from app.email_parser import platform_notice
     tail=next((m for m in reversed(thread.get('messages',[])) if 'DRAFT' not in m.get('labelIds',[])),{})
-    if shopify_notice({h['name'].lower():h['value'] for h in tail.get('payload',{}).get('headers',[])}):
+    if platform_notice({h['name'].lower():h['value'] for h in tail.get('payload',{}).get('headers',[])}):
         return None
     index, message, headers = customers[-1]
     answered = bool(replies and replies[-1][0] > index)

@@ -10,17 +10,20 @@ function element(id) {
   if (!elements.has(id)) {
     const classes = new Set();
     elements.set(id, {id, value:'', innerHTML:'', textContent:'', disabled:false, checked:false, open:false,
-      selectedOptions:[{textContent:'跟随客户语言'}], style:{setProperty(){}}, dataset:{}, addEventListener(){}, setAttribute(){}, appendChild(){},
+      selectedOptions:[{textContent:'跟随客户语言'}], style:{setProperty(){}}, dataset:{}, listeners:{}, addEventListener(event,fn){this.listeners[event]=fn}, setAttribute(){}, appendChild(){},
       classList:{add(...c){c.forEach(v=>classes.add(v))},remove(...c){c.forEach(v=>classes.delete(v))},
         toggle(c,on){const value=on??!classes.has(c);if(value)classes.add(c);else classes.delete(c)},contains(c){return classes.has(c)}},
       querySelector(selector){return element(id+selector)},showModal(){this.open=true},close(){this.open=false}});
   }
   return elements.get(id);
 }
+const filters=['all','ready','attention'].map(filter=>{
+  const button=element('filter-'+filter);button.dataset.filter=filter;return button;
+});
 const calls = [];
 const context = vm.createContext({
   console, URLSearchParams, AbortController,
-  document:{getElementById:element,querySelector:element,querySelectorAll:()=>[],createElement:element},
+  document:{getElementById:element,querySelector:element,querySelectorAll:selector=>selector==='[data-filter]'?filters:[],createElement:element},
   window:{addEventListener(){}}, location:{search:'',hash:'',pathname:'/workbench'}, history:{replaceState(){}},
   setTimeout:(callback,ms)=>{if(ms===0)setImmediate(callback);return 1}, clearTimeout(){}, setInterval:()=>1, clearInterval(){}, confirm:()=>true,
   fetch: async (url, options)=>{
@@ -101,17 +104,24 @@ assert.equal(element('final-send').disabled, false);
   run("selected=null;tab='mail';busy=false");await run('load()');
   assert.ok(calls.at(-1).url.startsWith('/review/mailbox?state=replied'));
   // Archive continues automatically. The pending inbox exposes its own cursor.
-  let pages=0;
+  const archiveStart=calls.length;let pages=0;
   context.fetch=async(url,options)=>{calls.push({url,method:options.method});if(url.startsWith('/review/mailbox/export-count?'))return {ok:true,json:async()=>({status:'ready',messages:8,threads:3})};const page=pages++;return {ok:true,json:async()=>({threads:[{id:'auto-'+page,thread_id:'auto-'+page,customer:'Customer',subject:'Question'}],next_page_token:page<2?String(page+1):'',total:3,sync:{phase:'incremental'}})}};
   run("tab='archive';selected=null");await run('load()');
   for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));
   assert.equal(run('rows.length'),3);assert.equal(pages,3);assert.equal(run('next'),'');
   assert.equal(element('history-export-count').textContent,'可导出 8 封邮件');
   assert.ok(calls.slice(-3).every(c=>c.method==='GET'));
+  const archivePages=calls.slice(archiveStart).filter(c=>c.url.startsWith('/review/mailbox?'));
+  assert.equal(archivePages.length,3);
+  for(const call of archivePages){
+    const params=new URL(call.url,'https://fixture.test').searchParams;
+    assert.equal(params.get('scope'),'archive');
+    assert.equal(params.has('draft_filter'),false);
+  }
   let fail=true;
   context.fetch=async(url,options)=>{
     calls.push({url,method:options.method});
-    assert.ok(url.includes('scope=archive&draft_filter=all'));
+    assert.ok(url.includes('scope=recent&draft_filter=all'));
     const later=url.includes('page_token=20%3Ab');
     if(later&&fail){fail=false;throw Error('offline')}
     return {ok:true,json:async()=>({threads:later?[{id:'b'},{id:'c'}]:[{id:'a'},{id:'b'}],
@@ -127,6 +137,52 @@ assert.equal(element('final-send').disabled, false);
   assert.equal(run("rows.map(r=>r.id).join(',')"),'a,b,c');
   assert.equal(element('load-more').classList.contains('hidden'),true);
   assert.ok(calls.slice(-3).every(c=>c.method==='GET'));
+  // A pending search must never count the historical archive, even on scroll,
+  // retry or background refresh. Historical backfill does not make recent data partial.
+  const inbox=Array.from({length:120},(_,i)=>({id:'recent-'+i,has_agent_draft:i<115}));
+  const list=element('draft-list'),search=element('search'),requests=[];
+  const settle=async()=>{for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve))};
+  context.fetch=async(url,options)=>{
+    const p=new URL(url,'https://fixture.test').searchParams;
+    requests.push({method:options.method,...Object.fromEntries(p)});
+    const filtered=inbox.filter(r=>p.get('draft_filter')==='all'||r.has_agent_draft===(p.get('draft_filter')==='ready'));
+    const offset=p.has('page_token')?100:0;
+    return {ok:true,json:async()=>({threads:filtered.slice(offset,offset+100),total:filtered.length,
+      next_page_token:filtered.length>offset+100?'123:row+100':'',
+      sync:{phase:'incremental',older_archive:'in_progress',total_threads:3851}})};
+  };
+  search.value='sample + order & 5';
+  for(const button of filters){
+    const group=button.dataset.filter,start=requests.length;
+    button.onclick();await settle();
+    const total={all:120,ready:115,attention:5}[group];
+    assert.equal(run('mailboxTotal'),total);
+    if(total>100){
+      assert.equal(element('list-state').textContent,'100 / '+total+' 个对话');
+      Object.assign(list,{scrollTop:11500,scrollHeight:11800,clientHeight:600});
+      list.listeners.scroll();await settle();
+      assert.equal(requests.at(-1).page_token,'123:row+100');
+      assert.equal(run('rows.length'),total);
+      list.scrollTop=0;
+    }
+    assert.equal(element('load-more').classList.contains('hidden'),true);
+    assert.equal(element('list-state').textContent,'共 '+total+' 个对话');
+    search.oninput();search.onkeydown({key:'Enter'});await settle();
+    assert.equal(requests.at(-1).page_token,undefined);
+    await run('load(false,true,true)');
+    assert.equal(requests.at(-1).refresh,'true');
+    for(const request of requests.slice(start)){
+      assert.equal(request.method,'GET');assert.equal(request.state,'pending');
+      assert.equal(request.scope,'recent');assert.equal(request.draft_filter,group);
+      assert.equal(request.q,search.value);
+    }
+  }
+  run("mailSync={phase:'incremental',older_archive:'awaiting_server_configuration'};showListProgress(mailboxTotal)");
+  assert.equal(element('list-state').textContent,'共 5 个对话');
+  run("mailSync.phase='recent';showListProgress(mailboxTotal)");
+  assert.match(element('list-state').textContent,/仅已同步/);
+  run("mailSync.error='gmail_rate_limited';showListProgress(mailboxTotal)");
+  assert.match(element('list-state').textContent,/同步异常/);
   assert.ok(html.includes('.nav:hover'));
   assert.ok(html.includes('aria-label="保存草稿"'));
   assert.equal(html.includes('data-tab="history"'),false);

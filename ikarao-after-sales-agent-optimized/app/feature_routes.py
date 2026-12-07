@@ -133,7 +133,7 @@ async def manual_draft(thread_id:str,payload:OpenManual):
         from app.mail_disposition import active
         if await asyncio.to_thread(active,thread_id,payload.message_id):
             raise HTTPException(409,detail='本封来信已标为不回复，请先撤销处置。')
-        if thread_notice(view):raise HTTPException(409,detail='该邮件是平台打款通知。')
+        if thread_notice(view):raise HTTPException(409,detail='该邮件是平台自动通知。')
         if latest.get('id')!=payload.message_id or not _customer_email(latest,main.get_settings().support_email):
             raise HTTPException(409,detail='来信已变化，请刷新后再处理。')
         existing=await review.gmail('find_workbench_draft',thread_id,view['latest_rfc_id'])
@@ -323,7 +323,7 @@ async def customer_view(thread_id):
     view=mail_store().get(thread_id) or await review.gmail('read_review_thread',thread_id)
     from app.email_parser import thread_notice
     if thread_notice(view):
-        raise HTTPException(409,detail='该邮件是平台打款通知，无客户咨询资料。')
+        raise HTTPException(409,detail='该邮件是平台自动通知，无客户咨询资料。')
     email=identity(view,review.services().get_settings().support_email)
     if not email:raise HTTPException(409,detail='无法确认客户邮箱，请核查真实发件人。')
     return view,email
@@ -509,7 +509,7 @@ async def generate_followup(thread_id,request,requested_language='auto'):
     from app.customer_history import identity
     from app.email_parser import thread_notice
     if thread_notice(view):
-        raise HTTPException(409,detail='该邮件是平台打款通知，无客户咨询资料。')
+        raise HTTPException(409,detail='该邮件是平台自动通知，无客户咨询资料。')
     email=identity(view,review.services().get_settings().support_email)
     if not email:raise HTTPException(409,detail='无法确认客户邮箱，未创建草稿。')
     if view.get('turns') and not view['turns'][-1].get('is_support'):

@@ -10,6 +10,7 @@ import os
 import sqlite3
 import threading
 from app import mail_disposition
+from app.email_parser import seel_statement
 import time
 import zlib
 from contextlib import contextmanager
@@ -19,6 +20,34 @@ from pathlib import Path
 CUTOFF_MS = int(datetime.fromisoformat('2026-12-02T00:00:00+08:00').timestamp()*1000)
 
 _schema_lock=threading.Lock()
+
+
+def _customer_ms(turns, mid):
+    for turn in reversed(turns):
+        if mid and turn.get('id') != mid:
+            continue
+        if (turn.get('is_support') or turn.get('role') in ('support', 'draft')
+                or turn.get('is_draft') or turn.get('profile_eligible') is False):
+            continue
+        return int(turn.get('received_ms') or 0)
+    return 0
+
+
+def _listed_summary(raw):
+    # Project legacy pending notices on read. Never rewrite history or discard draft metadata.
+    row = json.loads(raw)
+    if row.get('reply_state') == 'pending' and seel_statement(
+            row.get('sender') or row.get('customer'), row.get('subject')):
+        row.update(reply_state='notice', notice_reason='seel_weekly_statement')
+    return row
+
+
+_SEEL = """(instr(lower(t.summary),'merchant@seel.com')>0 AND seel_statement(
+    coalesce(nullif(json_extract(t.summary,'$.sender'),''),t.customer),
+    coalesce(nullif(json_extract(t.summary,'$.subject'),''),t.subject)))"""
+_CUSTOMER_MS = """coalesce(json_extract(t.summary,'$.latest_customer_ms'),
+    legacy_customer_ms(t.id,t.snapshot,json_extract(t.summary,'$.latest_customer_message_id')))"""
+
 
 class MailArchive:
     def __init__(self, path, mailbox):
@@ -55,6 +84,15 @@ class MailArchive:
     @contextmanager
     def connection(self):
         db=sqlite3.connect(self.path,timeout=30);db.row_factory=sqlite3.Row
+        # Old mirrors have a message ID but no inbound timestamp. Decode only indexed
+        # recent candidates, once per read transaction. Keep no bodies in the cache.
+        times = {}
+        def legacy_customer_ms(tid, snapshot, mid):
+            if tid not in times:
+                times[tid] = _customer_ms(json.loads(zlib.decompress(snapshot)).get('turns',[]), mid)
+            return times[tid]
+        db.create_function('legacy_customer_ms',3,legacy_customer_ms)
+        db.create_function('seel_statement',2,seel_statement)
         try:
             with db:yield db
         finally:db.close()
@@ -78,6 +116,9 @@ class MailArchive:
             db.execute('BEGIN IMMEDIATE')
             mid=summary.get('latest_customer_message_id') or (turns[-1].get('id') if turns else '')
             if mid:summary.setdefault('latest_customer_message_id',mid)
+            if summary.get('reply_state') == 'pending':
+                summary['latest_customer_ms'] = _customer_ms(turns, mid)
+                summary.setdefault('subject', view.get('subject',''))
             old=db.execute('SELECT latest_ms,summary FROM mail_threads WHERE mailbox=? AND id=?',
                            (self.mailbox,view['thread_id'])).fetchone()
             # Both copies must represent the same Gmail snapshot. When available,
@@ -119,15 +160,23 @@ class MailArchive:
     def list_filter(self,state,query,scope):
         where='t.mailbox=?';args=[self.mailbox]
         if scope=='recent':where+=' AND t.recent=1'
-        if state!='all':where+=' AND t.state=?';args.append(state)
+        if state == 'notice':
+            where += f" AND (t.state='notice' OR (t.state='pending' AND {_SEEL}))"
+        elif state!='all':
+            where+=' AND t.state=?';args.append(state)
+        if state == 'pending':
+            where += f' AND NOT {_SEEL}'
+            if scope == 'recent':
+                where += f' AND {_CUSTOMER_MS} >= ?'
+                args.append(CUTOFF_MS)
         if query.strip():
             where+=' AND (instr(lower(t.subject),lower(?))>0 OR instr(lower(t.customer),lower(?))>0 OR instr(lower(t.summary),lower(?))>0)'
             args.extend([query]*3)
         return where,args
 
     def pending_page(self, query, draft_filter, cursor=None, limit=100):
-        """All mirrored pending conversations. An earlier removal must not shift the next page."""
-        where,args = self.list_filter('pending', query, 'archive')
+        """Pending work is always recent, including requests from older archive-scope clients."""
+        where,args = self.list_filter('pending', query, 'recent')
         if draft_filter != 'all':
             where += " AND COALESCE(json_extract(t.summary,'$.has_agent_draft'),0)=?"
             args.append(int(draft_filter == 'ready'))
@@ -136,15 +185,15 @@ class MailArchive:
             total = db.execute('SELECT COUNT(*) FROM mail_threads t WHERE '+where,args).fetchone()[0]
             if cursor:
                 ms, tid = cursor
-                where += ' AND (latest_ms < ? OR (latest_ms = ? AND id > ?))'
+                where += f' AND ({_CUSTOMER_MS} < ? OR ({_CUSTOMER_MS} = ? AND id > ?))'
                 args.extend([ms, ms, tid])
-            rows = db.execute('SELECT latest_ms,id,summary FROM mail_threads t WHERE '+where+
-                              ' ORDER BY latest_ms DESC,id LIMIT ?', [*args,limit+1]).fetchall()
+            rows = db.execute(f'SELECT {_CUSTOMER_MS} AS customer_ms,id,summary FROM mail_threads t WHERE '+where+
+                              ' ORDER BY customer_ms DESC,id LIMIT ?', [*args,limit+1]).fetchall()
         token = ''
         if len(rows)>limit:
             last = rows[limit-1]
-            token = str(last['latest_ms'])+':'+last['id']
-        return {'threads':[json.loads(r['summary']) for r in rows[:limit]], 'total':total,
+            token = str(last['customer_ms'])+':'+last['id']
+        return {'threads':[_listed_summary(r['summary']) for r in rows[:limit]], 'total':total,
                 'next_page_token':token}
 
     def search(self,state='all',query='',offset=0,limit=100,scope=None):
@@ -155,14 +204,14 @@ class MailArchive:
             total=db.execute('SELECT COUNT(*) FROM mail_threads t WHERE '+where,args).fetchone()[0]
             rows=db.execute('SELECT summary FROM mail_threads t WHERE '+where+' ORDER BY latest_ms DESC,id LIMIT ? OFFSET ?',
                             [*args,limit,offset]).fetchall()
-        return {'threads':[json.loads(row[0]) for row in rows],'total':total,
+        return {'threads':[_listed_summary(row[0]) for row in rows],'total':total,
                 'next_offset':offset+len(rows) if offset+len(rows)<total else None}
     def customer(self,email,offset=0):
         with self.connection() as db:
             rows=db.execute('''SELECT t.summary FROM mail_threads t JOIN mail_people p
               ON t.mailbox=p.mailbox AND t.id=p.thread_id WHERE p.mailbox=? AND p.email=?
               ORDER BY t.latest_ms DESC,t.id LIMIT 100 OFFSET ?''',(self.mailbox,email.lower(),offset)).fetchall()
-        return [json.loads(r[0]) for r in rows]
+        return [_listed_summary(r[0]) for r in rows]
     def customer_page(self,email,offset=0):
         rows=self.customer(email,offset)
         with self.connection() as db:

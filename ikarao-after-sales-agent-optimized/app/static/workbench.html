@@ -545,7 +545,7 @@ async function load(more=false,force=false,background=false){
   if(background&&(paging||pageFailed||(deep&&$('draft-list').scrollTop>0)))return;
   const version=++listVersion,wanted=tab,q=$('search').value,token=more?next:'';
   const state={drafts:'pending',mail:'replied',archive:archiveFilter}[wanted]||'pending';
-  const scope=wanted==='drafts'?'&scope=archive&draft_filter='+filter:wanted==='archive'?'&scope=archive':'';
+  const scope=wanted==='drafts'?'&scope=recent&draft_filter='+filter:wanted==='archive'?'&scope=archive':'';
   paging=true;pageFailed=false;updatePager();
   if(!background&&!more)$('list-state').textContent='正在读取邮件列表…';
   try{
@@ -990,7 +990,7 @@ function showListProgress(total){
   if(tab==='drafts'){
     if(pageFailed){state.textContent='读取失败，请重试';return}
     const count=next?rows.length+' / '+total+' 个对话':'共 '+rows.length+' 个对话';
-    const note=mailSync.error?'同步异常':mailSync.phase==='recent'||(mailSync.older_archive&&mailSync.older_archive!=='complete')?'仅已同步':'';
+    const note=mailSync.error?'同步异常':mailSync.phase==='recent'?'仅已同步':'';
     state.textContent=[count,note].filter(Boolean).join(' · ');
     return;
   }

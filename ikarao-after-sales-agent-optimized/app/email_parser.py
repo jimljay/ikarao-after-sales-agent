@@ -115,10 +115,26 @@ def shopify_notice(headers):
     return ''
 
 
+_SEEL_DATE = r'(?:january|february|march|april|may|june|july|august|september|october|november|december) [0-9]{1,2}, [0-9]{4}'
+_SEEL_WEEKLY = re.compile(rf'your weekly billing statement from seel(?: \({_SEEL_DATE} [-–—] {_SEEL_DATE}\))?')
+
+
+def seel_statement(sender, subject):
+    """Match the automated subject, including its optional billing period, never a forward."""
+    return (extract_email_address(sender) == 'merchant@seel.com'
+            and _SEEL_WEEKLY.fullmatch(' '.join((subject or '').casefold().split())) is not None)
+
+
+def platform_notice(headers):
+    if seel_statement(headers.get('from',''), headers.get('subject','')):
+        return 'seel_weekly_statement'
+    return shopify_notice(headers)
+
+
 def thread_notice(view):
     turns=view.get('turns') or []
     latest=turns[-1] if turns else {}
-    return shopify_notice({'from':latest.get('sender') or latest.get('from') or view.get('sender',''),
+    return platform_notice({'from':latest.get('sender') or latest.get('from') or view.get('sender',''),
                           'subject':latest.get('subject') or view.get('subject','')})
 
 
@@ -164,7 +180,7 @@ def should_skip_message(headers: Dict[str, str], support_email: str) -> Tuple[bo
     Website support forms (e.g. no-reply@powerfulform.com) are allowed through.
     """
     lowered = {k.lower(): (v or "").strip() for k, v in headers.items()}
-    if notice:=shopify_notice(lowered):
+    if notice:=platform_notice(lowered):
         return True,notice
     is_web_form = is_website_support_form(lowered)
 

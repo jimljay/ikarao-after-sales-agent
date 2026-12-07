@@ -790,8 +790,8 @@ async def mailbox(state: Literal['pending', 'replied', 'all', 'notice','no_reply
                   draft_filter: Literal['all','ready','attention']|None=None):
     from app.mail_sync import store
     if draft_filter is not None:
-        if state!='pending' or scope!='archive':
-            raise HTTPException(422,detail='草稿筛选仅适用于全部待回复会话。')
+        if state!='pending':
+            raise HTTPException(422,detail='草稿筛选仅适用于待回复会话。')
         cursor = None
         if page_token:
             ms, _, tid = page_token.partition(':')
