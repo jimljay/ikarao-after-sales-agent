@@ -187,17 +187,49 @@ def _serial_inference(body):
     return False
 
 
-def reply_problem(body, inquiry, knowledge):
+_BLACK_SCREEN = re.compile(
+    r"\b(?:screen|display)\b(?:\s+(?:is|was|went|goes|stays|stayed|turns|turned|remains|still|completely|totally))*\s+black\b"
+    r"|(?:屏幕|显示屏)(?:是|一直|仍然|变成|全是|为)*黑色",re.I)
+
+
+def color_question(text):
+    """Only expose a decoded finish to drafting when it matters to this request."""
+    text=_BLACK_SCREEN.sub('',text)
+    return bool(re.search(
+        r'\b(?:colou?r|finish|farbe|couleur|colore|cor|kleur)\b|颜色|顏色|配色|色違い|색상|'
+        r'\b(?:is|was|which|what|want|ordered|sent|received|available|prefer)\b[^.!?\n]{0,60}'
+        r'\b(?:black|gold|silver)\b(?!\s+(?:screen|display|out))|'
+        r'(?:是否|是不是|是|买的|收到|要)(?:为|的)?(?:黑色|金色|银色)(?!屏幕)',text,re.I))
+
+
+def model_without_finish(name):
+    """Strip finish only on recognized model labels, never from staff-entered records."""
+    match=re.fullmatch(r'(?i)(?:Ikarao\s+)?(?:(?:black|gold|silver|黑色|金色|银色)\s*)?'
+                       r'((?:Break\s*X0?[12]|Shell\s*S0?[123])(?:\s+WBT\d+[A-Z]*)?)'
+                       r'(?:[\s,，/（(\-]*(?:black|gold|silver|黑色|金色|银色)[）)]?)?',name)
+    if match and re.search(r'black|gold|silver|黑色|金色|银色',name,re.I):
+        return match[1]
+    return name
+
+
+def reply_problem(body, inquiry, knowledge, *, color_relevant=True):
     """Check the final generated prose, including any reviewer/translation replacement."""
     items=inquiry.get('sn_hints') or []
     if not items or not body:
         return ''
     color=inquiry.get('sn_color','')
-    colors=_UNKNOWN_SILVER.sub('',body)
+    colors=_BLACK_SCREEN.sub('',_UNKNOWN_SILVER.sub('',body))
     if (re.search(r'\b(?:silver|silber|argenté[e]?|platead[oa]|argento|pratead[oa]|zilver)\b|银色|銀色|银灰|シルバー|실버',colors,re.I)
             or color!='金色' and re.search(r'\bgold(?:en)?\b|金色|ゴールド',colors,re.I)
             or color!='黑色' and re.search(r'\bblack\b(?!\s+(?:screen|display|out))|黑色(?!屏幕)|ブラック',colors,re.I)):
         return '序列号无法证实回复中的颜色'
+    if not color_relevant and re.search(
+            r'\b(?:black|gold(?:en)?)\s+(?:ikarao|break|shell|speaker|device|unit|model|version|finish)\b|'
+            r'\b(?:speaker|unit|device|model|colour|color|finish|[xs]0?[123])\b[^.!?\n]{0,20}'
+            r'\b(?:black|gold(?:en)?)\b(?!\s+(?:screen|display|out|cable|wire|button|port))|'
+            r'(?:黑色|金色)(?:的)?(?:Ikarao|Break|Shell|音箱|机器|设备|款)|'
+            r'(?:机身|设备|音箱|型号|颜色|[XS]0?[123])(?:是|为|属于|的|[（(\s])*[黑金]色(?!屏幕)',colors,re.I):
+        return '本轮未询问设备颜色，请直接回应客户问题'
     if _serial_inference(body):
         return '序列号不能证实生产批次或硬件新旧'
     if re.search(r'\b(?:manufactured|manufacturing date|production date|produced in|built in|made in|'

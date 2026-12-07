@@ -64,6 +64,15 @@ class SerialClues(unittest.TestCase):
         self.assertEqual(result['sn_color'],'')
         self.assertTrue(result['sn_conflict'])
 
+    def test_model_name_has_no_finish_and_complete_serial_stays_editable(self):
+        for name in ('Ikarao Break X1 (Black)','Black Break X1','Break X1 黑色'):
+            record=view('My Break X1, S/N: BKX012608010345',thread_id=name)
+            provider=SimpleNamespace(generate_with_tools=AsyncMock(return_value=SimpleNamespace(raw_text=json.dumps(
+                dict(models=[dict(name=name,message_id='m1')],fact_ids=[],issue='help',reason='label')))))
+            result=self.resolve(record,provider)
+            self.assertEqual(result['models'],['Break X1'])
+            self.assertEqual(self.summary(record,result),{'product':'Break X1','serial_number':'BKX012608010345'})
+
     def test_prefix_not_full_sn_unknown_and_non_device_tokens(self):
         for token in ('BKX1','bkX01','SLX1','GDS02'):
             record=view('SN: '+token)
@@ -209,6 +218,27 @@ class SerialEntryPoints(unittest.TestCase):
                      'The SN alone cannot show whether this is a newer hardware revision.',
                      '无法根据SN确认是否属于较新的硬件版本。'):
             self.assertFalse(sn_device.reply_problem(text,inquiry,{}),text)
+
+    def test_color_only_enters_drafting_for_a_relevant_request(self):
+        settings=replace(main.get_settings(),llm_api_key='')
+        provider=SimpleNamespace(provider_name='offline',supports_images=False,generate_with_tools=AsyncMock())
+        runner=AfterSalesAgentRunner(settings,provider=provider)
+        for idx,(question,reply,relevant,blocked) in enumerate([
+            ('The screen is black.', 'I understand the screen stays black when you power it on.',False,False),
+            ('My screen is blank.', 'Your black Break X1 needs a closer look.',False,True),
+            ('What color is this device?', 'The serial prefix indicates a black Break X1.',True,False)]):
+            with self.subTest(question=question):
+                provider.generate_with_tools.reset_mock()
+                provider.generate_with_tools.return_value=LLMGenerationResult(json.dumps(dict(
+                    status_label='AI-Draft-Ready',draft_reply=reply)),'offline','mock',[],[])
+                result=asyncio.run(runner.process_ticket(view(question+' SN: BKX012608010345',
+                    thread_id='finish'+str(idx),reply_language='en')))
+                prompt=provider.generate_with_tools.call_args_list[0].kwargs['user_prompt']
+                self.assertEqual('黑色' in prompt,relevant)
+                self.assertNotIn('sn_hints',prompt)
+                self.assertEqual(result['inquiry_devices'],['Break X1'])
+                self.assertEqual(result['processing_error'],blocked)
+                self.assertEqual(bool(result['draft_reply']),not blocked)
 
     def test_actual_agent_gets_common_facts_no_revision_guess_or_conflicting_voltage(self):
         settings=replace(main.get_settings(),llm_api_key='')

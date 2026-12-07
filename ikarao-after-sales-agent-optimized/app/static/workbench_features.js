@@ -600,7 +600,7 @@ function resetCustomer(){
 function sourceText(source={}){
   const stamp=typeof source.date==='number'?date(source.date):source.date||'';
   const snOrigin={customer_mail:'客户来信',attachment_ocr:'客户凭证 / OCR',manual:'人工修改',selected_fact:'相关会话资料'}[source.evidence_method];
-  const methods={sn_prefix:[snOrigin,'SN 前缀识别'].filter(Boolean).join(' · '),llm_inquiry:'AI 识别本次咨询',customer_attachment_context:'客户提供的附件',manual_inquiry:'客服更正',current_customer_message:'本次客户来信',same_conversation_customer_context:'本次会话较早来信',manual:'人工修改',lingxing_readonly:'领星核对',customer_mail:'客户自述',attachment_ocr:'客户凭证 / OCR',forwarded_receipt:'客户提供的转发凭证'};
+  const methods={sn_prefix:snOrigin||'本次会话资料',llm_inquiry:'AI 识别本次咨询',customer_attachment_context:'客户提供的附件',manual_inquiry:'客服更正',current_customer_message:'本次客户来信',same_conversation_customer_context:'本次会话较早来信',manual:'人工修改',lingxing_readonly:'领星核对',customer_mail:'客户自述',attachment_ocr:'客户凭证 / OCR',forwarded_receipt:'客户提供的转发凭证'};
   return [methods[source.method]||(source.attachment?'客户凭证 / OCR':'邮件线索'),['manual','manual_inquiry'].includes(source.method)?source.actor||'':'',stamp,source.message_id&&source.method!=='lingxing_readonly'?'邮件 '+source.message_id:'',source.attachment||''].filter(Boolean).join(' · ');
 }
 function fieldSourceBadge(source){return source?'<small class="customer-origin">'+esc(sourceText(source))+'</small>':''}
@@ -637,7 +637,7 @@ function serialState(){
   const conflict=inquiry.sn_conflict===true||profile.ambiguous_fields?.includes('serial_number');
   const uncertain=!manual&&!inquiry.sn_manual&&((local&&uncertainSerial(source))||
     (!profile.product_summary?.serial_number&&currentPhotoClues(customerData).length>0));
-  return {conflict,uncertain,manual};
+  return {conflict,uncertain};
 }
 function conversationValues(){
   const profile=customerData.profile, inquiry=currentInquiry();
@@ -657,28 +657,15 @@ function renderCompactProduct(){
   const inquiry=currentInquiry(), models=consultationModels(), values=conversationValues();
   $('inquiry-pending').textContent=inquiry?.sn_reading_pending?'正在读取图片资料…':'正在识别咨询设备…';
   $('inquiry-pending').classList.toggle('hidden',inquiry?.resolution_status!=='pending'&&!inquiry?.sn_reading_pending);
-  const {conflict,uncertain,manual}=serialState();
-  const snWarning=conflict?'SN 信息有冲突，请核对':uncertain?'图片中的 SN 待核对':'';
-  const snColor=snWarning?'':textField(inquiry?.sn_color).trim();
-  const inlineSerial=models.length&&values.serial_number;
-  const visible=customerKeys.filter(key=>key!=='product'&&!(inlineSerial&&key==='serial_number')&&textField(values[key]).trim());
-  $('customer-profile-panel').classList.toggle('empty-facts',!models.length&&!visible.length&&!snColor&&!snWarning);
+  const visible=customerKeys.filter(key=>key!=='product'&&textField(values[key]).trim());
+  $('customer-profile-panel').classList.toggle('empty-facts',!models.length&&!visible.length);
   $('customer-heading').textContent='咨询设备';$('customer-heading').classList.toggle('hidden',!models.length);
-  const modelSource=sourceText(inquiry?.source||{});
-  const sources=customerData.profile.product_summary_sources||{};
-  $('consultation-models').innerHTML=models.map(name=>'<span class="consultation-chip" title="'+esc(name+' · '+modelSource)+'">'+esc(name)+'</span>').join('')+
-    (inquiry?.manual&&models.length?'<small class="customer-origin">客服更正</small>':'')+
-    (inlineSerial?'<span class="consultation-serial" title="'+esc(sourceText(sources.serial_number))+'">SN <bdi>'+esc(inlineSerial)+'</bdi>'+
-      (manual?'<small class="inline-origin">客服更正</small>':sources.serial_number.method==='attachment_ocr'?'<small class="inline-origin">客户凭证</small>':'')+'</span>':'')+
-    (snColor?'<small class="sn-color">SN 颜色 · '+esc(snColor)+'</small>':'')+
-    (snWarning?'<small class="sn-conflict">'+snWarning+'</small>':'');
-  $('customer-profile-view').innerHTML=visible.map(key=>{
-    const source=sources[key],label=source.method==='manual'?'客服更正':['attachment_ocr','forwarded_receipt'].includes(source.method)?'客户凭证':'';
-    return '<div'+(key==='serial_number'?' class="serial-field"':'')+'><dt>'+fieldNames[key]+'</dt><dd title="'+esc(values[key]+' · '+sourceText(source))+'">'+esc(values[key])+
-      (label?'<small class="inline-origin">'+label+'</small>':'')+'</dd></div>';
-  }).join('');
+  $('consultation-models').innerHTML=models.map(name=>'<span class="consultation-chip">'+esc(name)+'</span>').join('');
+  $('customer-profile-view').innerHTML=visible.map(key=>
+    '<div'+(key==='serial_number'?' class="serial-field"':'')+'><dt>'+fieldNames[key]+'</dt><dd>'+esc(values[key])+'</dd></div>'
+  ).join('');
   $('customer-edit').textContent=models.length||visible.length?'编辑':'补充资料';
-  if(values.serial_number)reflectSerialReading(sources.serial_number);
+  if(values.serial_number)reflectSerialReading(customerData.profile.product_summary_sources.serial_number);
 }
 function customerEditMode(enabled){
   $('consultation-models').classList.toggle('hidden',enabled);
@@ -696,7 +683,7 @@ function startProductEdit(id=''){
   if(id&&!record)return;
   const value=record||conversationValues();
   $('customer-heading').classList.remove('hidden');$('customer-heading').textContent=record?'编辑历史资料':'编辑本次会话资料';
-  $('model-edit-label').textContent=record?'记录型号':'咨询设备（多款用顿号分隔）';
+  $('model-edit-label').textContent=record?'记录型号':'咨询设备';
   $('customer-phone').closest('label').classList.toggle('hidden',!!record);
   productEditBase={target:id,inquiryRevision:currentInquiry()?.revision,values:{}};
   for(const key of customerKeys){
@@ -714,7 +701,9 @@ function fillCustomer(){
   if(clues.length)$('customer-purchase-view').innerHTML+='<div id="customer-product-clues"><h4>资料线索 · 尚不代表已购产品</h4>'+clues.map(r=>'<article class="customer-order customer-clue"><h4>资料线索</h4>'+factRows(r,purchaseKeys,r.sources)+(r.evidence?.length?'<details><summary>原始证据</summary>'+r.evidence.map(e=>'<p>'+esc(fieldNames[e.field]||e.field||'线索')+'：'+esc(e.value||'')+'<br>'+esc(sourceText(e))+'</p>').join('')+'</details>':'')+'</article>').join('')+'</div>';
   document.querySelectorAll('[data-edit-product-record]').forEach(b=>b.onclick=()=>{startProductEdit(b.dataset.editProductRecord);$('details-panel').classList.add('hidden');$('board').classList.remove('details-open');$('show-details').setAttribute('aria-expanded','false')});
   $('customer-auto-status').textContent=(p.updated_at?'资料更新时间：'+date(p.updated_at):'暂无资料更新时间');
-  $('customer-conflict-status').textContent=p.conflicts?.length?'资料存在差异，保留各来源，待核对。':'';
+  const {conflict,uncertain}=serialState();
+  const snWarning=conflict?'SN 信息有冲突，请核对。':uncertain?'图片中的 SN 待核对。':'';
+  $('customer-conflict-status').textContent=snWarning+(p.conflicts?.length?'资料存在差异，保留各来源，待核对。':'');
   $('customer-retry').classList.add('hidden');$('customer-sources').classList.remove('hidden');$('customer-profile-panel').setAttribute('aria-busy','false');
   renderCompactProduct();customerEditMode(false);renderCandidates();renderErp();rememberCustomer();
 }
@@ -757,7 +746,7 @@ function observePhotos(view){
 function serialSnapshot(data){
   const p=data.profile,i=data.inquiry;
   return JSON.stringify([p.product_summary?.serial_number,p.product_summary_sources?.serial_number,
-    p.ambiguous_fields?.includes('serial_number'),i?.sn_color,i?.sn_conflict,i?.sn_manual,i?.sn_reading_pending,i?.models,currentPhotoClues(data)]);
+    p.ambiguous_fields?.includes('serial_number'),i?.sn_conflict,i?.sn_manual,i?.sn_reading_pending,i?.models,currentPhotoClues(data)]);
 }
 function inquiryViewKey(view){
   const turn=(view.turns||[]).findLast(t=>!t.is_support&&t.role!=='support');
