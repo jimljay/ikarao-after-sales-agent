@@ -157,6 +157,7 @@ assert.equal(element('final-send').disabled, false);
     button.onclick();await settle();
     const total={all:120,ready:115,attention:5}[group];
     assert.equal(run('mailboxTotal'),total);
+    assert.equal((list.innerHTML.match(/data-id="/g)||[]).length,Math.min(100,total));
     if(total>100){
       assert.equal(element('list-state').textContent,'100 / '+total+' 个对话');
       Object.assign(list,{scrollTop:11500,scrollHeight:11800,clientHeight:600});
@@ -167,6 +168,7 @@ assert.equal(element('final-send').disabled, false);
     }
     assert.equal(element('load-more').classList.contains('hidden'),true);
     assert.equal(element('list-state').textContent,'共 '+total+' 个对话');
+    assert.equal((list.innerHTML.match(/data-id="/g)||[]).length,total);
     search.oninput();search.onkeydown({key:'Enter'});await settle();
     assert.equal(requests.at(-1).page_token,undefined);
     await run('load(false,true,true)');

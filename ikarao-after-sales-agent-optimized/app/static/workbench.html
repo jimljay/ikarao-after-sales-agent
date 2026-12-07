@@ -340,7 +340,22 @@ function visibleRows(){
   return tab==='drafts'?rows.filter(r=>filter==='all'||(filter==='ready'?r.has_agent_draft:!r.has_agent_draft)):rows;
 }
 function label(row){if(row.reply_state==='no_reply'||row.disposition?.active)return '已标记不回复';if(tab==='archive')return {pending:'未回复',replied:'已回复',notice:'系统通知 · 无需起草'}[row.reply_state]||'邮件';return tab==='mail'?'已回复':row.has_agent_draft?'有草稿':'未回复'}
-function renderList(){const visible=visibleRows();const list=$('draft-list');const virtual=visible.length>60;const start=virtual?Math.max(0,Math.floor((list.scrollTop||0)/118)-5):0;const end=virtual?Math.min(visible.length,start+Math.ceil((list.clientHeight||700)/118)+12):visible.length;list.innerHTML=(start?'<div style="height:'+start*118+'px"></div>':'')+(visible.length?visible.slice(start,end).map(r=>`<button class="draft ${selected&&rowKey(selected)===rowKey(r)?'selected':''}" data-id="${esc(r.thread_id||r.id)}" data-key="${esc(rowKey(r))}"><div class="person-line"><span class="name">${esc((r.customer||r.sender||r.to||'客户').split('<')[0].slice(0,38))}</span></div><h3>${esc(r.subject||'（无主题）')}</h3><span class="tag">${esc(label(r))}</span></button>`).join(''):'<div class="empty-state">'+(mailSync.phase==='recent'?'正在同步邮件，列表将自动补全…':'此范围暂时没有邮件。')+'</div>')+(end<visible.length?'<div style="height:'+(visible.length-end)*118+'px"></div>':'');document.querySelectorAll('[data-id]').forEach(b=>b.onclick=()=>openRow(b.dataset.id,visible.find(row=>rowKey(row)===b.dataset.key)));$('draft-count').textContent=visible.length;updatePager();}
+function renderList(){
+  const visible=visibleRows(),list=$('draft-list');
+  // The pending queue is already paged. Keep all loaded rows mounted during scroll.
+  const virtual=tab!=='drafts'&&visible.length>60;
+  const stride=118; // 112px row + 6px gap
+  const start=virtual?Math.max(0,Math.floor((list.scrollTop||0)/stride)-5):0;
+  const end=virtual?Math.min(visible.length,start+Math.ceil((list.clientHeight||700)/stride)+12):visible.length;
+  const spacer='<div aria-hidden="true"></div>';
+  const content=visible.length?visible.slice(start,end).map(r=>`<button class="draft ${selected&&rowKey(selected)===rowKey(r)?'selected':''}" data-id="${esc(r.thread_id||r.id)}" data-key="${esc(rowKey(r))}"><div class="person-line"><span class="name">${esc((r.customer||r.sender||r.to||'客户').split('<')[0].slice(0,38))}</span></div><h3>${esc(r.subject||'（无主题）')}</h3><span class="tag">${esc(label(r))}</span></button>`).join(''):'<div class="empty-state">'+(mailSync.phase==='recent'?'正在同步邮件，列表将自动补全…':'此范围暂时没有邮件。')+'</div>';
+  list.innerHTML=(start?spacer:'')+content+(end<visible.length?spacer:'');
+  // The page's nonce policy blocks style attributes embedded in HTML.
+  if(start)list.firstElementChild.style.height=start*stride+'px';
+  if(end<visible.length)list.lastElementChild.style.height=(visible.length-end)*stride+'px';
+  document.querySelectorAll('#draft-list [data-id]').forEach(b=>b.onclick=()=>openRow(b.dataset.id,visible.find(row=>rowKey(row)===b.dataset.key)));
+  $('draft-count').textContent=visible.length;updatePager();
+}
 function showThread(view){
   const notice=view.reply_state==='notice';
   $('conversation-label').textContent=notice?'系统通知':'客户对话';
@@ -542,6 +557,8 @@ async function load(more=false,force=false,background=false){
   if((busy&&!background&&!more)||(more&&(paging||!next||tab!=='drafts')))return;
   // Keep a deep list and its cursor intact while staff browse older conversations.
   const deep=background&&tab==='drafts'&&rows.length>100;
+  const keepPages=tab==='drafts'&&!more&&(force||background)&&rows.length>0;
+  const pageCount=keepPages?Math.ceil(rows.length/100):1;
   if(background&&(paging||pageFailed||(deep&&$('draft-list').scrollTop>0)))return;
   const version=++listVersion,wanted=tab,q=$('search').value,token=more?next:'';
   const state={drafts:'pending',mail:'replied',archive:archiveFilter}[wanted]||'pending';
@@ -556,6 +573,21 @@ async function load(more=false,force=false,background=false){
     if(deep&&data.total===mailboxTotal&&data.threads.length===100&&data.threads.every((r,i)=>rowKey(r)===rowKey(rows[i]))){
       rows.splice(0,100,...data.threads);mailSync=data.sync||{};renderList();showListProgress(mailboxTotal);return;
     }
+    // Rebuild the loaded prefix with fresh cursors, then swap it in one render.
+    if(pageCount>1&&data.next_page_token){
+      const combined=new Map(data.threads.map(item=>[rowKey(item),item])),used=new Set();
+      while(data.next_page_token&&used.size<pageCount-1){
+        const cursor=data.next_page_token;
+        if(used.has(cursor))throw Error('分页未前进，请刷新');
+        used.add(cursor);
+        const page=await api('/review/mailbox?state='+state+'&q='+encodeURIComponent(q)+scope+'&page_token='+encodeURIComponent(cursor));
+        if(version!==listVersion||wanted!==tab||deep&&$('draft-list').scrollTop>0)return;
+        for(const item of page.threads)combined.set(rowKey(item),item);
+        data.next_page_token=page.next_page_token;
+        if(used.has(data.next_page_token))throw Error('分页未前进，请刷新');
+      }
+      data.threads=[...combined.values()];
+    }
     if(token&&token===data.next_page_token)throw Error('分页未前进，请刷新');
     if(wanted==='archive')displayArchiveExport(state,q);
     mailSync=data.sync||{};
@@ -564,7 +596,7 @@ async function load(more=false,force=false,background=false){
       for(const item of data.threads)merged.set(rowKey(item),item);
       rows=[...merged.values()];
     }else{
-      if(!background)$('draft-list').scrollTop=0;
+      if(!background&&!keepPages)$('draft-list').scrollTop=0;
       rows=data.threads;
     }
     mailboxTotal=data.total??rows.length;next=data.next_page_token||'';
@@ -573,7 +605,7 @@ async function load(more=false,force=false,background=false){
   }catch(e){
     if(version!==listVersion)return;
     if(wanted==='drafts'){
-      if(!more&&!background){rows=[];next='';mailboxTotal=0;renderList()}
+      if(!more&&!background&&!keepPages){rows=[];next='';mailboxTotal=0;renderList()}
       pageFailed=true;$('list-state').textContent='读取失败，请重试';
     }else $('draft-list').innerHTML='<div class="empty-state" role="alert">'+esc(e.message)+'</div>';
   }finally{if(version===listVersion){paging=false;updatePager()}}
@@ -855,7 +887,27 @@ $('save').onclick=()=>save();$('send').onclick=prepareSend;$('approved').onchang
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>changeTab(b.dataset.tab));
 document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{if(busy)return;filter=b.dataset.filter;document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('active',x===b));clearTimeout(queryTimer);next='';rows=[];renderList();load()});
 $('search').oninput=()=>{++listVersion;next='';paging=false;pageFailed=false;updatePager();if(tab==='archive')resetArchiveExport();clearTimeout(queryTimer);queryTimer=setTimeout(()=>load(),450)};$('search').onkeydown=e=>{if(e.key==='Enter'){clearTimeout(queryTimer);load()}};
-$('refresh').onclick=async()=>{if(busy)return;await cleanToLeave();++opening;selected=null;detailCache.clear();const refreshRequest=opening;await load(false,true);if(opening===refreshRequest&&rows.length)await openRow(rows[0].thread_id||rows[0].id)};
+$('refresh').onclick=async()=>{
+  if(busy||paging)return;
+  if(tab==='drafts'&&rows.length){
+    const request=opening,version=listVersion+1;
+    await load(false,true);
+    if(listVersion!==version||tab!=='drafts'||request!==opening||pageFailed||dirty()||savePromise||selected?.localEdited)return;
+    const current=rows.find(r=>rowKey(r)===rowKey(selected||{}));
+    if(current&&current.latest_customer_message_id===latestMessageId(selected))return;
+    if(current||rows.length)await openRow(rowKey(current||rows[0]));
+    else if(selected){
+      ++opening;selected=null;pendingThreadId='';
+      document.querySelector('.compose').classList.add('reply-empty');
+      $('mail-panel').classList.add('hidden');$('thread-subject').textContent='选择左侧邮件';
+      $('thread-messages').textContent='此范围暂时没有邮件。';updateSend();
+    }
+    return;
+  }
+  await cleanToLeave();++opening;selected=null;detailCache.clear();
+  const refreshRequest=opening;await load(false,true);
+  if(opening===refreshRequest&&rows.length)await openRow(rows[0].thread_id||rows[0].id);
+};
 $('load-more').onclick=()=>load(Boolean(next));document.querySelector('.compose .mobile-back').onclick=async()=>{if(await cleanToLeave())$('board').classList.remove('mobile-open')};document.querySelector('.original .mobile-back').onclick=()=>$('board').classList.remove('mobile-thread');document.querySelector('.mobile-original').onclick=()=>$('board').classList.add('mobile-thread');
 $('logout').onclick=async()=>{if(!(await cleanToLeave()))return;await api('/review/disconnect','POST');location.reload()};
 $('toggle-list').onclick=()=>$('board').classList.toggle('list-collapsed');
@@ -1007,7 +1059,7 @@ function showListProgress(total){
 async function fillList(token,total,version,wanted,state,q){const seen=new Set();while(token&&version===listVersion&&wanted===tab){if(seen.has(token))throw Error('分页未前进，请刷新');seen.add(token);const data=await api('/review/mailbox?state='+state+'&q='+encodeURIComponent(q)+'&page_token='+encodeURIComponent(token)+(wanted==='archive'?'&scope=archive':''));if(version!==listVersion||wanted!==tab)return;const merged=new Map(rows.map(r=>[rowKey(r),r]));for(const r of data.threads)merged.set(rowKey(r),r);rows=[...merged.values()];next=token=data.next_page_token||'';mailSync=data.sync||mailSync;renderList();showListProgress(data.total??total);await new Promise(resolve=>setTimeout(resolve,0));}}
 $('draft-list').addEventListener('scroll',()=>{
   const list=$('draft-list');
-  if(rows.length>60)renderList();
+  if(tab!=='drafts'&&rows.length>60)renderList();
   if(tab==='drafts'&&next&&!paging&&!pageFailed&&list.scrollTop>0&&list.scrollHeight-list.scrollTop-list.clientHeight<160)load(true);
 });
 function showNoReply(view,disposition,subject=''){

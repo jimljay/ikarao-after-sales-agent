@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [fast_reply, workbench_layout]
+        suite: [fast_reply, workbench_layout, pending_scroll]
     steps:
       - uses: actions/checkout@v4
         with:
