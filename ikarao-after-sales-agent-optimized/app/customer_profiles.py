@@ -259,7 +259,8 @@ def manual_save(s,email,fields,purchases,revision,actor,thread_id='',inquiry_edi
     inquiry_models=[]
     if thread_id:
         from app.customer_inquiry import read as read_inquiry
-        inquiry_models=inquiry_edit['models'] if inquiry_edit else read_inquiry(s,thread_id,email).get('models',[])
+        saved_inquiry=read_inquiry(s,thread_id,email)
+        inquiry_models=inquiry_edit['models'] if inquiry_edit else saved_inquiry.get('models',[])
     for key,val in fields.items():
         source=value['sources'].get(key,{})
         same_scope=not thread_id or source.get('thread_id')==thread_id and (key=='phone' or source.get('inquiry_models')==inquiry_models)
@@ -269,6 +270,8 @@ def manual_save(s,email,fields,purchases,revision,actor,thread_id='',inquiry_edi
         if key not in value['locked_fields']:value['locked_fields'].append(key)
         value['fields'][key]=val
         value['sources'][key]={'method':'manual','actor':actor,'date':time.time(),**({'thread_id':thread_id,'inquiry_models':inquiry_models} if thread_id else {})}
+        if thread_id and key in {'channel','order_number'}:
+            value['sources'][key]['message_id']=saved_inquiry.get('latest_message_id','')
     result=[];ids=set()
     for incoming in purchases:
         identifier=incoming.get('id') or 'p_'+uuid.uuid4().hex

@@ -161,11 +161,11 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     release('/review/threads/case16/customer-profile','GET')
     page.wait_for_function("selected?.thread_id==='case16' && document.querySelectorAll('.consultation-chip').length===2")
     assert page.locator('.consultation-chip').all_text_contents()==['Break X2','Shell S3']
-    assert not page.locator('#customer-profile-view dt').count()
+    assert page.locator('#customer-profile-view dd').all_text_contents()==['—']*4
     release('/review/threads/case16/prepare-reply');page.wait_for_function("selected.fromList===false")
     assert page.locator('.consultation-chip').all_text_contents()==['Break X2','Shell S3']
     page.screenshot(path=str(out/'subject-only-models.png'))
-    checks.append('Reopened empty cache fetches subject-only models even when opening the mail is slow; two distinct chips render without SN or order')
+    checks.append('Reopened empty cache fetches subject-only models even when opening the mail is slow; two distinct models share one box, missing SN and order retain placeholders')
     click('case17');ready('case17');assert not page.locator('.consultation-chip').count()
     page.evaluate("""()=>{const v=fixture.inbox[15];v.thread.turns.push({id:'case16-new',sender:v.email,body:'Actually, I am asking about Shell S2.'});
       v.thread.latest_customer_message_id='case16-new';v.inquiry={models:['Shell S2'],latest_message_id:'case16-new'};return load()}""")
@@ -351,11 +351,11 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     assert page.locator('.inbound-reading').inner_text()=='已读取 · 起草时未使用'
     assert editor.input_value()=='Please send the serial number.'
     serial=page.locator('#customer-profile-view .serial-field dd')
-    assert not serial.count()
+    assert serial.inner_text()=='—'
     profile='/review/threads/case03/customer-profile'
     reads=count(profile)
     page.evaluate("fixture.startLabel=fixture.calls.length;fixture.setLabel('BKX1d90123456')")
-    editor.fill('My unsaved response.');serial.wait_for(timeout=4000)
+    editor.fill('My unsaved response.');page.wait_for_function("document.querySelector('.serial-field dd')?.textContent==='BKX1d90123456'",timeout=4000)
     assert serial.inner_text()=='BKX1d90123456' and editor.input_value()=='My unsaved response.'
     assert page.locator('.inbound-reading').inner_text()=='已读取 · 起草时未使用，SN 已补入资料，请勿重复索取'
     assert page.evaluate("fixture.calls.slice(fixture.startLabel).every(c=>c.method==='GET')") and count(profile)==reads+1
@@ -384,13 +384,13 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
       const v=fixture.inbox[2];v.profile.product_summary={};v.profile.product_summary_sources={};
       v.readings[0].used_for_draft=true;return openRow('case03')
     }""")
-    page.wait_for_function("!document.querySelector('.serial-field')&&document.querySelector('.inbound-reading')?.textContent==='已读取'")
+    page.wait_for_function("document.querySelector('.serial-field dd')?.textContent==='—'&&document.querySelector('.inbound-reading')?.textContent==='已读取'")
     reads=count(profile)
     editor.fill('Keep my draft during preview.')
     page.evaluate("fixture.setLabel('BKX1z90123458')")
     page.locator('.inbound-file [data-file]').click()
     page.locator('#attachment-close').click()
-    serial.wait_for(timeout=2500)
+    page.wait_for_function("document.querySelector('.serial-field dd')?.textContent==='BKX1z90123458'",timeout=2500)
     assert serial.inner_text()=='BKX1z90123458' and count(profile)==reads+1
     assert page.locator('.inbound-reading').inner_text()=='已读取'
     assert editor.input_value()=='Keep my draft during preview.' and count('/send')==0

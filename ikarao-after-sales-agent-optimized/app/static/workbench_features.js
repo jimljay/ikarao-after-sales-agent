@@ -587,13 +587,13 @@ const factText=value=>value===undefined||value===null||String(value).trim()===''
 function resetCustomer(){
   clearTimeout(customerPollTimer);photoWatch=null;++erpReadVersion;erpBusy=false;erpError='';erpLinkEdits.clear();
   ++customerRequest;customerData=null;customerThread='';customerTurnKey='';customerReading=false;customerEditing=false;customerSaving=false;productEditBase=null;
-  for(const id of ['customer-erp','consultation-models','customer-profile-view','customer-purchase-view','customer-background-fields','customer-candidates'])$(id).innerHTML='';
+  for(const id of ['customer-erp','customer-purchase-view','customer-background-fields','customer-candidates'])$(id).innerHTML='';
   $('customer-erp').classList.add('hidden');$('profile-email').textContent='';
   $('customer-edit-form').classList.add('hidden');$('customer-profile-panel').classList.remove('editing');
   $('customer-sources').classList.add('hidden');$('customer-sources').open=false;
   for(const id of ['inquiry-pending','customer-edit','customer-edit-cancel','customer-profile-save','customer-retry'])$(id).classList.add('hidden');
   for(const key of customerKeys)$('customer-'+key).value='';
-  $('customer-profile-panel').classList.add('empty-facts');$('customer-heading').classList.add('hidden');$('customer-error').textContent='';$('customer-conflict-status').textContent='';
+  renderDeviceFields();$('customer-error').textContent='';$('customer-conflict-status').textContent='';
   $('inquiry-pending').textContent='正在识别咨询设备…';
   $('customer-auto-status').textContent='正在读取资料';$('customer-profile-panel').setAttribute('aria-busy','true');$('customer-profile-save').disabled=false;
 }
@@ -653,18 +653,22 @@ function conversationValues(){
   }
   return values;
 }
+// Placeholders belong only to the read view. Never seed the form or API with them.
+function renderDeviceFields(models=[],values={}){
+  $('customer-heading').textContent='咨询设备';
+  $('consultation-models').classList.remove('hidden');
+  $('customer-profile-view').classList.remove('hidden');
+  $('consultation-models').innerHTML=models.map(name=>'<span class="consultation-chip">'+esc(name)+'</span>').join('、')||'—';
+  $('customer-profile-view').innerHTML=customerKeys.filter(key=>key!=='product').map(key=>
+    '<div'+(key==='serial_number'?' class="serial-field"':'')+'><dt>'+fieldNames[key]+'</dt><dd class="device-value">'+esc(values[key]||'—')+'</dd></div>'
+  ).join('');
+}
 function renderCompactProduct(){
   const inquiry=currentInquiry(), models=consultationModels(), values=conversationValues();
   $('inquiry-pending').textContent=inquiry?.sn_reading_pending?'正在读取图片资料…':'正在识别咨询设备…';
   $('inquiry-pending').classList.toggle('hidden',inquiry?.resolution_status!=='pending'&&!inquiry?.sn_reading_pending);
-  const visible=customerKeys.filter(key=>key!=='product'&&textField(values[key]).trim());
-  $('customer-profile-panel').classList.toggle('empty-facts',!models.length&&!visible.length);
-  $('customer-heading').textContent='咨询设备';$('customer-heading').classList.toggle('hidden',!models.length);
-  $('consultation-models').innerHTML=models.map(name=>'<span class="consultation-chip">'+esc(name)+'</span>').join('');
-  $('customer-profile-view').innerHTML=visible.map(key=>
-    '<div'+(key==='serial_number'?' class="serial-field"':'')+'><dt>'+fieldNames[key]+'</dt><dd>'+esc(values[key])+'</dd></div>'
-  ).join('');
-  $('customer-edit').textContent=models.length||visible.length?'编辑':'补充资料';
+  renderDeviceFields(models,values);
+  $('customer-edit').textContent='编辑';
   reflectSerialReading(values.serial_number?customerData.profile.product_summary_sources.serial_number:null);
 }
 function customerEditMode(enabled){
@@ -747,9 +751,9 @@ function observePhotos(view){
   photoWatch.waiting=statuses.some(s=>s==='pending'||s==='processing');
   if(customerData&&!customerReading&&!photoWatch.busy&&!erpBusy)scheduleProfilePoll(customerRequest,customerThread);
 }
-function serialSnapshot(data){
+function deviceSnapshot(data){
   const p=data.profile,i=data.inquiry;
-  return JSON.stringify([p.product_summary?.serial_number,p.product_summary_sources?.serial_number,
+  return JSON.stringify([p.product_summary,p.product_summary_sources,
     p.ambiguous_fields?.includes('serial_number'),i?.sn_conflict,i?.sn_manual,i?.sn_reading_pending,i?.models,currentPhotoClues(data)]);
 }
 function inquiryViewKey(view){
@@ -833,7 +837,7 @@ async function reconcileErpProfile(request,thread,readVersion=erpReadVersion){
   if(value.profile?.revision<customerData.profile.revision||value.inquiry?.revision<customerData.inquiry?.revision)return false;
   if(photoWatch&&customerData.inquiry?.sn_reading_pending&&!value.inquiry?.sn_reading_pending)photoWatch.waiting=false;
   const changed=value.profile&&(value.profile.revision>customerData.profile.revision||value.inquiry?.revision>(customerData.inquiry?.revision??-1)||
-    value.inquiry?.resolution_status!==customerData.inquiry?.resolution_status||serialSnapshot(value)!==serialSnapshot(customerData));
+    value.inquiry?.resolution_status!==customerData.inquiry?.resolution_status||deviceSnapshot(value)!==deviceSnapshot(customerData));
   if(changed&&!customerEditing&&!customerSaving)customerData={...customerData,profile:value.profile,inquiry:value.inquiry,candidates:value.candidates||customerData.candidates};
   else if(changed){
     if(photoWatch)photoWatch.deferred=true;
@@ -917,9 +921,9 @@ async function loadCustomer(view,force=false){
     if(customerData?.inquiry&&value.inquiry?.revision<customerData.inquiry.revision)value.inquiry=customerData.inquiry;
     if(customerEditing||customerSaving){
       customerData={...customerData,erp:value.erp};renderErp();rememberCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');
-      const serialChanged=serialSnapshot(value)!==serialSnapshot(customerData);
-      if(serialChanged&&photoWatch)photoWatch.deferred=true;
-      if(serialChanged||value.profile.revision!==customerData.profile.revision)$('customer-error').textContent='资料已有更新，当前编辑保留；保存时将核对版本，或取消并重新载入。';
+      const deviceChanged=deviceSnapshot(value)!==deviceSnapshot(customerData);
+      if(deviceChanged&&photoWatch)photoWatch.deferred=true;
+      if(deviceChanged||value.profile.revision!==customerData.profile.revision)$('customer-error').textContent='资料已有更新，当前编辑保留；保存时将核对版本，或取消并重新载入。';
     }else{customerData=value;fillCustomer()}
     scheduleProfilePoll(request,thread);
   }catch(e){if(customerCurrent(request,thread)){$('inquiry-pending').classList.add('hidden');$('customer-auto-status').textContent=customerData?'更新失败，保留本页缓存资料':'资料暂未载入';$('customer-error').textContent=e.message;$('customer-retry').classList.remove('hidden');$('customer-profile-panel').setAttribute('aria-busy','false')}}

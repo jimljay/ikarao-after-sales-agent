@@ -300,16 +300,48 @@ class FeatureStore:
             db.execute('UPDATE rewrites SET value=? WHERE id=?',(json.dumps(value,ensure_ascii=False),identifier))
 
 
+_CHANNEL = re.compile(
+    r'(?:\b(?:purchased?|bought|ordered|backed|pledged)(?:\s+(?:it|mine|this|the|my|our|your|an?|campaign|device|unit|product|machine|speaker|ikarao|break|shell|[xs]0?[123])){0,6}'
+    r'\s+(?:from|on|via|through|during|at|directly from)\s+(?:the\s+|your\s+)?'
+    r'|\b(?:purchase|purchasing|sales)\s*(?:channel|platform)\s*[:：]?\s*'
+    r'|(?:购买渠道|购买平台|购买自|购于)\s*[:：]?\s*'
+    r'|\b(?:a |an |early |original ){0,3}backer\s+(?:of|on|through|in)\s+(?:the\s+)?)'
+    r'(Amazon|Shopify|Walmart|Costco|Ikarao(?:\.com)?|official\s*website|Indie?gogo)(?![a-z0-9_-])',re.I)
+_CUSTOMER_PHONE = re.compile(
+    r'(?:\b(?:phone|telephone|mobile|cell)(?:\s+(?:phone|number|no\.?))*|\btel|联系电话|手机号码?|电话)'
+    r'\s*(?:[:：]|\bis\b)\s*(\+?[\d(][\d .()\-]{5,}\d)',re.I)
+
+
+def _customer_contact(text,match):
+    prefix=text[text.rfind('\n',0,match.start())+1:match.start()].strip()
+    if not prefix:
+        previous=text[max(0,match.start()-120):match.start()].rstrip().split('\n')[-1].strip()
+        if re.search(r'(?i)^(?:(?:amazon|ikarao|shopify) )?(?:support|merchant|seller|customer (?:service|support)|contact us|hotline|客服|商家)[:： ]*$',previous):return False
+    prefix=re.split(r'[.!?。！？;；]',prefix)[-1].strip()
+    if re.search(r'(?i)\b(?:support|customer service|merchant|seller|store|contact us|hotline|office|fax|carrier|amazon|shopify|ikarao|service|company)\b|商家|客服|卖家',prefix):
+        return False
+    if not 7<=len(re.sub(r'\D','',match[1]))<=15 or re.fullmatch(r'\d{3}-\d{7}-\d{7}',match[1]):return False
+    return not prefix or bool(re.search(r'(?i)\b(?:my|our|contact|personal|customer|buyer|shipping)\s*$',prefix)
+                              or re.search(r'(?:^|[.,;，。；:：])\s*$',prefix)
+                              or re.search(r'(?:我的|本人|联系)$',prefix))
+
+
+def _order_token(text,m):
+    # An order-looking identifier after a serial or shipping label is not an order.
+    return not re.search(r'(?i)(?:\b(?:serial(?:\s*(?:number|no\.?))?|s\s*/?\s*n|tracking(?:\s*number)?|backer|phone|mac)|序列号|运单号|支持者)'
+                         r'[\s#:=：-]*(?:is\s*)?$',text[max(0,m.start()-65):m.start()])
+
+
 def extract_candidates(view):
     """Conservative facts with message and (when unambiguous) order provenance."""
     result=[];seen=set()
     patterns={
         'order_number':r'\b\d{3}-\d{7}-\d{7}\b|\bIKA\d{3,12}\b',
         'serial_number':r'(?:serial\s*(?:number|no\.?|#)?|\bS\s*/?\s*N|序列[号號])\s*[:：#]?\s*(?:is\s+)?([A-Z0-9][A-Z0-9-]{4,50})',
-        'phone':r'(?:phone(?:\s*number)?|telephone|tel)\s*[:：]\s*([+()\d][+()\d .-]{5,30})',
+        'phone':_CUSTOMER_PHONE,
         'address':r'(?:shipping\s*address|delivery\s*address|address)\s*[:：]\s*([^\n]{8,250})',
         'name':r'(?:full\s*name|customer\s*name)\s*[:：]\s*([^\n]{2,100})',
-        'channel':r'(?:purchased?\s*(?:from|on|via)|purchase\s*(?:channel|platform))\s*[:：]?\s*(Amazon|Shopify|Walmart|Costco|Ikarao(?:\.com)?|official\s*website)',
+        'channel':_CHANNEL,
         'product':r'\b(?:Shell\s*S[123]|Break\s*X[12]|X2A|Sparkle\s*K1|Sense\s*(?:500|Sub)|TurnUp|Prism\s*L1|MICBOX\s*PRO|M(?:27|29B?|36)|K(?:10|30|50|70|90))\b'}
     turns=[t for t in view.get('turns',[]) if not t.get('is_support') and t.get('role')!='support']
     for t in turns:
@@ -318,7 +350,7 @@ def extract_candidates(view):
         body=customer_evidence_body(t.get('body',''))
         forwarded=body.find('[Customer-provided forwarded receipt;')
         text=body+'\n'+t.get('subject','')
-        order_matches=list(re.finditer(patterns['order_number'],text,re.I))
+        order_matches=[m for m in re.finditer(patterns['order_number'],text,re.I) if _order_token(text,m)]
         order_values={m.group().upper() for m in order_matches}
         model_matches=list(re.finditer(patterns['product'],body,re.I))
         # An English word after “S/N” (e.g. “S/N attached”) is not a label
@@ -337,12 +369,24 @@ def extract_candidates(view):
         for field,pattern in patterns.items():
             # A carried-over subject can name a different device from the order
             # or SN in today's body. Consultation handles title-only products.
-            matches=serial_matches if field=='serial_number' else re.finditer(pattern,body if field=='product' else text,re.I)
+            if field=='serial_number':matches=serial_matches
+            elif field=='order_number':matches=order_matches
+            elif field in ('channel','phone'):matches=pattern.finditer(body)
+            else:matches=re.finditer(pattern,body if field=='product' else text,re.I)
             for m in matches:
                 is_forwarded=forwarded>=0 and forwarded<=m.start()<len(body)
                 if is_forwarded and field in {'name','phone','address'}:continue
                 value=(m.group(1) if m.lastindex else m.group()).strip()
                 if field=='order_number':value=value.upper()
+                if field=='phone' and (t.get('profile_file') or not _customer_contact(body,m)):continue
+                if field=='channel':
+                    # A possible future purchase or someone else's example is not this customer's channel.
+                    prefix=body[max(0,m.start()-96):m.start()]
+                    if re.search(r"(?i)\b(?:never|not|didn't|didn’t|don't|did you|if (?:i|we|you)|where (?:can|to)|how to|"
+                                 r"want to|plan to|thinking of|(?:can|could|should|would|may|will|did|do)\s+(?:i|we|you)|"
+                                 r"i (?:might|may|will|should|could)|(?:my|our|a) (?:friend|neighbor|colleague|coworker)|"
+                                 r"another (?:person|customer)|he|she|they)\s*$",prefix):continue
+                    if value.casefold() in {'indigogo','indiegogo'}:value='Indiegogo'
                 line_start=text.rfind('\n',0,m.start())+1;line_end=text.find('\n',m.start());line_end=len(text) if line_end<0 else line_end
                 line=text[line_start:line_end]
                 comparison=bool(re.search(r'\b(?:vs\.?|versus|compar\w*|consider\w*|thinking of|looking at|which|difference)\b|对比|比较|考虑|打算|哪个|区别',line,re.I))

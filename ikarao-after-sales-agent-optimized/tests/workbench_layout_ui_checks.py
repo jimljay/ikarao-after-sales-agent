@@ -61,28 +61,41 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     passed('Current scores appear only in details, excluding stale, invalid and peak-only values')
     panel=page.locator('#customer-profile-panel');view=page.locator('#customer-profile-view');erp=page.locator('#customer-erp')
     assert panel.locator('.consultation-chip').all_text_contents()==['Break X2','Shell S3']
-    assert view.locator('dt').count()==0
-    for bad in ['电话','SN','订单号','渠道','地址','@','已关联订单','资料更新时间','条购买']:
+    def check_boxes(values):
+        assert panel.locator('#customer-heading').inner_text()=='咨询设备'
+        assert view.locator('dt').all_text_contents()==['SN','渠道','订单号','电话']
+        boxes=panel.locator('.device-value:visible')
+        assert boxes.all_text_contents()==values,boxes.all_text_contents()
+        styles=boxes.evaluate_all("""items=>items.map(e=>{
+          const s=getComputedStyle(e);
+          return [s.boxShadow,s.borderRadius,s.fontSize,s.fontWeight,s.padding,s.lineHeight,s.backgroundColor];
+        })""")
+        assert len(styles)==5 and all(row==styles[0] for row in styles)
+        assert styles[0][0]!='none' and styles[0][1]=='6px' and styles[0][2]=='12px'
+        assert boxes.evaluate_all("items=>items.every(e=>e.scrollWidth<=e.clientWidth+1&&e.getBoundingClientRect().right<=innerWidth)")
+    check_boxes(['Break X2、Shell S3','—','—','—','—'])
+    for bad in ['地址','@','已关联订单','资料更新时间','条购买']:
         assert bad not in panel.inner_text(),bad
-    assert panel.bounding_box()['height']<=60
+    assert panel.bounding_box()['height']<=84
     assert page.locator('.email-body').first.bounding_box()['y']<400
     assert page.locator('#send').bounding_box()['y']<980
     assert not page.locator('.rail #manage-users,.mobile-tabs #mobile-users').count()
     shot('desktop-inline.png')
-    passed('Comparison models only, no empty fields/ERP/ownership; mail and send visible')
+    passed('Comparison models share a single box with four empty boxes; mail and send stay visible')
     page.evaluate("fixture.profiles.alpha.inquiry.models=[];document.getElementById('customer-retry').onclick()")
-    page.wait_for_function("document.getElementById('customer-edit').textContent==='补充资料'")
-    assert panel.inner_text().strip()=='补充资料'
-    assert panel.bounding_box()['height']<=32
+    loaded('alex@example.test')
+    check_boxes(['—']*5)
+    assert panel.bounding_box()['height']<=84
     shot('empty-inquiry.png')
     page.locator('#customer-edit').click()
+    assert page.locator('#customer-edit-form input').evaluate_all('els=>els.map(e=>e.value)')==['']*5
     page.locator('#customer-product').fill('Break X2、Shell S3')
     page.locator('#customer-profile-save').click()
     page.wait_for_function("document.querySelectorAll('.consultation-chip').length===2")
     assert page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body.inquiry")=={'models':['Break X2','Shell S3'],'revision':1}
     assert page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body.fields")=={}
     assert '客服更正' not in panel.inner_text() and '客服更正' in page.locator('#customer-candidates').text_content()
-    passed('All-empty state compacts to inline add; two-model correction updates inquiry only')
+    passed('All-empty state retains five boxes, never submits dashes; two-model correction updates inquiry only')
 
     # A new turn in the same conversation invalidates the previous comparison.
     page.evaluate("""()=>{
@@ -178,7 +191,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     # Never adopt an ERP field, foreign-thread field, or unconfirmed OCR as customer input.
     page.evaluate("const p=fixture.profiles.alpha.profile;Object.assign(p.product_summary,{serial_number:'UNVERIFIED-SN',order_number:'CROSS-THREAD',channel:'ERP-ONLY'});Object.assign(p.product_summary_sources,{serial_number:{thread_id:'alpha',method:'attachment_ocr',reading_status:'read',reading_reliability:'needs_review'},order_number:{thread_id:'beta',method:'customer_mail'},channel:{thread_id:'alpha',method:'lingxing_readonly'}});document.getElementById('customer-retry').onclick()")
     loaded('alex@example.test')
-    assert view.locator('dt').all_text_contents()==['电话']
+    assert view.locator('dd').all_text_contents()==['—','—','—','+1 202 555 0188']
     warning=page.locator('#customer-conflict-status')
     assert '图片中的 SN 待核对' in warning.text_content() and '待核对' not in panel.inner_text()
     assert not any(v in panel.text_content() for v in ['UNVERIFIED-SN','CROSS-THREAD','ERP-ONLY'])
@@ -219,10 +232,10 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.evaluate("openRow('beta')");loaded('blair@example.test')
     page.evaluate("fixture.pendingGet=fixture.hold('/review/threads/alpha/customer-profile');status.user.id='fresh-user';openRow('alpha')")
     page.wait_for_function('fixture.waiters.has(fixture.pendingGet)')
-    assert view.inner_text()==''
+    check_boxes(['—']*5)
     page.evaluate("openRow('beta')");loaded('blair@example.test')
     page.evaluate('fixture.release(fixture.pendingGet)');page.wait_for_timeout(70)
-    assert view.locator('dt').all_text_contents()==['SN','订单号']
+    check_boxes(['—','DEMO-B-SN','—','BETA-ONLY','—'])
     assert 'DEMO-ORDER-001' not in view.inner_text() and 'BETA-ONLY' in view.inner_text()
     assert 'DEMO-B-SN' in view.inner_text() and '客户凭证' not in view.inner_text()
     shot('customer-sn-and-order.png')
@@ -474,9 +487,9 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     sn_reply('SLX1-DEMO002',['Break X1'],sn_color='',sn_conflict=False)
     assert full.inner_text()=='SLX1-DEMO002' and chips.inner_text()=='Break X1'
     sn_reply('BKX2-DEMO003',[])
-    assert chips.inner_text()=='' and full.inner_text()=='BKX2-DEMO003'
+    assert chips.inner_text()=='—' and full.inner_text()=='BKX2-DEMO003'
     sn_reply('',[],sn_conflict=True)
-    assert 'SN 信息有冲突' in warning.text_content() and not full.count()
+    assert 'SN 信息有冲突' in warning.text_content() and full.inner_text()=='—'
     passed('Original SN field shows trusted serial without colors, codes or parser labels, keeping warnings in processing details')
     sn_reply('gds02-DEMO004',['Shell S2'],sn_color='金色',sn_conflict=False)
     assert chips.inner_text()=='Shell S2' and full.inner_text()=='gds02-DEMO004'
@@ -489,7 +502,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.evaluate("Object.assign(fixture.profiles.alpha.inquiry,{sn_conflict:true,sn_color:''})")
     page.locator('#customer-profile-save').click()
     page.wait_for_function("document.getElementById('customer-conflict-status').textContent.includes('SN 信息有冲突')")
-    assert chips.inner_text()=='Shell S3' and not full.count()
+    assert chips.inner_text()=='Shell S3' and full.inner_text()=='—'
     assert page.locator('#editor').input_value()=='Keep my unsaved reply.'
     check_clean_fields()
     saved=page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body")
@@ -505,7 +518,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.wait_for_function('fixture.waiters.has(fixture.pendingGet)')
     page.evaluate("openRow('beta')");loaded('blair@example.test')
     page.evaluate('fixture.release(fixture.pendingGet)');page.wait_for_timeout(70)
-    assert chips.inner_text()=='' and 'BETA-ONLY' in view.inner_text()
+    assert chips.inner_text()=='—' and 'BETA-ONLY' in view.inner_text()
     passed('Manual model edit keeps draft and omits derived SN fields, conflict stays in details on mobile and late profile cannot cross threads')
     # A completed image may change only the derived summary, with no draft
     # event or profile revision bump. Never require a new generation for it.
@@ -530,7 +543,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
       row.profile.product_summary_sources.serial_number={thread_id:'alpha',message_id:'demo-current',method:'attachment_ocr',
           reading_status:'read',reading_reliability:'high_confidence_ocr',attachment:'label.png'};
     }""",serial)
-    full.wait_for(timeout=6000)
+    page.wait_for_function("n=>document.querySelector('.serial-field dd')?.textContent===n",arg=serial,timeout=6000)
     assert full.inner_text()==serial and chips.inner_text()=='Ikarao Break X1'
     check_clean_fields()
     assert page.locator('.inbound-reading').inner_text()=='已读取'
@@ -561,7 +574,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     assert page.locator('#customer-serial_number').input_value()==''
     page.locator('#customer-serial_number').fill('BKX1-MANUAL001')
     page.locator('#customer-profile-save').click()
-    full.wait_for()
+    page.wait_for_function("document.querySelector('.serial-field dd')?.textContent==='BKX1-MANUAL001'")
     assert full.inner_text()=='BKX1-MANUAL001' and '客服更正' not in panel.inner_text()
     assert page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body.fields")=={'serial_number':'BKX1-MANUAL001'}
     passed('Cross-thread and ambiguous SN never populate the editor, manual correction is sent alone and remains visible')
@@ -588,7 +601,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.wait_for_function("document.getElementById('customer-error').textContent.includes('当前编辑保留')",timeout=3500)
     assert page.locator('#customer-serial_number').input_value()=='Staff entry in progress'
     page.locator('#customer-edit-cancel').click()
-    full.wait_for(timeout=3500)
+    page.wait_for_function("document.querySelector('.serial-field dd')?.textContent==='BKX1-PHOTO555'",timeout=3500)
     assert full.inner_text()=='BKX1-PHOTO555'
     passed('A reading completion while editing preserves typed SN, cancel reconciles the new profile without rewriting the draft')
     # Low-confidence image text is only returned in candidates, never promoted
@@ -600,7 +613,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
         field:'serial_number',value:'NOT-A-VERIFIED-LABEL'}];
       return document.getElementById('customer-retry').onclick()
     }""")
-    assert '图片中的 SN 待核对' not in warning.text_content() and not full.count()
+    assert '图片中的 SN 待核对' not in warning.text_content() and full.inner_text()=='—'
     page.evaluate("""()=>{
       fixture.profiles.alpha.candidates[0].message_id='demo-current';
       return document.getElementById('customer-retry').onclick()
@@ -623,7 +636,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
         reading_status:'read',reading_reliability:'needs_review',attachment:'label.png'};
     }""")
     page.wait_for_function("document.getElementById('customer-conflict-status').textContent.includes('图片中的 SN 待核对')",timeout=5000)
-    assert not page.locator('#inquiry-pending').is_visible() and not full.count()
+    assert not page.locator('#inquiry-pending').is_visible() and full.inner_text()=='—'
     assert '图片中的 SN 待核对' in warning.text_content() and '待核对' not in panel.inner_text()
     passed('Server photo repair pending resolves into a review-only source without exposing or inventing an SN')
     page.evaluate("""()=>{
@@ -648,6 +661,26 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     shot('five-fields-edit.png')
     page.locator('#customer-edit-cancel').click()
     passed('View and edit retain exactly model, complete SN, channel, order and phone without inferred color or metadata')
+    # The UI uses only scoped backend fields. A campaign rank is not an order.
+    page.evaluate("""()=>{
+      const row=fixture.profiles.alpha;
+      row.profile.product_summary={serial_number:'BKX019876543000007',channel:'Indiegogo'};
+      row.profile.product_summary_sources.channel={method:'customer_mail',thread_id:'alpha',message_id:'demo-current'};
+      row.inquiry.models=['Break X1'];row.inquiry.manual=false;
+      selected.subject='Power issue';selected.turns.at(-1).body='I joined the indigogo campaign as the 4th backer. I attached the label.';
+      showThread(selected);return document.getElementById('customer-retry').onclick()
+    }""")
+    for width in (1440,1280,900,390):
+        page.set_viewport_size({'width':width,'height':900})
+        check_boxes(['Break X1','BKX019876543000007','Indiegogo','—','—'])
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        assert panel.bounding_box()['height']<=155
+        shot('campaign-%d.png'%width)
+    page.set_viewport_size({'width':1440,'height':980})
+    page.locator('#customer-edit').click()
+    assert page.locator('#customer-edit-form input').evaluate_all('els=>els.map(e=>e.value)')==['Break X1','BKX019876543000007','Indiegogo','','']
+    page.locator('#customer-edit-cancel').click()
+    passed('Five identical boxes preserve campaign channel and full serial at four widths with no order, phone or backer rank inferred')
     exercise_learning(page,passed,shot)
     assert not errors,errors
 (out/'ui-check-results.json').write_text(json.dumps({'checks':checks,'preview':str(preview),'errors':errors},ensure_ascii=False,indent=2))

@@ -1,0 +1,98 @@
+"""Scoped product details from customer-authored text and verified document readings."""
+import json
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+from app import customer_inquiry,customer_profiles,inquiry_resolution
+from app.workbench_features import FeatureStore,extract_candidates
+
+
+class ConversationFields(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store=FeatureStore(Path(tmp.name)/'test.db','support@example.test')
+        self.buyer='sample@example.test'
+        self.view={'thread_id':'current','turns':[]}
+
+    def add(self,body,sender=None):
+        self.view['turns'].append(dict(id=str(len(self.view['turns'])),body=body,sender=sender or self.buyer))
+
+    def summary(self,models=('Break X1',),source_ids=()):
+        inquiry={'models':list(models),'source_message_ids':list(source_ids),'relevant_facts':[],
+                 'latest_message_id':self.view['turns'][-1]['id']}
+        return customer_inquiry.product_summary(self.view,self.buyer,inquiry,self.store.customer(self.buyer),self.store.mailbox,True)
+
+    async def test_campaign_misspelling_old_snapshot_and_reopen(self):
+        self.add('My Break X1 shuts down.')
+        self.add('I purchased it during the indigogo campaign as the 8th backer.')
+        self.view['attachment_readings']=[dict(message_id='1',status='read',engine='tesseract',confidence=.96,
+                filename='label.jpg',text='SN: BKX019876543210002')]
+        customer_profiles.ingest_enriched(self.view,self.store)
+        # A cached selection can omit the channel even when a recognized SN is present.
+        self.assertEqual(self.summary()[0],dict(product='Break X1',serial_number='BKX019876543210002',channel='Indiegogo'))
+        p=types.SimpleNamespace(generate_with_tools=AsyncMock(return_value=types.SimpleNamespace(raw_text=json.dumps(
+            dict(models=[dict(message_id='0',name='Break X1')],reason='same device',issue='power',fact_ids=[])))))
+        settings=types.SimpleNamespace(llm_api_key='mock',llm_model='offline',llm_provider='test')
+        for _ in range(2):
+            customer_profiles.ingest_enriched(self.view,self.store)
+            inquiry=await inquiry_resolution.resolve(self.store,self.view,self.buyer,settings,p)
+            summary,amb,sources=customer_inquiry.product_summary(self.view,self.buyer,inquiry,
+                self.store.customer(self.buyer),self.store.mailbox,True)
+            self.assertEqual(summary['channel'],'Indiegogo')
+            self.assertEqual(sources['channel']['message_id'],'1')
+            self.assertFalse(amb)
+            self.assertNotIn('order_number',summary)
+            self.assertNotIn('phone',summary)
+        p.generate_with_tools.assert_awaited_once()
+        self.assertIn('Indiegogo',p.generate_with_tools.call_args.kwargs['user_prompt'])
+
+    def test_explicit_platform_only_and_id_boundaries(self):
+        for body in ('Backed it on Indiegogo','I bought the Break X1 through INDIGOGO.',
+                     'Purchase Platform: Indiegogo','I was a backer of the Indiegogo campaign.'):
+            with self.subTest(body=body):
+                self.assertEqual([a['value'] for a in extract_candidates({'turns':[{'body':body}]}) if a['field']=='channel'],['Indiegogo'])
+        for body in ('I saw an Indiegogo campaign.', 'Can I buy on Indiegogo?', 'I never purchased on Amazon.',
+                     'My friend purchased it on Indiegogo.', 'Should I purchase it on Amazon?',
+                     'Could I purchase on Indiegogo?', 'I might purchase it on Amazon.',
+                     'SN: IKA123456','Tracking number: IKA777777','4th backer','Merchant phone: +1 555 111 2222',
+                     'Amazon support\nPhone: +1 555 111 2222','Indiegogo backer #123456'):
+            with self.subTest(body=body):
+                self.assertFalse([a for a in extract_candidates({'turns':[{'body':body}]}) if a['field'] in ('order_number','channel','phone')])
+
+    def test_history_scope_manual_alias_and_clear(self):
+        self.add('My Shell S2 purchased on Amazon. Order IKA11111','other@example.test')
+        self.add('My Break X1 purchased on Indiegogo. Order IKA22222\nMy phone number is +1 555 101 0101')
+        self.add('It still shuts down.')
+        self.assertEqual(self.summary(source_ids=['1'])[0],dict(product='Break X1',channel='Indiegogo',order_number='IKA22222',phone='+1 555 101 0101'))
+        self.assertNotIn('channel',self.summary(models=['Shell S2'],source_ids=['1'])[0])
+        current=customer_inquiry.ensure(self.store,self.view,self.buyer)
+        customer_profiles.manual_save(self.store,self.buyer,{'channel':'','order_number':'CUSTOM','phone':''},[],
+            0,'test','current',inquiry_revision=current['revision'])
+        customer_profiles.ingest(self.view,s=self.store)
+        self.assertEqual(self.summary(models=['Ikarao Break X1'],source_ids=['1'])[0],
+                         {'product':'Ikarao Break X1','order_number':'CUSTOM'})
+
+    def test_credible_receipt_only_and_no_merchant_contact(self):
+        self.add('My Break X1 is faulty.\n\nBest regards,\nPhone: +1 555 999 9999')
+        row={'message_id':'0','engine':'pdf-text','status':'read','filename':'invoice.pdf',
+             'text':'Purchase platform: Amazon\nOrder IKA45678\nPhone: +1 555 222 3333'}
+        for override in ({'thread_id':'elsewhere'},{'message_id':'other'},{'status':'failed'},{'engine':'ocr','confidence':.3}):
+            self.view['attachment_readings']=[{**row,**override}]
+            self.assertEqual(self.summary()[0],{'product':'Break X1'})
+        self.view['attachment_readings']=[row]
+        self.assertEqual(self.summary()[0],dict(product='Break X1',channel='Amazon',order_number='IKA45678'))
+        customer_profiles.ingest_enriched(self.view,self.store)
+        self.assertNotIn('phone',self.summary()[0])
+
+    def test_mismatched_attachment_and_customer_phone_in_second_sentence(self):
+        self.add('I bought my Break X1 on Amazon. My phone: +1 555 123 4545')
+        self.view['attachment_readings']=[dict(message_id='0',status='read',engine='pdf-text',
+                filename='other.pdf',text='Product: Shell S2\nOrder IKA44444\nStore phone: +1 555 900 9000')]
+        summary=self.summary()[0]
+        self.assertEqual(summary['phone'],'+1 555 123 4545')
+        self.assertEqual(summary['channel'],'Amazon')
+        self.assertNotIn('order_number',summary)

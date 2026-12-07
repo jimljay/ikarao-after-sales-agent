@@ -217,7 +217,16 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     phone_candidates=extract_candidates({**view,'turns':[{**t,'body':clean(t.get('body','')),'subject':''} for t in turns]})
     candidates.extend(c for c in phone_candidates if c['field']=='phone' and c not in candidates)
     span_ids={t.get('id') for t in span}
-    for mid in span_ids:candidates.extend(sn_device.attachment_facts(view,mid))
+    for mid in span_ids:
+        candidates.extend(sn_device.attachment_facts(view,mid))
+        # Some OCR results complete after the profile merge or have no purchase row.
+        # Read only the current sender's trusted receipt details, never receipt phones.
+        for row in sn_device.trusted_readings(view,mid):
+            if not row.get('text'):continue
+            turn={'id':mid,'body':row['text'],'profile_file':row.get('filename') or 'attachment',
+                  'profile_reading_status':'read','profile_reading_reliability':sn_device.reliability(row)}
+            candidates.extend(c for c in extract_candidates({'thread_id':view['thread_id'],'turns':[turn]})
+                              if c['field'] in {'product','channel','order_number'})
     for record in profile.get('purchases',[])+profile.get('product_clues',[]):
         candidates.extend(e for e in record.get('evidence',[]) if e.get('field')!='phone' and e.get('method')=='attachment_ocr' and e.get('reading_status')=='read' and e.get('reading_reliability') in {'text','high_confidence_ocr'} and e.get('thread_id')==view['thread_id'] and e.get('message_id') in span_ids)
     if 'relevant_facts' in inquiry:
@@ -232,7 +241,38 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
                 return False
             clues=sn_device.hints(c['value'],c['message_id'],'attachment_ocr')
             return bool(clues and sn_device.compatible(inquiry['models'][0],clues[0]['model']))
-        candidates=[c for c in candidates if (c.get('message_id'),c['field'],c['value']) in relevant or current_label(c)]
+        # Explicit details of this device remain visible when the semantic model
+        # selected only the model/SN, including snapshots saved by older parsers.
+        latest=turns[-1].get('id') if turns else None
+        cited=set(inquiry.get('source_message_ids',[]))
+        models=inquiry.get('models',[])
+        def family(name):
+            return re.sub(r'(?i)^ikarao\s+','',name.strip()).casefold()
+        device={family(name) for name in models}
+        direct=set()
+        receipt_models={}
+        for c in candidates:
+            if c['field']=='product' and c['method']=='attachment_ocr':
+                receipt_models.setdefault(c.get('message_id'),set()).add(family(c['value']))
+        for turn in turns:
+            mid=turn.get('id')
+            if not mid or mid!=latest and mid not in cited:continue
+            names={family(canonical(m[0])) for m in MODEL.finditer(clean(turn.get('body','')))}
+            if len(device)>1 or len(names)>1 or (device and names and names!=device):continue
+            if mid==latest or (device and names==device):
+                direct.add(mid)
+        def same_inquiry(c):
+            mid=c.get('message_id')
+            if c['field']=='phone':
+                return c['method']=='customer_mail' and mid in span_ids
+            return (c['field'] in {'order_number','channel'} and mid in direct
+                    and not inquiry.get('sn_conflict') and c.get('method') in {'customer_mail','attachment_ocr'})
+        def matches_receipt(c):
+            if c.get('method')!='attachment_ocr' or c['field'] not in {'order_number','channel'}:return True
+            names=receipt_models.get(c.get('message_id'),set())
+            return not names or (len(names)==1 and (not device or names==device))
+        candidates=[c for c in candidates if matches_receipt(c) and (
+                    (c.get('message_id'),c['field'],c['value']) in relevant or current_label(c) or same_inquiry(c))]
     models=inquiry.get('models',[])
     summary={'product':models[0] if len(models)==1 else ''};sources={'product':inquiry.get('source',{})}
     ambiguous=['product'] if len(models)>1 else []
@@ -250,7 +290,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
         if len(vals)==1:sources[key]=next(c for c in reversed(candidates) if c['field']==key and c['value']==vals[0])
         if len(vals)>1:ambiguous.append(key)
         source=profile.get('sources',{}).get(key,{})
-        if source.get('method')=='manual' and source.get('thread_id')==view['thread_id'] and (key=='phone' or source.get('inquiry_models')==models or key=='serial_number' and source.get('message_id')==inquiry.get('latest_message_id') and source.get('message_id')):
+        if source.get('method')=='manual' and source.get('thread_id')==view['thread_id'] and (key=='phone' or source.get('inquiry_models')==models or key in {'serial_number','channel','order_number'} and source.get('message_id')==inquiry.get('latest_message_id') and source.get('message_id')):
             summary[key]=profile.get('fields',{}).get(key,'')
             sources[key]=source
             if key in ambiguous:ambiguous.remove(key)
