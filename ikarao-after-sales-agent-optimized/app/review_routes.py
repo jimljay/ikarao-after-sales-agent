@@ -29,11 +29,15 @@ COOKIE = 'ikarao_workbench'
 _profile_owner = None
 _profile_checked = 0.0
 _read_cache = {}
-_rewrite_lock = asyncio.Lock()
+
 _selected_jobs = set()
 
 def start_selected_job(job_id):
+    key=(asyncio.get_running_loop(),job_id)
+    if key in _job_runners:return
     task=asyncio.create_task(services().run_one_job(job_id))
+    _job_runners[key]=task
+    task.add_done_callback(lambda _: _job_runners.pop(key,None))
     _selected_jobs.add(task)
     task.add_done_callback(_selected_jobs.discard)
 
@@ -53,7 +57,7 @@ def archive() -> ReviewArchive:
     if s.state_backend != 'sqlite':
         raise HTTPException(503, detail='当前历史工作台使用本机持久化数据库；云端部署前需配置独立持久化档案存储。')
     path = os.getenv('REVIEW_DB_PATH') or str(Path(s.operations_db_path).parent / 'review-history.db')
-    return ReviewArchive(path)
+    return ReviewArchive(path,s.support_email)
 
 
 def users() -> UserStore:
@@ -80,13 +84,8 @@ async def access(request: Request, response: Response):
 @contextlib.asynccontextmanager
 async def writer():
     main = services()
-    ops, owner = main.get_mailbox_operations(), uuid.uuid4().hex
-    if not await asyncio.to_thread(ops.acquire, 'mailbox-work', owner, 900):
-        raise HTTPException(409, detail='Agent 正在处理邮箱，请稍后再试。')
-    try:
+    async with main.resource_lease(['mailbox-work'],wait_seconds=0,ttl=90):
         yield
-    finally:
-        await asyncio.to_thread(ops.release, 'mailbox-work', owner)
 
 
 async def gmail(method, *args):
@@ -288,6 +287,7 @@ api = APIRouter(prefix='/review', dependencies=[Depends(access)], tags=['6 · �
 
 
 class Edit(BaseModel):
+    thread_revision: str | None = Field(default=None,pattern=r'^[a-f0-9]{64}$')
     reviewed_preview_id: str | None = Field(default=None,pattern=r'^[a-f0-9]{32}$')
     revision: str = Field(pattern=r'^[a-f0-9]{64}$')
     body: str = Field(min_length=1, max_length=200000)
@@ -532,14 +532,19 @@ def compose_edit(previous,payload,request):
 
 @api.put('/drafts/{draft_id}')
 async def edit(draft_id: str, payload: Edit, request: Request):
-    async with writer():
+    async with writer(),services().draft_create_lock(draft_id,phase='uploads',wait_seconds=0):
         previous = await gmail('read_review_draft', draft_id)
         if previous['revision'] != payload.revision:
             raise HTTPException(409, detail='草稿已修改，请刷新后再编辑。')
         # New UI edits the authored reply. Preserve the exact quoted suffix
         # server-side; never trust a browser-provided hidden history block.
         body,feature_store,options=compose_edit(previous,payload,request)
-        value = await gmail('update_review_draft', draft_id, payload.revision, body, options)
+        async with services().draft_create_lock(previous['thread_id']):
+            await require_reply_allowed(previous)
+            if previous.get('stale') or (payload.thread_revision and payload.thread_revision!=previous['thread_revision']):
+                raise HTTPException(409,detail='上一轮来信已变化，请保留当前编辑并刷新。')
+            options['expected_thread_revision']=previous['thread_revision']
+            value = await gmail('update_review_draft', draft_id, payload.revision, body, options)
         if payload.upload_ids is not None:await asyncio.to_thread(feature_store.attach,draft_id,payload.upload_ids)
         evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'],view=previous,preview_id=payload.reviewed_preview_id)
         if score_message(previous) != score_message(value):
@@ -569,14 +574,13 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
     main = services()
     main.require_gmail()
     main.require_llm()
-    if _rewrite_lock.locked():
-        raise HTTPException(409, detail='已有一封邮件正在重新起草，请等待完成。')
-    async with _rewrite_lock:
+    async with main.generation_slot('rewrite',draft_id):
         from app.feature_routes import stage
         await stage(request,'正在读取最新邮件和草稿')
         before = await gmail('read_review_draft', draft_id)
         if before['revision'] != payload.revision:
             raise HTTPException(409, detail='草稿已修改，请刷新后再起草。')
+        await require_reply_allowed(before)
         ctx = await gmail('fetch_thread_context', before['thread_id'])
         from app.mail_disposition import active
         if await asyncio.to_thread(active,before['thread_id'],ctx.get('latest_message_id')):
@@ -616,13 +620,16 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
         fresh = await gmail('read_review_draft', draft_id)
         if fresh['revision'] != before['revision'] or fresh['thread_revision'] != before['thread_revision']:
             raise HTTPException(409, detail='起草期间邮件或草稿已更新，请刷新后再处理。')
-        if await asyncio.to_thread(active,before['thread_id'],ctx.get('latest_message_id')):
-            raise HTTPException(409,detail='本封来信已标为不回复，请先撤销处置。')
-        await asyncio.to_thread(archive().save_thread, fresh)
-        preview_id = await asyncio.to_thread(archive().event, before['thread_id'], draft_id, 'generated_preview',
-                               {**result, 'preview_body':customer_body,'base_revision':before['revision'],
-                                'parent_message_id':score_message(fresh),'thread_revision':fresh['thread_revision'],
-                                'requested_language': payload.reply_language, 'actor': request.state.actor['username'],'actor_id':request.state.actor['id']})
+        async with main.draft_create_lock(before['thread_id']):
+            await require_reply_allowed(fresh)
+            if await asyncio.to_thread(active,before['thread_id'],ctx.get('latest_message_id')):
+                raise HTTPException(409,detail='本封来信已标为不回复，请先撤销处置。')
+            await asyncio.to_thread(main.verify_leases)
+            await asyncio.to_thread(archive().save_thread, fresh)
+            preview_id = await asyncio.to_thread(archive().event, before['thread_id'], draft_id, 'generated_preview',
+                                   {**result, 'preview_body':customer_body,'base_revision':before['revision'],
+                                    'parent_message_id':score_message(fresh),'thread_revision':fresh['thread_revision'],
+                                    'requested_language': payload.reply_language, 'actor': request.state.actor['username'],'actor_id':request.state.actor['id']})
         return {'body': customer_body, 'reviewed_preview_id':preview_id, 'internal_summary': result.get('internal_summary', ''),
                 'revision': before['revision'], **review_quality({**fresh, 'body': customer_body},payload.reply_language),
                 'saved': False, 'attachment_readings':result.get('attachment_readings',[]),
@@ -632,9 +639,9 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
 
 async def require_reply_allowed(view):
     from app.mail_disposition import active
-    mid=(view.get('turns') or [{}])[-1].get('id')
+    mid=view.get('latest_customer_message_id') or (view.get('turns') or [{}])[-1].get('id')
     if await asyncio.to_thread(active,view.get('thread_id'),mid):
-        raise HTTPException(409,detail='本封客户来信已标为不回复，请先撤销处置。')
+        raise HTTPException(409,detail='本封客户来信已标为不回复，请先撤销处置。',headers={'X-Reply-State':'no_reply'})
 
 
 def require_send():
@@ -642,13 +649,38 @@ def require_send():
         raise HTTPException(403, detail='当前实例未开启人工发送，请使用本机工作台启动脚本。')
 
 
+def send_error(state, detail=None, status=409):
+    messages={'unknown':'Gmail 发送结果待核查，请勿重复发送。','sending':'正在发送，请勿重复确认。',
+              'sent':'该草稿已发送。','expired':'发送预览已过期，请重新预览。',
+              'changed':'预览或草稿已经变化，请重新审核。','blocked':'发送前检查未通过，请重新预览。',
+              'forbidden':'请使用当前账号重新预览并确认发送。'}
+    return HTTPException(status,detail=detail or messages.get(state,messages['changed']),headers={'X-Send-State':state})
+
+
+@api.get('/drafts/{draft_id}/send-status')
+async def send_status(draft_id: str, request: Request):
+    main=services()
+    mailbox,ops=main.get_settings().support_email,main.get_operations()
+    state=await asyncio.to_thread(ops.human_send_status,mailbox,draft_id,request.state.actor['id'])
+    if state['state']=='unknown':
+        row=await asyncio.to_thread(ops.get,ops._send_key(mailbox,draft_id))
+        if row and row.get('delivery_id') and row.get('thread_id'):
+            try:
+                receipt=await gmail('check_sent_marker',row['thread_id'],row['delivery_id'])
+                if isinstance(receipt,dict) and receipt.get('message_id') and receipt.get('thread_id')==row['thread_id']:
+                    return {'state':'sent','receipt':receipt,'verified_readonly':True}
+            except HTTPException:
+                pass
+    return state
+
+
 @api.post('/drafts/{draft_id}/prepare-send')
 async def prepare(draft_id: str, payload: Prepare, request: Request):
     require_send()
-    async with writer():
+    async with writer(),services().draft_create_lock(draft_id,phase='uploads',wait_seconds=0):
         previous=await gmail('read_review_draft',draft_id)
         if previous['revision']!=payload.revision or previous['thread_revision']!=payload.thread_revision:
-            raise HTTPException(409,detail='草稿或对话已修改，请刷新后审核。')
+            raise send_error('changed')
         if payload.body is None:
             if await asyncio.to_thread(archive().legacy_preview,previous) is not None:
                 raise HTTPException(409,detail='已识别旧机器占位草稿，请先查看新回复或填写正文再预览。')
@@ -663,9 +695,9 @@ async def prepare(draft_id: str, payload: Prepare, request: Request):
         await require_reply_allowed(view)
         main = services()
         approval = await asyncio.to_thread(main.get_operations().prepare_human_send,
-            main.get_settings().support_email, draft_id, payload.revision, payload.thread_revision,True)
+            main.get_settings().support_email, draft_id, payload.revision, payload.thread_revision,True,request.state.actor['id'])
         if not approval:
-            raise HTTPException(409, detail='这份草稿已发送或发送结果尚待确认，请先核查发送记录。')
+            raise send_error((await asyncio.to_thread(main.get_operations().human_send_status,main.get_settings().support_email,draft_id))['state'])
         await asyncio.to_thread(users().bind_approval, approval['token'], request.state.actor['id'])
         from app.feature_routes import store
         await asyncio.to_thread(store().put_preview,approval['token'],draft_id,request.state.actor['id'],snapshot,payload.upload_ids,approval['expires_at'])
@@ -677,13 +709,14 @@ async def prepare(draft_id: str, payload: Prepare, request: Request):
 async def send(draft_id: str, payload: Confirm, request: Request):
     require_send()
     if not await asyncio.to_thread(users().owns_approval, payload.token, request.state.actor['id']):
-        raise HTTPException(409, detail='请使用当前账号重新预览并确认发送。')
+        raise send_error('forbidden')
     main = services()
     mailbox, ops = main.get_settings().support_email, main.get_operations()
-    async with writer():
-        approval = await asyncio.to_thread(ops.claim_human_send, mailbox, draft_id, payload.token)
+    async with writer(),services().draft_create_lock(draft_id,phase='uploads',wait_seconds=0):
+        approval = await asyncio.to_thread(ops.claim_human_send, mailbox, draft_id, payload.token,request.state.actor['id'])
         if not approval:
-            raise HTTPException(409, detail='发送确认已过期、已使用或结果待核查。请先刷新记录，勿重复发送。')
+            state=await asyncio.to_thread(ops.human_send_status,mailbox,draft_id,request.state.actor['id'],payload.token)
+            raise send_error(state['state'] if state['state'] not in ('idle','ready') else 'changed')
         if approval['state'] == 'sent':
             return {'status': 'sent', 'receipt': approval['receipt'], 'duplicate_click': True}
         # Validation errors are known to occur before a Gmail write.
@@ -695,34 +728,51 @@ async def send(draft_id: str, payload: Confirm, request: Request):
             intent=conflict(feature_store().preview,payload.token,draft_id,request.state.actor['id'])
             fresh=await gmail('read_review_draft',draft_id)
             if fresh['revision']!=source_revision or fresh['thread_revision']!=approval['thread_revision'] or fresh['stale']:
-                raise HTTPException(409,detail='预览后邮件或草稿已有变化，已停止发送，请重新审核。')
+                raise send_error('changed')
             if intent['upload_ids'] is not None:
                 conflict(feature_store().upload_plan,draft_id,intent['upload_ids'],request.state.actor['id'],str(request.base_url))
             from app.review_mail import validate_view
             view=validate_view(intent['view'])
             if intent.get('body_format')!='editable-v1':
                 raise HTTPException(409,detail='签名规则已更新，请重新预览后发送。')
-        except BaseException:
+        except BaseException as exc:
             await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'blocked')
-            raise
-        sending=False
+            if isinstance(exc,asyncio.CancelledError):raise
+            if isinstance(exc,HTTPException) and (exc.headers or {}).get('X-Send-State'):raise
+            detail=exc.detail if isinstance(exc,HTTPException) else str(exc) if isinstance(exc,ReviewConflict) else None
+            raise send_error('blocked',detail) from None
+        from app.review_mail import send_boundary
+        def dispatch(thread_id,marker):
+            main.verify_leases()
+            if not ops.dispatch_human_send(mailbox,draft_id,payload.token,thread_id,marker):
+                return False
+            feature_store().activate_selection(draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
+            return True
+        boundary={'phase':'checking','dispatch':dispatch}
+        handle=send_boundary.set(boundary)
         try:
             async with main.draft_create_lock(view['thread_id']):
                 await require_reply_allowed(view)
-                # Links/pixel become usable only at this authenticated final click.
-                await asyncio.to_thread(feature_store().activate_selection,draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
-                sending=True
-                receipt = await gmail('send_review_snapshot',draft_id,source_revision,approval['thread_revision'],intent['raw'])
-        except BaseException:
-            await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'unknown' if sending else 'blocked')
-            if not sending:
-                raise
-            # A timeout can happen after Gmail accepted the send. Never auto-retry.
-            raise HTTPException(502, detail='发送结果未确认。请先到 Gmail 已发送中核查；系统已阻止重复发送此草稿。')
+                await main.verify_mailbox()
+                # An opaque transport must be treated conservatively. The Gmail
+                # adapter resets this before its own final read and MIME checks.
+                receipt=await main.gmail_call('send_review_snapshot',draft_id,source_revision,approval['thread_revision'],intent['raw'])
+        except BaseException as exc:
+            dispatched=boundary['phase']=='dispatch' or (boundary['phase']=='adapter' and not isinstance(exc,ReviewConflict))
+            await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'unknown' if dispatched else 'blocked')
+            if isinstance(exc,asyncio.CancelledError):raise
+            if not dispatched:
+                detail=exc.detail if isinstance(exc,HTTPException) else str(exc) if isinstance(exc,ReviewConflict) else None
+                raise send_error('blocked',detail) from None
+            raise send_error('unknown',status=502) from None
+        finally:
+            send_boundary.reset(handle)
         # If persistence fails after a successful send, the pre-existing sending
         # record still blocks retries. Never convert a known success into a retry.
         try:
             await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'sent', receipt)
+            if boundary['phase']=='adapter':
+                await asyncio.to_thread(feature_store().activate_selection,draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
             await asyncio.to_thread(feature_store().discard_preview,payload.token,request.state.actor['id'])
             if intent['upload_ids'] is not None:await asyncio.to_thread(feature_store().attach,draft_id,intent['upload_ids'])
             if view.get('tracking_enabled'):await asyncio.to_thread(feature_store().activate,draft_id,receipt.get('message_id',''))
@@ -930,6 +980,82 @@ async def attachment_preview(thread_id: str, message_id: str, index: int, page: 
     return result
 
 
+# Only in-flight reads are shared. No successful response is a write permit.
+_draft_reads = {}
+_job_runners = {}
+
+
+async def _read_current_draft(tid,parent,mid,hint):
+    if hint:
+        try:
+            fresh=await gmail('read_review_draft',hint['draft_id'])
+        except HTTPException as exc:
+            if exc.status_code!=404:raise
+        else:
+            # Older adapters may provide no parent metadata. Such a result
+            # cannot authorize anything; ask the exact thread+parent lookup.
+            if 'parent_rfc_id' not in fresh and 'latest_rfc_id' not in fresh:
+                fresh=None
+            if fresh is not None and (fresh.get('thread_id')!=tid or fresh.get('id')!=hint['draft_id']
+                    or fresh.get('stale') or score_message(fresh)!=mid
+                    or fresh.get('parent_rfc_id',fresh.get('latest_rfc_id'))!=parent):
+                raise HTTPException(409,detail='草稿归属或来信版本已变化，请刷新会话。')
+            if fresh is not None:return fresh
+    found=await gmail('find_workbench_draft',tid,parent)
+    if found:
+        if (found.get('thread_id')!=tid or found.get('stale') or
+                (found.get('parent_rfc_id') is not None and found['parent_rfc_id']!=parent) or
+                ((found.get('turns') or [{}])[-1].get('id') and score_message(found)!=mid)):
+            raise HTTPException(409,detail='草稿对应的客户来信已经变化。')
+    return found
+
+
+def draft_lookup(tid,parent,mid,hint):
+    key=(asyncio.get_running_loop(),services().get_gmail_client(),services().get_settings().support_email,tid,parent,mid)
+    task=_draft_reads.get(key)
+    if not task or task.done():
+        task=asyncio.create_task(_read_current_draft(tid,parent,mid,hint))
+        _draft_reads[key]=task
+        def clear(done):
+            if _draft_reads.get(key) is done:_draft_reads.pop(key,None)
+            if not done.cancelled():done.exception()
+        task.add_done_callback(clear)
+    return task
+
+
+@api.get('/threads/{thread_id}/verified-draft')
+async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_length=256)):
+    from app.mail_sync import store
+    from app.mail_disposition import active
+    mirror=store()
+    view=await asyncio.to_thread(mirror.get,thread_id) or await gmail('read_review_thread',thread_id)
+    parent=view.get('latest_rfc_id')
+    if not parent or score_message(view)!=message_id:
+        raise HTTPException(409,detail='来信已有变化，请刷新。')
+    if await asyncio.to_thread(active,thread_id,message_id):return {'status':'no_reply'}
+    hint=await asyncio.to_thread(archive().draft_hint,thread_id,message_id)
+    found=await asyncio.shield(draft_lookup(thread_id,parent,message_id,hint))
+    latest=await asyncio.to_thread(mirror.get,thread_id)
+    if latest and score_message(latest)!=message_id:raise HTTPException(409,detail='该线程已有新来信。')
+    if await asyncio.to_thread(active,thread_id,message_id):return {'status':'no_reply'}
+    if not found:
+        if hint:await asyncio.to_thread(archive().forget_hint,thread_id,message_id,hint['draft_id'])
+        return {'status':'missing'}
+    saved=await draft_details(found)
+    if saved.get('legacy_machine_placeholder') and not saved.get('reply_body'):return {'status':'missing'}
+    return {'status':'ready','draft':saved}
+
+
+class VisibleThreads(BaseModel):
+    thread_ids:list[Annotated[str,Field(min_length=1,max_length=256)]]=Field(max_length=100)
+
+
+@api.post('/mailbox/visible')
+async def visible_threads(payload:VisibleThreads):
+    from app.mail_sync import store
+    return await asyncio.to_thread(store().visible,list(dict.fromkeys(payload.thread_ids)))
+
+
 @api.post('/threads/{thread_id}/prepare-reply')
 async def prepare_reply(thread_id: str, payload: AutoDraftConsent):
     if not thread_id.strip() or len(thread_id) > 128:
@@ -974,21 +1100,23 @@ async def prepare_reply(thread_id: str, payload: AutoDraftConsent):
         raise HTTPException(409,detail='无法核对最新来信，请刷新后再试。')
     first = first_reply(view,payload.reply_language)
     # Bound the lookup so a slow Gmail read cannot hold the composer.
-    lookup = asyncio.create_task(gmail('find_workbench_draft',thread_id,parent))
-    lookup.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+    hint=await asyncio.to_thread(archive().draft_hint,thread_id,turns[-1]['id'])
+    lookup=draft_lookup(thread_id,parent,turns[-1]['id'],hint)
     done,_=await asyncio.wait({lookup},timeout=.85)
     if done and not lookup.exception() and (existing:=lookup.result()):
         saved=await draft_details(existing,payload.reply_language)
         if not saved.get('legacy_machine_placeholder') or saved.get('reply_body'):
             return await asyncio.to_thread(current_disposition) or {'status':'ready','draft':saved}
-    if not done or lookup.exception():
-        saved=await asyncio.to_thread(archive().saved_reply,thread_id,first['message_id'])
-        if saved:
-            from app.reply_quality import mismatched_generated_language
-            first.update(body=saved,source='last_saved',language_mismatch=mismatched_generated_language(saved,first['language']))
+    if done and lookup.exception():
+        # Read errors are not evidence of absence. No job or blind retry.
+        raise lookup.exception()
     preparing={'status':'preparing','thread':view,'provisional':first,'job_id':None}
     if blocked:=await asyncio.to_thread(current_disposition):
         return blocked
+    if not done and hint:
+        from app.reply_quality import mismatched_generated_language
+        first.update(hint,language_mismatch=mismatched_generated_language(hint['body'],first['language']))
+        return {**preparing,'verification_required':True}
     if not main.get_settings().llm_api_key:
         return {**preparing,'reason':'model_unavailable'}
     # Selection explicitly authorizes this one thread, including an old pending

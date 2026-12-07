@@ -23,7 +23,7 @@ from app.workbench_features import FeatureStore, FeatureConflict, MAX_UPLOAD, LI
 router=APIRouter(prefix='/review',dependencies=[Depends(review.access)],tags=['工作台扩展'])
 public=APIRouter(prefix='/review/public')
 tasks=set()
-job_lock=asyncio.Lock()
+
 
 
 def store():
@@ -59,11 +59,20 @@ async def discard_send_preview(token:str,request:Request):
     return {'discarded':True}
 
 
+async def note_supplement(thread_id,view,did):
+    from app.mail_sync import store as mirror
+    parent=(view.get('turns') or [{}])[-1].get('id')
+    try:await asyncio.to_thread(mirror().note_supplement,thread_id,parent,did)
+    except Exception:
+        # A mirror failure after Gmail accepted the write must not cause a retry.
+        review.logger.warning('Supplement summary deferred to mailbox sync')
+
+
 @router.post('/threads/{thread_id}/supplement')
 async def supplement(thread_id:str,payload:review.AutoDraftConsent):
     if not thread_id.strip() or len(thread_id)>128:raise HTTPException(422,detail='无效邮件线程。')
     review.services().require_gmail()
-    async with review.writer():
+    async with review.writer(),review.services().draft_create_lock(thread_id):
         view=await review.gmail('read_review_thread',thread_id)
         if not view.get('turns') or not view['turns'][-1].get('is_support'):
             raise HTTPException(409,detail='客户已有新来信，请到未回复页面处理。')
@@ -72,9 +81,13 @@ async def supplement(thread_id:str,payload:review.AutoDraftConsent):
             try:value=await review.gmail('read_review_draft',known)
             except HTTPException as exc:
                 if exc.status_code!=404:raise
-            if value and (value.get('stale') or value['thread_revision']!=view['thread_revision']):value=None
+            if value and (value.get('id')!=known or value.get('thread_id')!=thread_id or value.get('stale')
+                    or value.get('parent_rfc_id',view.get('latest_rfc_id'))!=view.get('latest_rfc_id')
+                    or value['thread_revision']!=view['thread_revision']):
+                raise HTTPException(409,detail='补充草稿归属或版本发生变化，请刷新。')
         if value is None:value=await review.gmail('prepare_manual_supplement',thread_id)
         store().supplement(thread_id,value['thread_revision'],value['id'])
+        await note_supplement(thread_id,view,value['id'])
     return {'draft':await review.draft_details(value)}
 
 
@@ -174,6 +187,51 @@ async def colleagues():
     return {'users':[{k:u[k] for k in ('id','name','active')} for u in review.users().users() if u['active']]}
 
 
+class Presence(BaseModel):
+    release:bool=False
+
+
+@router.put('/threads/{thread_id}/messages/{message_id}/presence')
+async def presence(thread_id:str,message_id:str,payload:Presence,request:Request):
+    import hashlib
+    main=review.services()
+    ops=main.get_operations()
+    if not thread_id or not message_id or max(len(thread_id),len(message_id))>128:
+        raise HTTPException(422,detail='无效邮件标识。')
+    key='presence:'+hashlib.sha256(('\0'.join((main.get_settings().support_email,thread_id,message_id))).encode()).hexdigest()
+    uid=actor(request)
+    def update(old):
+        now=time.time()
+        if old and old['expires_at']>now and old['owner']!=uid:
+            return None,dict(busy=True,expires_at=old['expires_at'])
+        expiry=0 if payload.release else now+90
+        return dict(kind='presence',owner=uid,expires_at=expiry),dict(busy=False,expires_at=expiry)
+    return await asyncio.to_thread(ops._atomic,key,update)
+
+
+def staged(s,draft_id,uid):
+    items=[]
+    for r in s.upload_rows(draft_id):
+        if r['attached'] or r['active'] or r['actor']!=uid or not (s.folder/r['id']).is_file():continue
+        try:mode=s.upload_plan(draft_id,[r['id']],uid,'')[0]['mode']
+        except FeatureConflict:continue
+        items.append({**{k:r[k] for k in ('id','filename','mime','size')},'mode':mode})
+    return items
+
+
+@router.get('/drafts/{draft_id}/staged-uploads')
+async def staged_uploads(draft_id:str,request:Request):
+    return {'items':await asyncio.to_thread(staged,store(),draft_id,actor(request))}
+
+
+def delete_private_file(s,row):
+    with s.db() as db:
+        deleted=db.execute('DELETE FROM uploads WHERE mailbox=? AND draft_id=? AND id=? AND actor=? AND attached=0 AND active=0',
+                           (s.mailbox,row['draft_id'],row['id'],row['actor'])).rowcount
+    if deleted:(s.folder/row['id']).unlink(missing_ok=True)
+    return bool(deleted)
+
+
 @router.get('/drafts/{draft_id}/composer')
 async def composer(draft_id:str,request:Request):
     view=await review.gmail('read_review_draft',draft_id)
@@ -181,7 +239,7 @@ async def composer(draft_id:str,request:Request):
     saved_ids=set(view.get('managed_upload_ids',[]))
     # Merely opening a draft never restores abandoned, unsaved uploads.
     rows=[r for r in s.uploads(draft_id,actor(request)) if r['id'] in saved_ids]
-    return {'uploads':rows,
+    return {'uploads':rows,'staged_uploads':await asyncio.to_thread(staged,s,draft_id,actor(request)),
             'tracking':view.get('tracking_enabled',False) if view.get('composer_saved') else prefs.get('tracking_default',s.settings('*').get('tracking_default',True)),
             'tracking_status':s.tracking_status(draft_id)}
 
@@ -197,11 +255,15 @@ async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,ma
     if ext not in allowed:raise HTTPException(422,detail='暂不支持这种文件格式。')
     # Expire abandoned staging files. Sent links retain their full retention period.
     with s.db() as db:
-        stale=list(db.execute('SELECT id FROM uploads WHERE mailbox=? AND attached=0 AND active=0 AND created<?',
+        stale=list(db.execute('SELECT id,draft_id,actor FROM uploads WHERE mailbox=? AND attached=0 AND active=0 AND created<? LIMIT 20',
                               (s.mailbox,time.time()-86400)))
-        for row in stale:
-            (s.folder/row['id']).unlink(missing_ok=True)
-            db.execute('DELETE FROM uploads WHERE id=?',(row['id'],))
+    for row in stale:
+        try:
+            async with review.services().draft_create_lock(row['draft_id'],phase='uploads',wait_seconds=0):
+                await asyncio.to_thread(delete_private_file,s,row)
+        except HTTPException as exc:
+            if exc.status_code!=409:raise
+    with s.db() as db:
         usage=db.execute('SELECT COALESCE(SUM(size),0),COUNT(*) FROM uploads WHERE mailbox=? AND draft_id=? AND (attached=1 OR actor=?)',
                          (s.mailbox,draft_id,uid)).fetchone()
     if usage[1]>=20:raise HTTPException(413,detail='每封最多 20 个附件。')
@@ -272,10 +334,8 @@ async def discard_staged_file(identifier:str,request:Request):
     # Saved attachments remain until an explicit draft save removes them.
     if row['attached'] or row['active']:return {'removed':False}
     if row['actor']!=actor(request):raise HTTPException(403)
-    with s.db() as db:
-        db.execute('DELETE FROM uploads WHERE id=? AND attached=0 AND active=0',(identifier,))
-    (s.folder/identifier).unlink(missing_ok=True)
-    return {'removed':True}
+    async with review.services().draft_create_lock(row['draft_id'],phase='uploads',wait_seconds=0):
+        return {'removed':await asyncio.to_thread(delete_private_file,s,row)}
 
 
 def download(s,row):
@@ -497,10 +557,11 @@ async def stage(request,text):
 async def run_job(identifier,payload,actor_data,kind,target):
     request=SimpleNamespace(state=SimpleNamespace(actor=actor_data,rewrite_job=identifier))
     try:
-        async with job_lock:
-            async with asyncio.timeout(660):
-                if kind=='rewrite':result=await review.rewrite(target,payload,request)
-                else:result=await generate_followup(target,request,payload.reply_language)
+        async with asyncio.timeout(660):
+            if kind=='rewrite':result=await review.rewrite(target,payload,request)
+            else:
+                async with review.services().generation_slot('followup',target):
+                    result=await generate_followup(target,request,payload.reply_language,store().job(identifier)['revision'])
         store().update_job(identifier,status='complete',stage='草稿已生成，等待人工确认',result=result)
     except BaseException as exc:
         detail=exc.detail if isinstance(exc,HTTPException) else review.services().safe_error(exc)
@@ -522,15 +583,16 @@ async def rewrite_job(draft_id:str,payload:review.Rewrite,request:Request):
 
 
 @router.get('/rewrite-jobs/{identifier}')
-async def job_status(identifier:str):
+async def job_status(identifier:str,request:Request=None):
     value=store().job(identifier)
-    if not value:raise HTTPException(404,detail='任务不存在。')
+    if not value or (request is not None and value.get('actor')!=actor(request)):raise HTTPException(404,detail='任务不存在。')
     return {k:v for k,v in value.items() if k not in {'boot','actor'}}
 
 
-async def generate_followup(thread_id,request,requested_language='auto'):
+async def generate_followup(thread_id,request,requested_language='auto',expected_revision=None):
     await stage(request,'正在读取完整邮件线程')
     view=await review.gmail('read_review_thread',thread_id)
+    if expected_revision and view['thread_revision']!=expected_revision:raise HTTPException(409,detail='会话已变化，请重新处理。')
     from app.customer_history import identity
     from app.email_parser import thread_notice
     if thread_notice(view):
@@ -555,13 +617,14 @@ async def generate_followup(thread_id,request,requested_language='auto'):
     body=re.sub(r'^\s*\[INTERNAL NOTE:.*?\]\s*\n\s*---\s*\n','',result.get('draft_reply',''),count=1,flags=re.S)
     if result.get('processing_error') or review.draft_readiness_error(body,reply_language):
         raise HTTPException(502,detail='模型未生成完整跟进回复，未创建草稿。')
-    async with review.writer():
+    async with review.writer(),review.services().draft_create_lock(thread_id):
         fresh=await review.gmail('read_review_thread',thread_id)
         if fresh['thread_revision']!=view['thread_revision']:raise HTTPException(409,detail='期间客户有新回复，请刷新后处理。')
         existing=await review.gmail('find_workbench_draft',thread_id,fresh['latest_rfc_id'])
         if existing:raise HTTPException(409,detail='该线程已有跟进草稿，请先处理现有草稿。')
         draft_id=await review.gmail('create_thread_draft_and_label',thread_id,email,fresh.get('subject',''),fresh['latest_rfc_id'],body,'AI-Draft-Ready',*([True] if any(r.get('status')!='read' for r in context.get('attachment_readings',[])) else []))
         value=await review.gmail('read_review_draft',draft_id)
+        await note_supplement(thread_id,fresh,draft_id)
         await asyncio.to_thread(review.archive().save_thread,value)
         await asyncio.to_thread(review.archive().event,thread_id,draft_id,'generated',{**result,'actor':request.state.actor['username']})
     return {'draft':await review.draft_details(value)}
@@ -572,6 +635,30 @@ async def followup_draft(thread_id:str,payload:review.AutoDraftConsent,request:R
     review.services().require_llm();review.services().require_gmail()
     if len(thread_id)>128:raise HTTPException(422)
     view=await review.gmail('read_review_thread',thread_id)
-    job,created=store().new_job('followup:'+thread_id,view['thread_revision'],actor(request),'followup',payload.reply_language)
+    s=store()
+    identity=('followup:'+thread_id,view['thread_revision'],actor(request),'followup',payload.reply_language)
+    job,created=s.new_job(*identity)
+    if not created and job['status']=='complete':
+        old=(job.get('result') or {}).get('draft') or {}
+        did=old.get('id')
+        if not did or old.get('thread_id')!=thread_id:
+            raise HTTPException(409,detail='无法核对原跟进草稿，请检查当前对话。')
+        try:
+            fresh=await review.gmail('read_review_draft',did)
+        except HTTPException as exc:
+            if exc.status_code!=404:raise
+            # Only this completed record is retired. The transactional dedupe
+            # in new_job elects exactly one replacement creator across workers.
+            s.retire_followup(job['id'],did)
+            job,created=s.new_job(*identity)
+        else:
+            if (fresh.get('id')!=did or fresh.get('thread_id')!=thread_id or fresh.get('stale')
+                    or not view.get('latest_rfc_id') or fresh.get('parent_rfc_id')!=view['latest_rfc_id']
+                    or fresh.get('thread_revision')!=view['thread_revision']
+                    or not (view.get('turns') or [{}])[-1].get('is_support')):
+                raise HTTPException(409,detail='跟进草稿或父邮件已变化，请刷新。')
+            current=await review.draft_details(fresh)
+            if not s.refresh_followup(job['id'],did,current):
+                raise HTTPException(409,detail='跟进草稿已发生变化。')
     if created:launch_job(job,payload,request.state.actor,'followup',thread_id)
     return {'id':job['id'],'status':job['status'],'stage':job['stage']}

@@ -455,6 +455,15 @@ class GmailServiceClient:
         from app.review_mail import prepare_snapshot
         return prepare_snapshot(self,draft_id,revision,thread_revision,body,options)
 
+    def check_sent_marker(self,thread_id,marker):
+        thread=self.service.users().threads().get(userId='me',id=thread_id,format='metadata',
+            metadataHeaders=['X-Ikarao-Delivery']).execute()
+        for m in thread.get('messages',[]):
+            if 'SENT' in m.get('labelIds',[]) and m.get('threadId')==thread_id and any(
+                    h.get('name','').lower()=='x-ikarao-delivery' and h.get('value','').strip()==marker
+                    for h in m.get('payload',{}).get('headers',[])):
+                return {'message_id':m['id'],'thread_id':thread_id}
+
     def send_review_snapshot(self,draft_id,revision,thread_revision,raw):
         from app.review_mail import send_snapshot
         return send_snapshot(self,draft_id,revision,thread_revision,raw)

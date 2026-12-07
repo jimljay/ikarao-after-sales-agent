@@ -16,6 +16,7 @@ function bootFastInbox(){
     const url=new URL(path,'http://fixture.test'),route=url.pathname,method=opt.method||'GET',body=JSON.parse(opt.body||'{}');
     const tid=route.match(/(?:threads\/|drafts\/d-)(case\d+)/)?.[1],entry=inbox.find(v=>v.thread.thread_id===tid);
     let result,code=200;
+    if(route.endsWith('/presence')||route.endsWith('/staged-uploads'))return originalFetch(path,opt);
     if(route==='/review/mailbox'){
       const q=(url.searchParams.get('q')||'').toLowerCase();
       const state=url.searchParams.get('state');

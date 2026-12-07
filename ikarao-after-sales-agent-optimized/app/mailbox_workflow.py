@@ -44,7 +44,9 @@ def classify_thread(thread: dict, mailbox: str) -> dict | None:
     available = any(d.get('x-ikarao-draft-source') == 'agent-v1'
                     and parent and parent in (d.get('in-reply-to', '')+' '+d.get('references', '')).split()
                     for d in drafts)
-    return {'id': thread['id'], 'thread_id': thread['id'], 'reply_state': 'replied' if answered else 'pending',
+    sent_parent=replies[-1][2].get('message-id','').strip() if answered else ''
+    supplement=bool(sent_parent and any(d.get('in-reply-to','').strip()==sent_parent for d in drafts))
+    return {'has_supplement_draft':supplement,'id': thread['id'], 'thread_id': thread['id'], 'reply_state': 'replied' if answered else 'pending',
             'subject': headers.get('subject') or '（无主题）', 'sender': headers.get('from', ''),
             'customer': headers.get('from', ''), 'date': headers.get('date', ''),
             'latest_customer_message_id': message['id'], 'has_agent_draft': available,
@@ -101,15 +103,34 @@ def find_agent_draft(client, thread_id: str, rfc_id: str) -> dict | None:
     if not ids:
         return None
     ids=manual_ids or processed_ids or ids
+    # The message id changes on draft edit. Use it to invalidate a cached
+    # draft-id mapping before taking the expensive list fallback.
+    from app.review_mail import ReviewConflict
+    idx=vars(client).setdefault('_draft_id_by_message',{})
+    key=(client.support_email.lower(),thread_id,rfc_id)
+    previous=idx.get(key)
+    def verified(did):
+        current=read_draft(client,did)
+        if (current.get('id')!=did or current.get('thread_id')!=thread_id or current.get('stale')
+                or current.get('parent_rfc_id')!=rfc_id):
+            raise ReviewConflict('Gmail 草稿与当前父邮件不一致，请刷新。')
+        return current
+    if previous and previous[0] in ids:
+        try:return verified(previous[1])
+        except Exception as exc:
+            if getattr(getattr(exc,'resp',None),'status',None)!=404:raise
+            idx.pop(key,None)
     token = ''
     for _ in range(20):
         result = client.service.users().drafts().list(userId='me', maxResults=500, pageToken=token or None).execute()
         for draft in result.get('drafts', []):
-            if draft.get('message', {}).get('id') in ids:
-                view = read_draft(client, draft['id'])
-                if not view['stale']:
-                    return view
+            mid=draft.get('message',{}).get('id')
+            if mid not in ids:continue
+            view=verified(draft['id'])
+            if len(idx)>=1024:idx.pop(next(iter(idx)))
+            idx[key]=(mid,draft['id'])
+            return view
         token = result.get('nextPageToken', '')
-        if not token:
-            break
-    return None
+        if not token:break
+    # Positive thread metadata + missing mapping is not a verified absence.
+    raise ReviewConflict('已发现草稿，暂时无法核对 Gmail 草稿编号，请稍后刷新。')

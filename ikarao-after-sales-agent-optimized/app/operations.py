@@ -146,6 +146,14 @@ class OperationsStore:
             return {"kind": "lease", "owner": owner, "until": now + ttl}, True
         return self._atomic("lease:" + key, update)
 
+    def renew_lease(self,key,owner,ttl):
+        def update(old):
+            now=time.time()
+            if not old or old.get('owner')!=owner or old.get('until',0)<=now:
+                return None,False
+            return {**old,'until':now+ttl},True
+        return self._atomic('lease:'+key,update)
+
     def release(self, key: str, owner: str) -> None:
         def update(old):
             if old and old.get("owner") == owner:
@@ -254,7 +262,7 @@ class OperationsStore:
 
     def renew(self, job_id: str, owner: str, ttl: int = 120) -> bool:
         def update(old):
-            if not old or old["status"] != "running" or old["owner"] != owner:
+            if not old or old["status"] != "running" or old["owner"] != owner or old.get("lease_until",0)<=time.time():
                 return None, False
             old.update(lease_until=time.time() + ttl)
             return old, True
@@ -305,44 +313,79 @@ class OperationsStore:
             return old, old
         return self._atomic("job:" + job_id, update)
 
-    def prepare_human_send(self, mailbox: str, draft_id: str, revision: str, thread_revision: str, content_preview: bool=False) -> dict | None:
-        """A single pending approval per draft; an uncertain send is never retried automatically."""
-        key = 'human-send:' + hashlib.sha256((mailbox + ':' + draft_id).encode()).hexdigest()
+    @staticmethod
+    def _send_key(mailbox, draft_id):
+        return 'human-send:' + hashlib.sha256((mailbox + ':' + draft_id).encode()).hexdigest()
+
+    @staticmethod
+    def _send_state(row):
+        state=(row or {}).get('state','idle')
+        if state=='sending' and row.get('updated_at',0)+900 < time.time():
+            # Only a fenced preflight can be reclaimed after process death.
+            return 'blocked' if row.get('phase')=='checking' else 'unknown'
+        return state
+
+    def human_send_status(self, mailbox, draft_id, actor='', token=''):
+        row=self.get(self._send_key(mailbox,draft_id)) or {}
+        state=self._send_state(row)
+        if state=='ready':
+            current=row.get('approvals',{}).get(actor)
+            if not current and row.get('actor','')==actor:current=row
+            if not current:state='idle'
+            elif current['expires_at']<=time.time():state='expired'
+            elif token and current['token']!=token:state='changed'
+        return dict(state=state, **({'receipt':row.get('receipt')} if state=='sent' else {}))
+
+    def prepare_human_send(self, mailbox, draft_id, revision, thread_revision, content_preview=False, actor=''):
         def update(old):
-            if old and old.get('state') in ('sending', 'unknown', 'sent'):
-                return None, None
-            value = {'kind': 'human_send', 'state': 'ready', 'token': uuid.uuid4().hex,
-                     'draft_id': draft_id, 'revision': revision, 'thread_revision': thread_revision,'content_preview':content_preview,
-                     'expires_at': time.time() + 300, 'updated_at': time.time()}
+            if self._send_state(old) in ('sending','unknown','sent'):
+                return None,None
+            now=time.time()
+            approvals={k:v for k,v in (old or {}).get('approvals',{}).items()
+                       if v['expires_at']>now and v.get('source_revision',v['revision'])==revision
+                       and v['thread_revision']==thread_revision}
+            value=dict(kind='human_send',state='ready',token=uuid.uuid4().hex,actor=actor,
+                       draft_id=draft_id,revision=revision,thread_revision=thread_revision,
+                       content_preview=content_preview,expires_at=now+300,updated_at=now)
             if content_preview:
-                # Old servers must fail closed after rollback instead of sending
-                # the previously saved draft in place of a pending edited preview.
                 value['source_revision']=revision
                 value['revision']=hashlib.sha256(('content-preview:'+value['token']).encode()).hexdigest()
-            return value, value
-        return self._atomic(key, update)
+            approvals[actor]=value
+            return {**value,'approvals':approvals},value
+        return self._atomic(self._send_key(mailbox,draft_id),update)
 
-    def claim_human_send(self, mailbox: str, draft_id: str, token: str) -> dict | None:
-        key = 'human-send:' + hashlib.sha256((mailbox + ':' + draft_id).encode()).hexdigest()
+    def claim_human_send(self,mailbox,draft_id,token,actor=None):
         def update(old):
-            if not old or old.get('token') != token:
-                return None, None
-            if old['state'] == 'sent':
-                return None, old
-            if old['state'] != 'ready' or old['expires_at'] < time.time():
-                return None, None
-            old.update(state='sending', updated_at=time.time())
-            return old, old
-        return self._atomic(key, update)
+            if not old:return None,None
+            if old['state']=='sent' and old['token']==token and actor in (None,old.get('actor','')):
+                return None,old
+            if old['state']!='ready':return None,None
+            item=next((a for a in old.get('approvals',{}).values() if a['token']==token),None)
+            if not item and old['token']==token:item=old
+            if not item or item['expires_at']<=time.time() or actor not in (None,item.get('actor',actor)):
+                return None,None
+            # One shared CAS fences all accounts. Keep other accounts' valid
+            # previews only if the winner subsequently fails before dispatch.
+            claimed={**item,'state':'sending','phase':'checking','updated_at':time.time()}
+            return {**claimed,'approvals':old.get('approvals',{})},claimed
+        return self._atomic(self._send_key(mailbox,draft_id),update)
 
-    def finish_human_send(self, mailbox: str, draft_id: str, token: str, state: str, receipt: dict | None = None) -> None:
-        key = 'human-send:' + hashlib.sha256((mailbox + ':' + draft_id).encode()).hexdigest()
+    def dispatch_human_send(self,mailbox,draft_id,token,thread_id,delivery_id):
         def update(old):
-            if not old or old.get('token') != token or old.get('state') != 'sending':
-                return None, None
-            old.update(state=state, receipt=receipt, updated_at=time.time())
-            return old, None
-        self._atomic(key, update)
+            if not old or old.get('token')!=token or old.get('state')!='sending' or old.get('phase')!='checking' or old['expires_at']<=time.time():
+                return None,False
+            old.update(phase='dispatch',thread_id=thread_id,delivery_id=delivery_id,updated_at=time.time())
+            return old,True
+        return self._atomic(self._send_key(mailbox,draft_id),update)
+
+    def finish_human_send(self,mailbox,draft_id,token,state,receipt=None):
+        def update(old):
+            if not old or old.get('token')!=token or old.get('state')!='sending':return None,None
+            old.update(state=state,receipt=receipt,updated_at=time.time())
+            if state!='blocked':old.pop('approvals',None)
+            else:old.get('approvals',{}).pop(old.get('actor',''),None)
+            return old,None
+        self._atomic(self._send_key(mailbox,draft_id),update)
 
     def create_review_login(self) -> str:
         token = uuid.uuid4().hex + uuid.uuid4().hex

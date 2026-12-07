@@ -5,6 +5,8 @@ HTTP request may reach send_draft, which sends an existing Gmail draft once.
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
+import uuid
 import base64
 import hashlib
 import html
@@ -16,6 +18,9 @@ from email.utils import getaddresses
 from app.email_parser import html_to_plain_text, extract_email_address
 from app.reply_quality import review_quality
 from app.mail_display import DEFAULT_SIGNOFF, with_display_fields, without_managed_block
+
+
+send_boundary = ContextVar("send_boundary", default=None)
 
 
 class ReviewConflict(ValueError):
@@ -141,7 +146,14 @@ def list_drafts(client, page_token: str = '') -> dict:
 def read_draft(client, draft_id: str) -> dict:
     draft = _raw(client, draft_id)
     message = _parse(draft)
-    conversation = _conversation(client, draft['message']['threadId'])
+    try:
+        conversation = _conversation(client, draft['message']['threadId'])
+    except Exception as exc:
+        # drafts.get succeeded. A missing parent thread must never authorize
+        # retiring a known draft or launching a replacement job.
+        if getattr(getattr(exc,'resp',None),'status',None)==404:
+            raise ReviewConflict('草稿仍在，但暂时无法核对所属会话，未创建新草稿。') from None
+        raise
     parent = str(message.get('In-Reply-To', '')).strip()
     stale = bool(parent and conversation['latest_rfc_id'] != parent)
     view = {'id': draft_id, 'thread_id': draft['message']['threadId'], 'revision': _revision(draft),
@@ -153,7 +165,7 @@ def read_draft(client, draft_id: str) -> dict:
             'to': str(message.get('To', '')), 'cc': str(message.get('Cc', '')),
             'bcc': str(message.get('Bcc', '')), 'subject': str(message.get('Subject', '')),
             'body': _text(message), 'attachments': _attachments(message),
-            'stale': stale, 'thread_revision': conversation['thread_revision'],
+            'parent_rfc_id':parent,'stale': stale, 'thread_revision': conversation['thread_revision'],
             'turns': conversation['turns']}
     size=str(message.get('X-Ikarao-Quote-Length',''))
     if (view['editable_body'] and re.fullmatch(r'[0-9]{1,6}',size) and
@@ -267,6 +279,10 @@ def render_draft(client, draft_id: str, revision: str, body: str, options: dict 
 
 def update_draft(client, draft_id: str, revision: str, body: str, options: dict | None = None) -> dict:
     rendered=render_draft(client,draft_id,revision,body,options)
+    if options and options.get('expected_thread_revision'):
+        fresh=read_draft(client,draft_id)
+        if fresh['revision']!=revision or fresh['thread_revision']!=options['expected_thread_revision'] or fresh['stale']:
+            raise ReviewConflict('写入前邮件或草稿已经变化，请保留当前编辑。')
     client.service.users().drafts().update(userId='me', id=draft_id,body={'message':rendered}).execute()
     return read_draft(client, draft_id)
 
@@ -304,10 +320,14 @@ def prepare_snapshot(client,draft_id,revision,thread_revision,body,options=None)
     preview=validate_view({**view,'body':body,'attachments':files})
     if options is not None:preview.update(editable_body=True,body_version='v2',quote_chars=options.get('quote_chars'),tracking_enabled=bool(options.get('pixel')),managed_footer=options.get('footer',''))
     rendered=render_draft(client,draft_id,revision,body,options)
-    return {'view':preview,'raw':rendered['raw']}
+    marker=uuid.uuid4().hex
+    raw=base64.urlsafe_b64encode(('X-Ikarao-Delivery: '+marker+'\r\n').encode()+_decode(rendered['raw'])).decode()
+    return {'view':preview,'raw':raw}
 
 
 def send_snapshot(client,draft_id,revision,thread_revision,raw):
+    boundary=send_boundary.get()
+    if boundary is not None:boundary['phase']='checking'
     view=read_draft(client,draft_id)
     if view['revision']!=revision or view['thread_revision']!=thread_revision or view['stale']:
         raise ReviewConflict('邮件或草稿已变化，已停止发送，请重新审核。')
@@ -317,8 +337,19 @@ def send_snapshot(client,draft_id,revision,thread_revision,raw):
     validate_view({**view,'body':_text(message)})
     # Gmail supports supplying updated MIME in drafts.send. There is no prior
     # drafts.update call, so cancelling the preview cannot overwrite a draft.
-    result=client.service.users().drafts().send(userId='me',body={
-        'id':draft_id,'message':{'raw':raw,'threadId':view['thread_id']}}).execute()
+    if boundary is not None:
+        marker=str(message.get('X-Ikarao-Delivery','')).strip()
+        if not re.fullmatch('[a-f0-9]{32}',marker):
+            # Snapshots prepared by an older server do not have a marker.
+            marker=uuid.uuid4().hex
+            raw=base64.urlsafe_b64encode(('X-Ikarao-Delivery: '+marker+'\r\n').encode()+_decode(raw)).decode()
+    request=client.service.users().drafts().send(userId='me',body={
+        'id':draft_id,'message':{'raw':raw,'threadId':view['thread_id']}})
+    if boundary is not None:
+        if not boundary['dispatch'](view['thread_id'],marker):
+            raise ReviewConflict('预览已到期，请重新审核。')
+        boundary['phase']='dispatch'
+    result=request.execute()
     return {'message_id':result['id'],'thread_id':result.get('threadId','')}
 
 

@@ -9,6 +9,7 @@ import logging
 import os
 import time
 import uuid
+from contextvars import ContextVar
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
@@ -98,29 +99,82 @@ def get_gmail_client():
     return _gmail_client
 
 
-# Serialize only the final check/create, never hold this lock during OCR/model calls.
+_held_leases = ContextVar('held_leases', default=())
+_worker_job = ContextVar('worker_job',default=None)
+
+
+def verify_leases():
+    job=_worker_job.get()
+    if job:
+        operations,job_id,job_owner=job
+        if not operations.renew(job_id,job_owner,900):
+            raise HTTPException(409,detail='任务已变更，停止写入。')
+    for ops,key,owner,ttl in _held_leases.get():
+        if not ops.renew_lease(key,owner,ttl):
+            raise HTTPException(409,detail='操作租约已失效，请刷新后重试。')
+
+
 @contextlib.asynccontextmanager
-async def draft_create_lock(thread_id, *, phase='create', wait_seconds=10, ttl=180):
-    ops=get_mailbox_operations()
-    key='draft-'+phase+':'+get_settings().support_email+':'+thread_id
-    owner=uuid.uuid4().hex
-    for _ in range(wait_seconds*5):
-        if await asyncio.to_thread(ops.acquire,key,owner,ttl):
-            break
-        await asyncio.sleep(.2)
-    else:
-        raise HTTPException(409,detail='此来信的草稿仍在处理中，可以重试。')
+async def resource_lease(keys,*,wait_seconds=10,ttl=180):
+    ops,owner=get_mailbox_operations(),uuid.uuid4().hex
+    deadline=time.monotonic()+wait_seconds
+    key=None
+    while not key:
+        for candidate in keys:
+            if await asyncio.to_thread(ops.acquire,candidate,owner,ttl):
+                key=candidate
+                break
+        if key:break
+        if time.monotonic()>=deadline:
+            raise HTTPException(409,detail='该资源正在处理中，请稍后重试。')
+        await asyncio.sleep(.15)
+    async def renew():
+        while True:
+            await asyncio.sleep(min(ttl/3,30))
+            if not await asyncio.to_thread(ops.renew_lease,key,owner,ttl):
+                return
+    heartbeat=asyncio.create_task(renew())
+    handle=_held_leases.set((*_held_leases.get(),(ops,key,owner,ttl)))
     try:
         yield
     finally:
+        _held_leases.reset(handle)
+        heartbeat.cancel()
+        with contextlib.suppress(asyncio.CancelledError,Exception):
+            await heartbeat
         await asyncio.to_thread(ops.release,key,owner)
+
+
+def draft_create_lock(thread_id, *, phase='create', wait_seconds=10, ttl=180):
+    return resource_lease(['draft-'+phase+':'+get_settings().support_email+':'+thread_id],
+                          wait_seconds=wait_seconds,ttl=ttl)
+
+
+@contextlib.asynccontextmanager
+async def generation_slot(kind,target):
+    # The resource fence comes before a slot so competing edits on one
+    # resource cannot starve unrelated mail. Both are shared across workers.
+    async with draft_create_lock(target,phase=kind,wait_seconds=650,ttl=90):
+        async with resource_lease(['generation-slot:'+get_settings().support_email+':'+str(i)
+                                  for i in range(3)],wait_seconds=650,ttl=90):
+            yield
 
 
 async def gmail_call(method: str, *args, **kwargs):
     # The discovery client/httplib2 connection is not thread-safe. Serialize it and
     # finish an in-flight write before releasing the worker lease on shutdown.
     async with (_document_lock if method=='prepare_document_files' else _gmail_lock):
-        call = asyncio.create_task(asyncio.to_thread(lambda: getattr(get_gmail_client(), method)(*args, **kwargs)))
+        if method in {'create_thread_draft_and_label','label_thread_for_review','update_review_draft','send_review_snapshot',
+                      'prepare_manual_supplement','prepare_manual_reply'}:
+            await asyncio.to_thread(verify_leases)
+        def invoke():
+            fn=getattr(get_gmail_client(),method)
+            if method=='send_review_snapshot':
+                from app.review_mail import send_boundary
+                boundary=send_boundary.get()
+                if boundary is not None:boundary['phase']='adapter'
+            return fn(*args,**kwargs)
+        call = asyncio.create_task(asyncio.to_thread(invoke))
         try:
             return await asyncio.shield(call)
         except asyncio.CancelledError:
@@ -206,7 +260,9 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
     reply_language=target_language(ctx.get('turns',[]),requested)
     previous=None
     if workbench_prepare:
-        existing = await gmail_call('find_workbench_draft', thread_id, rfc_id)
+        from app.review_routes import draft_lookup, archive
+        hint=await asyncio.to_thread(archive().draft_hint,thread_id,message_id) if get_settings().state_backend=='sqlite' else None
+        existing = await asyncio.shield(draft_lookup(thread_id,rfc_id,message_id,hint))
         if existing and get_settings().state_backend=='sqlite':
             from app.review_routes import archive
             if await asyncio.to_thread(archive().legacy_preview,existing,reply_language)=={}:
@@ -246,9 +302,6 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
         raise RuntimeError(problem)
     result['draft_reply']=initial_reply_body(result['draft_reply'])
     # Do not attach an outdated reply after a customer/support reply arrives.
-    fresh_id = await gmail_call("get_latest_message_id", thread_id)
-    if fresh_id != message_id:
-        raise RuntimeError("conversation_changed")
     if auto_payload and not automatic_scan_active(auto_payload):
         return {"thread_id": thread_id, "action": "skipped", "reason": "automatic_scan_paused"}
     async with draft_create_lock(thread_id):
@@ -267,6 +320,10 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
                 return {'thread_id':thread_id,'message_id':message_id,'action':'draft_available','draft_id':existing['id']}
         elif await gmail_call('thread_has_draft_for_rfc_id',thread_id,rfc_id):
             return {'thread_id':thread_id,'action':'skipped','reason':'draft_already_exists'}
+        if await gmail_call("get_latest_message_id",thread_id)!=message_id:
+            raise RuntimeError("conversation_changed")
+        if auto_payload and not automatic_scan_active(auto_payload):
+            return {"thread_id":thread_id,"action":"skipped","reason":"automatic_scan_paused"}
         draft_id = await gmail_call(
             "create_thread_draft_and_label", thread_id=thread_id, to_email=ctx["sender"],
             subject=ctx["subject"], rfc_message_id=rfc_id,
@@ -392,14 +449,19 @@ async def run_one_job(selected_id: str='') -> bool:
         return False
     mailbox_ops = get_mailbox_operations()
     owner = uuid.uuid4().hex
-    # One mailbox writer across processes/replicas, including scan/push/retry.
+    # Gate acquisition against old workers. Keep only a scan-specific lease during OCR and inference.
     if not selected_id and not await asyncio.to_thread(mailbox_ops.acquire, "mailbox-work", owner, 900):
         return False
+    mailbox_gate = not selected_id
+    scan_lease = False
     job = None
     heartbeat = None
     execution = None
     cancelled = False
     try:
+        if not selected_id:
+            scan_lease=await asyncio.to_thread(mailbox_ops.acquire,"scan-worker",owner,900)
+            if not scan_lease:return False
         claiming=asyncio.create_task(asyncio.to_thread(ops.claim,owner,get_settings().job_max_attempts,900,selected_id))
         try:
             job=await asyncio.shield(claiming)
@@ -409,16 +471,29 @@ async def run_one_job(selected_id: str='') -> bool:
         if not job:
             return False
 
+        if mailbox_gate and job['type']!='notification':
+            await asyncio.to_thread(mailbox_ops.release,"mailbox-work",owner)
+            mailbox_gate=False
+
         async def renew():
             while True:
                 await asyncio.sleep(30)
-                ok = selected_id or await asyncio.to_thread(mailbox_ops.acquire, "mailbox-work", owner, 900)
+                ok = not scan_lease or await asyncio.to_thread(mailbox_ops.renew_lease,"scan-worker",owner,900)
+                if mailbox_gate:ok = ok and await asyncio.to_thread(mailbox_ops.renew_lease,"mailbox-work",owner,900)
                 renewed = await asyncio.to_thread(ops.renew, job["id"], owner, 900)
                 if not ok or not renewed:
                     raise RuntimeError("worker_lease_lost")
 
         heartbeat = asyncio.create_task(renew())
-        execution = asyncio.create_task(execute_job(job))
+        # Give the worker task its own fencing context; never leak it to
+        # the caller after this scan or to unrelated human review requests.
+        worker_token=_worker_job.set((ops,job['id'],owner))
+        held_token=_held_leases.set((*_held_leases.get(),(mailbox_ops,'scan-worker',owner,900))) if scan_lease else None
+        try:
+            execution = asyncio.create_task(execute_job(job))
+        finally:
+            _worker_job.reset(worker_token)
+            if held_token is not None:_held_leases.reset(held_token)
         done, _ = await asyncio.wait([heartbeat, execution], return_when=asyncio.FIRST_COMPLETED)
         if heartbeat in done:
             await heartbeat  # A lease failure cancels work before it can continue.
@@ -448,7 +523,8 @@ async def run_one_job(selected_id: str='') -> bool:
                     await task
         if cancelled and job:
             await asyncio.to_thread(ops.abandon, job["id"], owner)
-        if not selected_id:await asyncio.to_thread(mailbox_ops.release, "mailbox-work", owner)
+        if scan_lease:await asyncio.to_thread(mailbox_ops.release,"scan-worker",owner)
+        if mailbox_gate:await asyncio.to_thread(mailbox_ops.release,"mailbox-work",owner)
     return job is not None
 
 

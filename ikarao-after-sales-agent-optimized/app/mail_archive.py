@@ -157,6 +157,25 @@ class MailArchive:
         if row['state']=='no_reply':
             value.update(reply_state='no_reply',disposition=json.loads(row['summary'])['disposition'])
         return value
+    def note_supplement(self,tid,parent_id,did):
+        if not parent_id or not did:return
+        with self.connection() as db:
+            db.execute("""UPDATE mail_threads SET summary=json_set(summary,'$.has_supplement_draft',json('true'),'$.draft_id',?)
+                           WHERE mailbox=? AND id=? AND state='replied'
+                           AND json_extract(summary,'$.last_reply_message_id')=?""",(did,self.mailbox,tid,parent_id))
+
+    def visible(self,ids):
+        if not ids:return {'items':[],'missing':[]}
+        with self.connection() as db:
+            rows=db.execute("SELECT id,summary FROM mail_threads WHERE mailbox=? AND id IN ("+
+                            ",".join("?" for _ in ids)+")",(self.mailbox,*ids)).fetchall()
+        found={row['id']:_listed_summary(row['summary']) for row in rows}
+        keys=('id','thread_id','reply_state','latest_customer_message_id','last_reply_message_id',
+              'has_agent_draft','has_supplement_draft','received_ms','latest_customer_ms','disposition',
+              'draft_id','subject','customer','sender','date','gmail_history_id')
+        return {'items':[{k:found[i][k] for k in keys if k in found[i]} for i in ids if i in found],
+                'missing':[i for i in ids if i not in found]}
+
     def list_filter(self,state,query,scope):
         where='t.mailbox=?';args=[self.mailbox]
         if scope=='recent':where+=' AND t.recent=1'

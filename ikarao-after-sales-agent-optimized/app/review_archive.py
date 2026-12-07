@@ -33,7 +33,8 @@ def score_message(view):
 
 
 class ReviewArchive:
-    def __init__(self, path: str):
+    def __init__(self, path: str,mailbox=''):
+        self.mailbox=mailbox.lower().strip()
         self.path = path
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
@@ -45,6 +46,9 @@ class ReviewArchive:
             CREATE TABLE IF NOT EXISTS review_events (
               id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, draft_id TEXT NOT NULL,
               action TEXT NOT NULL, created_at REAL NOT NULL, data TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS draft_parents(
+                mailbox TEXT,thread_id TEXT,parent TEXT,draft_id TEXT,event_id TEXT,
+                PRIMARY KEY(mailbox,thread_id,parent));
             CREATE INDEX IF NOT EXISTS review_event_thread ON review_events(thread_id,created_at DESC);
             CREATE INDEX IF NOT EXISTS conversation_updated ON conversations(updated_at DESC);
             ''')
@@ -87,7 +91,51 @@ class ReviewArchive:
         with self.connection() as db:
             db.execute('INSERT INTO review_events VALUES (?,?,?,?,?,?)',
                 (identifier, thread_id, draft_id, action, time.time(), json.dumps(data, ensure_ascii=False)))
+            if self.mailbox and action in ('generated','edited') and data.get('parent_message_id'):
+                db.execute('INSERT OR REPLACE INTO draft_parents VALUES (?,?,?,?,?)',
+                           (self.mailbox,thread_id,data['parent_message_id'],draft_id,identifier))
+            if action=='sent':
+                db.execute('DELETE FROM draft_parents WHERE mailbox=? AND thread_id=? AND draft_id=?',
+                           (self.mailbox,thread_id,draft_id))
         return identifier
+
+    def forget_hint(self,thread_id,message_id,draft_id):
+        # A tombstone prevents legacy fallback from reoffering the same
+        # deleted draft. New generated/edited events supersede it normally.
+        with self.connection() as db:
+            db.execute("INSERT INTO draft_parents VALUES (?,?,?,?,?) ON CONFLICT(mailbox,thread_id,parent) "
+                       "DO UPDATE SET event_id='' WHERE draft_id=excluded.draft_id",
+                       (self.mailbox,thread_id,message_id,draft_id,''))
+
+    def draft_hint(self,thread_id,message_id):
+        """A local pointer is never authorization to save, send or overwrite."""
+        if not self.mailbox or not message_id:return None
+        with self.connection() as db:
+            row=db.execute("""SELECT e.draft_id,e.action,e.data FROM draft_parents p
+                LEFT JOIN review_events e ON e.id=p.event_id
+                WHERE p.mailbox=? AND p.thread_id=? AND p.parent=?""",
+                (self.mailbox,thread_id,message_id)).fetchone()
+            if row and not row['data']:return None
+            if not row:
+                # Legacy events without mailbox evidence are never first paint.
+                row=db.execute("""SELECT draft_id,action,data FROM review_events
+                    WHERE thread_id=? AND action IN ('edited','sent','generated')
+                    ORDER BY created_at DESC,rowid DESC LIMIT 1""",(thread_id,)).fetchone()
+                if not row or row['action']!='generated':return None
+                import hashlib
+                data=json.loads(row['data'])
+                if ((data.get('reply_focus_review') or {}).get('learning',{}).get('scope')
+                        !=hashlib.sha256(self.mailbox.encode()).hexdigest()):return None
+            data=json.loads(row['data'])
+            if data.get('parent_message_id')!=message_id or not row['draft_id']:return None
+            if db.execute("SELECT 1 FROM review_events WHERE thread_id=? AND draft_id=? AND action='sent' LIMIT 1",
+                          (thread_id,row['draft_id'])).fetchone():return None
+        body=data.get('reply_body') if row['action']=='edited' else data.get('draft_reply')
+        from app.quick_reply import is_generic_reply
+        from app.support_plan import internal_leak
+        if not body or internal_leak(body) or is_generic_reply(body):return None
+        return dict(draft_id=row['draft_id'],body=body,message_id=message_id,
+                    source='last_saved' if row['action']=='edited' else 'generated')
 
     def saved_reply(self,thread_id,message_id):
         """Local first paint only, Gmail revision checks still govern save and send."""

@@ -24,6 +24,16 @@ LINK_SECONDS = 30 * 86400
 class FeatureConflict(ValueError): pass
 
 
+def _job_live(value):
+    if value.get('created',0)+690<time.time():return False
+    if value.get('boot')==BOOT:return True
+    pid=value.get('pid')
+    if not pid or pid==os.getpid():return False
+    try:os.kill(pid,0)
+    except OSError:return False
+    return True
+
+
 class FeatureStore:
     def __init__(self, path, mailbox):
         self.path = str(path)
@@ -272,14 +282,15 @@ class FeatureStore:
             db.execute('BEGIN IMMEDIATE')
             for row in db.execute('SELECT value FROM rewrites WHERE mailbox=? AND draft_id=?',(self.mailbox,draft_id)):
                 value=json.loads(row[0])
-                if value.get('reply_language','auto')!=reply_language:continue
+                if (value.get('reply_language','auto')!=reply_language or value.get('kind')!=kind
+                        or value.get('actor')!=actor or value.get('revision')!=revision):continue
                 if kind=='followup' and value.get('kind')==kind and value.get('revision')==revision and value.get('status')=='complete':
                     return value,False
-                if value.get('boot')==BOOT and value['status'] in ('queued','running'):
+                if _job_live(value) and value['status'] in ('queued','running'):
                     return value,False
             identifier='rw_'+uuid.uuid4().hex
             value={'id':identifier,'draft_id':draft_id,'revision':revision,'actor':actor,'kind':kind,'reply_language':reply_language,
-                   'status':'queued','stage':'等待起草','created':time.time(),'boot':BOOT}
+                   'status':'queued','stage':'等待起草','created':time.time(),'boot':BOOT,'pid':os.getpid()}
             db.execute('INSERT INTO rewrites VALUES (?,?,?,?)',(identifier,self.mailbox,draft_id,json.dumps(value)))
         return value,True
 
@@ -288,9 +299,25 @@ class FeatureStore:
             r=db.execute('SELECT value FROM rewrites WHERE mailbox=? AND id=?',(self.mailbox,identifier)).fetchone()
         if not r:return None
         value=json.loads(r[0])
-        if value.get('boot')!=BOOT and value['status'] in ('queued','running'):
+        if not _job_live(value) and value['status'] in ('queued','running'):
             value.update(status='failed',stage='服务已重启，请重试；原草稿未改动。')
         return value
+
+    def retire_followup(self,identifier,did):
+        return self.refresh_followup(identifier,did,None)
+
+    def refresh_followup(self,identifier,did,draft):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT value FROM rewrites WHERE mailbox=? AND id=?',(self.mailbox,identifier)).fetchone()
+            if not row:return False
+            data=json.loads(row[0])
+            if data.get('kind')!='followup' or data.get('status')!='complete' or data['result']['draft']['id']!=did:return False
+            if draft is None:data.update(status='missing',result=None)
+            else:data.update(result={'draft':draft})
+            db.execute('UPDATE rewrites SET value=? WHERE mailbox=? AND id=?',
+                       (json.dumps(data,ensure_ascii=False),self.mailbox,identifier))
+            return True
 
     def update_job(self, identifier, **values):
         with self.db() as db:

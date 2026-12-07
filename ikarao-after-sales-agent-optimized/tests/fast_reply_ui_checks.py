@@ -200,21 +200,21 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     checks.append('Archive notices and stale pending notices are read-only without customer identity, history or profile lookup')
     # Skip/undo uses the customer message ID and only advances after the server accepts.
     page.evaluate("changeTab('drafts')");click('case03');ready('case03');editor.fill('Keep these changes if skipping fails.')
-    page.evaluate('fixture.failDisposition=true');page.locator('#skip-reply').click()
+    page.evaluate('fixture.failDisposition=true');page.locator('#skip-reply').click();page.get_by_role('button',name='确认不回复',exact=True).click()
     page.wait_for_function("document.getElementById('toast').textContent.includes('标记失败')")
     assert editor.input_value()=='Keep these changes if skipping fails.\n\nBest regards,\nIkarao Team' and page.locator('[data-id=case03]').count()==1
     page.evaluate('fixture.failDisposition=false')
     click('case04');ready('case04');hold('/review/threads/case03/prepare-reply')
     click('case03');ready('case03')
     before_count=page.locator('#draft-list .draft').count()
-    page.locator('#skip-reply').click();ready('case04')
+    page.locator('#skip-reply').click();page.get_by_role('button',name='确认不回复',exact=True).click();ready('case04')
     page.wait_for_function("!document.querySelector('[data-id=case03]') && document.querySelector('.undo-disposition')")
     assert page.locator('#draft-list .draft').count()==before_count-1
     editor.fill('Case04 stays open during undo.');release('/review/threads/case03/prepare-reply')
     page.locator('.undo-disposition').click();page.wait_for_selector('[data-id=case03]')
     assert editor.input_value()=='Case04 stays open during undo.\n\nBest regards,\nIkarao Team' and page.locator('#draft-list .draft').count()==before_count
     assert page.evaluate("fixture.calls.filter(c=>c.path.endsWith('/message03/disposition')).at(-1).body").get('revision')==1
-    click('case03');ready('case03');page.locator('#skip-reply').click();ready('case04')
+    click('case03');ready('case03');page.locator('#skip-reply').click();page.get_by_role('button',name='确认不回复',exact=True).click();ready('case04')
     page.evaluate("changeTab('archive')");page.locator('[data-archive=no_reply]').click();page.wait_for_function("rows.length===1&&rows[0].disposition.active")
     click('case03');page.wait_for_selector('[data-restore-reply]');assert not editor.is_visible()
     page.screenshot(path=str(out/'no-reply-history.png'))

@@ -20,6 +20,7 @@ rows = [dict(id=f'case{i:03}',thread_id=f'case{i:03}',latest_customer_message_id
              subject=f'Synthetic request {i}',customer=f'case{i:03}@example.test',
              reply_state='pending',has_agent_draft=i<=115) for i in range(1,121)]
 opened, queries, errors, checks = [], [], [], []
+visible_batches = []
 
 def intercept(route):
     req=route.request
@@ -29,6 +30,14 @@ def intercept(route):
         return route.abort()
     if path=='/workbench':
         return route.fulfill(content_type='text/html',headers={'Content-Security-Policy':csp},body=html)
+    if path=='/review/mailbox/visible' and req.method=='POST':
+        ids=req.post_data_json['thread_ids']
+        visible_batches.append(ids)
+        return route.fulfill(json={'items':[r for r in rows if r['id'] in ids], 'missing':[]})
+    if req.method=='PUT' and path.endswith('/presence'):
+        return route.fulfill(json={'busy':False})
+    if path.endswith('/staged-uploads') and req.method=='GET':
+        return route.fulfill(json={'items':[]})
     if req.method!='GET' and not (req.method=='POST' and path.endswith('/prepare-reply')):
         errors.append('unexpected write '+path)
         return route.abort()
@@ -139,6 +148,21 @@ with synthetic_page(out,viewport={'width':1440,'height':900}) as page:
         for key in ('top','loaded','visible','selected'):
             assert after[key]==before[key],(before,after)
         assert opened[-1]=='case120' and len(opened)==6,opened
+    # The selected row may be far outside the visible page. Both must refresh.
+    box.evaluate('e=>e.scrollTop=5500')
+    page.wait_for_timeout(100)
+    rows[119].update(reply_state='replied',draft_id='supplement',has_supplement_draft=True)
+    before_requests=len(queries)
+    background()
+    assert len(queries)==before_requests and 'case120' in visible_batches[-1]
+    assert len(visible_batches[-1])<=12 and set(snapshot()['visible'])<=set(visible_batches[-1])
+    assert page.locator('[data-id=case120] .tag').inner_text()=='已回复 · 补充草稿'
+    assert page.locator('#editor').input_value()=='Unsaved changes to case120'
+    assert page.evaluate('selected.stale') and page.locator('#save').is_disabled()
+    assert opened[-1]=='case120' and len(opened)==6
+    print('PASS bounded sync updates visible rows and offscreen selected draft without overwriting edits')
+    rows[119].update(reply_state='pending',draft_id='',has_supplement_draft=False)
+    page.on('dialog',lambda dialog:dialog.accept())
     page.reload()
     until("selected?.id==='d-case001' && rows.length===100 && !paging")
     page.locator('#load-more').click()

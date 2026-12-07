@@ -52,6 +52,10 @@ fx.hold=(path,method='GET')=>{const key=method+' '+path;fx.holds.set(key,true);r
 fx.release=key=>{fx.holds.delete(key);fx.waiters.get(key)?.();fx.waiters.delete(key)};
 window.fetch=async(path,options={})=>{
  const method=options.method||'GET',body=JSON.parse(options.body||'{}'),url=new URL(path,'http://fixture.test'),pathname=url.pathname;
+ if(pathname.endsWith('/presence')&&method==='PUT'){
+   (fx.presenceCalls??=[]).push({path,method,body});
+   return {ok:true,json:async()=>({busy:!!fx.colleague&&!body.release})};
+ }
  fx.calls.push({path,method,body});let result={},code=200;
  const id=pathname.match(/^\/review\/threads\/(alpha|beta)\//)?.[1];
  if(pathname.endsWith('/customer-profile')){
@@ -76,6 +80,7 @@ window.fetch=async(path,options={})=>{
    const d=draft(id),turns=fx.semanticTurns||d.turns;
    result=fx.pausedWithoutDraft===id?{status:'paused',thread:{thread_id:id,subject:d.subject,turns}}:{status:'ready',draft:{...d,turns}};
  }
+ else if(pathname.endsWith('/staged-uploads'))result={items:fx.staged?.[pathname.split('/')[3]]||[]};
  else if(pathname.endsWith('/composer'))result={uploads:[],tracking:false};
  else if(pathname.endsWith('/prepare-send'))result={token:'demo-preview-token',draft:{...draft(pathname.includes('alpha')?'alpha':'beta'),body:body.body}};
  else if(pathname.includes('/send-previews/'))result={};
