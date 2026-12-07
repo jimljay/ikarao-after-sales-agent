@@ -307,6 +307,12 @@ _CHANNEL = re.compile(
     r'|(?:购买渠道|购买平台|购买自|购于)\s*[:：]?\s*'
     r'|\b(?:a |an |early |original ){0,3}backer\s+(?:of|on|through|in)\s+(?:the\s+)?)'
     r'(Amazon|Shopify|Walmart|Costco|Ikarao(?:\.com)?|official\s*website|Indie?gogo)(?![a-z0-9_-])',re.I)
+# A marketplace label must be adjacent to its actual order ID. Neither a
+# standalone ID nor a separate mention of Amazon identifies the channel.
+_AMAZON_ORDER = re.compile(
+    r'\b(Amazon)(?:\.com)?[ \t\xa0]+order\b(?:[ \t\xa0]*(?:number|no\.?|id))?'
+    r'(?:[ \t\xa0]+is\b)?[:：#＃ \t\xa0]*(?:\r?\n[ \t\xa0]*)?'
+    r'(?P<order>\b\d{3}-\d{7}-\d{7}\b)',re.I)
 _CUSTOMER_PHONE = re.compile(
     r'(?:\b(?:phone|telephone|mobile|cell)(?:\s+(?:phone|number|no\.?))*|\btel|联系电话|手机号码?|电话)'
     r'\s*(?:[:：]|\bis\b)\s*(\+?[\d(][\d .()\-]{5,}\d)',re.I)
@@ -371,7 +377,8 @@ def extract_candidates(view):
             # or SN in today's body. Consultation handles title-only products.
             if field=='serial_number':matches=serial_matches
             elif field=='order_number':matches=order_matches
-            elif field in ('channel','phone'):matches=pattern.finditer(body)
+            elif field=='channel':matches=sorted([*pattern.finditer(body),*_AMAZON_ORDER.finditer(body)],key=lambda m:m.start())
+            elif field=='phone':matches=pattern.finditer(body)
             else:matches=re.finditer(pattern,body if field=='product' else text,re.I)
             for m in matches:
                 is_forwarded=forwarded>=0 and forwarded<=m.start()<len(body)
@@ -386,6 +393,10 @@ def extract_candidates(view):
                                  r"want to|plan to|thinking of|(?:can|could|should|would|may|will|did|do)\s+(?:i|we|you)|"
                                  r"i (?:might|may|will|should|could)|(?:my|our|a) (?:friend|neighbor|colleague|coworker)|"
                                  r"another (?:person|customer)|he|she|they)\s*$",prefix):continue
+                    if m.re is _AMAZON_ORDER and re.search(
+                        r"(?i)\b(?:not|isn't|isn’t|example|sample|unrelated|someone else[’']s|another customer[’']s|"
+                        r"(?:my |our )?(?:friend|neighbor|colleague)[’']s|your|their|his|her)(?:\s+(?:my|our|an?|the))?[:\s]*$",prefix):continue
+                    if value.casefold()=='amazon':value='Amazon'
                     if value.casefold() in {'indigogo','indiegogo'}:value='Indiegogo'
                 line_start=text.rfind('\n',0,m.start())+1;line_end=text.find('\n',m.start());line_end=len(text) if line_end<0 else line_end
                 line=text[line_start:line_end]
@@ -396,6 +407,7 @@ def extract_candidates(view):
                 device_serial=(m.group(1).strip() if field=='serial_number' else same_line_serials[0] if len(same_line_serials)==1 else serial_matches[0].group(1).strip() if len(serial_matches)==1 else '')
                 order=''
                 if field=='order_number':order=value.upper()
+                elif m.re is _AMAZON_ORDER:order=m['order']
                 elif len(order_values)==1:order=next(iter(order_values))
                 elif len(order_values)>1:
                     # Only associate a field with an order in a distinct line
@@ -411,6 +423,7 @@ def extract_candidates(view):
                 result.append({'field':field,'value':value,'message_id':t.get('id',''),
                                'thread_id':view.get('thread_id',''),'date':t.get('date',''),'status':'待确认',
                                **({'purchase_order':order} if order else {}),
+                               **({'explicit_order_channel':True} if m.re is _AMAZON_ORDER else {}),
                                'method':'forwarded_receipt' if is_forwarded else 'attachment_ocr' if t.get('profile_file') else 'customer_mail',
                                'verification':'customer_provided',
                                **({'product_role':product_role} if field=='product' else {}),

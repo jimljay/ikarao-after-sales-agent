@@ -73,7 +73,16 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
         assert len(styles)==5 and all(row==styles[0] for row in styles)
         assert styles[0][0]!='none' and styles[0][1]=='6px' and styles[0][2]=='12px'
         assert boxes.evaluate_all("items=>items.every(e=>e.scrollWidth<=e.clientWidth+1&&e.getBoundingClientRect().right<=innerWidth)")
+    def check_two_rows():
+        model,sn,channel,order,phone=[box.bounding_box() for box in panel.locator('.device-value:visible').all()]
+        edit=page.locator('#customer-edit').bounding_box()
+        assert all(abs(box['y']-model['y'])<=2 for box in [sn,channel,edit]),(model,sn,channel,edit)
+        assert model['x']<sn['x']<channel['x']<edit['x']
+        assert edit['x']+edit['width']>=panel.bounding_box()['x']+panel.bounding_box()['width']-26
+        assert order['y']>model['y'] and abs(phone['y']-order['y'])<=2 and order['x']<phone['x']
+        assert all(a['x']+a['width']<=b['x'] for a,b in [(model,sn),(sn,channel),(channel,edit),(order,phone)])
     check_boxes(['Break X2、Shell S3','—','—','—','—'])
+    check_two_rows()
     for bad in ['地址','@','已关联订单','资料更新时间','条购买']:
         assert bad not in panel.inner_text(),bad
     assert panel.bounding_box()['height']<=84
@@ -85,6 +94,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.evaluate("fixture.profiles.alpha.inquiry.models=[];document.getElementById('customer-retry').onclick()")
     loaded('alex@example.test')
     check_boxes(['—']*5)
+    check_two_rows()
     assert panel.bounding_box()['height']<=84
     shot('empty-inquiry.png')
     page.locator('#customer-edit').click()
@@ -673,6 +683,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     for width in (1440,1280,900,390):
         page.set_viewport_size({'width':width,'height':900})
         check_boxes(['Break X1','BKX019876543000007','Indiegogo','—','—'])
+        if width>=1280:check_two_rows()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         assert panel.bounding_box()['height']<=155
         shot('campaign-%d.png'%width)
@@ -681,6 +692,31 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     assert page.locator('#customer-edit-form input').evaluate_all('els=>els.map(e=>e.value)')==['Break X1','BKX019876543000007','Indiegogo','','']
     page.locator('#customer-edit-cancel').click()
     passed('Five identical boxes preserve campaign channel and full serial at four widths with no order, phone or backer rank inferred')
+    # Use the trusted channel and order independently. Do not infer a channel
+    # in the browser from an order-shaped string or an unrelated form field.
+    page.evaluate("""()=>{
+      const row=fixture.profiles.alpha;
+      row.inquiry.models=['Break X2'];
+      row.profile.product_summary={channel:'Amazon',order_number:'123-4567890-1234567'};
+      row.profile.product_summary_sources=Object.fromEntries(['channel','order_number'].map(key=>[key,
+        {method:'customer_mail',thread_id:'alpha',message_id:'demo-current'}]));
+      selected.subject='Re: Defective product';selected.turns.at(-1).body='My Break X2 needs help. Amazon Order # 123-4567890-1234567';
+      showThread(selected);return document.getElementById('customer-retry').onclick()
+    }""")
+    for width in (1440,1280,900,390):
+        page.set_viewport_size({'width':width,'height':900})
+        check_boxes(['Break X2','—','Amazon','123-4567890-1234567','—'])
+        if width>=1280:check_two_rows()
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        assert page.locator('#customer-edit').is_visible()
+        assert panel.bounding_box()['height']<=130
+        shot('amazon-two-rows-%d.png'%width)
+    page.set_viewport_size({'width':1440,'height':980})
+    page.locator('#customer-edit').click()
+    assert page.locator('#customer-edit-form input').evaluate_all('els=>els.map(e=>e.value)')==['Break X2','','Amazon','123-4567890-1234567','']
+    page.locator('#customer-edit-cancel').click()
+    check_two_rows()
+    passed('Desktop places model, SN, channel and edit on the first row, order and phone on the second, with the same five edit fields')
     exercise_learning(page,passed,shot)
     assert not errors,errors
 (out/'ui-check-results.json').write_text(json.dumps({'checks':checks,'preview':str(preview),'errors':errors},ensure_ascii=False,indent=2))

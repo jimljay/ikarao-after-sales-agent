@@ -659,9 +659,9 @@ function renderDeviceFields(models=[],values={}){
   $('consultation-models').classList.remove('hidden');
   $('customer-profile-view').classList.remove('hidden');
   $('consultation-models').innerHTML=models.map(name=>'<span class="consultation-chip">'+esc(name)+'</span>').join('、')||'—';
-  $('customer-profile-view').innerHTML=customerKeys.filter(key=>key!=='product').map(key=>
-    '<div'+(key==='serial_number'?' class="serial-field"':'')+'><dt>'+fieldNames[key]+'</dt><dd class="device-value">'+esc(values[key]||'—')+'</dd></div>'
-  ).join('');
+  const field=key=>'<div'+(key==='serial_number'?' class="serial-field"':'')+'><dt>'+fieldNames[key]+'</dt><dd class="device-value">'+esc(values[key]||'—')+'</dd></div>';
+  $('customer-profile-view').querySelector('.device-identifiers').innerHTML=field('serial_number')+field('channel');
+  $('customer-profile-view').querySelector('.device-purchase').innerHTML=field('order_number')+field('phone');
 }
 function renderCompactProduct(){
   const inquiry=currentInquiry(), models=consultationModels(), values=conversationValues();

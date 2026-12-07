@@ -250,21 +250,29 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
             return re.sub(r'(?i)^ikarao\s+','',name.strip()).casefold()
         device={family(name) for name in models}
         direct=set()
+        order_sources={mid for mid,field,_ in relevant if field=='order_number'}
+        compatible_orders=set()
         receipt_models={}
         for c in candidates:
             if c['field']=='product' and c['method']=='attachment_ocr':
                 receipt_models.setdefault(c.get('message_id'),set()).add(family(c['value']))
         for turn in turns:
             mid=turn.get('id')
-            if not mid or mid!=latest and mid not in cited:continue
+            if not mid or mid!=latest and mid not in cited and mid not in order_sources:continue
             names={family(canonical(m[0])) for m in MODEL.finditer(clean(turn.get('body','')))}
             if len(device)>1 or len(names)>1 or (device and names and names!=device):continue
-            if mid==latest or (device and names==device):
+            if mid in order_sources:compatible_orders.add(mid)
+            if mid==latest or (mid in cited and device and names==device):
                 direct.add(mid)
         def same_inquiry(c):
             mid=c.get('message_id')
             if c['field']=='phone':
                 return c['method']=='customer_mail' and mid in span_ids
+            # Older selections may cite only the order ID. A channel printed
+            # on that exact order label belongs to the same customer evidence.
+            if (c.get('explicit_order_channel') and mid in compatible_orders and c['method']=='customer_mail'
+                    and (mid,'order_number',c.get('purchase_order')) in relevant):
+                return not inquiry.get('sn_conflict')
             return (c['field'] in {'order_number','channel'} and mid in direct
                     and not inquiry.get('sn_conflict') and c.get('method') in {'customer_mail','attachment_ocr'})
         def matches_receipt(c):

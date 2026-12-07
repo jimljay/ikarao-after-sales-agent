@@ -96,3 +96,45 @@ class ConversationFields(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary['phone'],'+1 555 123 4545')
         self.assertEqual(summary['channel'],'Amazon')
         self.assertNotIn('order_number',summary)
+
+    def test_amazon_label_requires_adjacent_order_and_keeps_its_own_id(self):
+        order='123-1234567-7654321'
+        def channels(body):
+            return [(c['value'],c.get('purchase_order')) for c in extract_candidates(
+                {'turns':[{'id':'m','body':body}]}) if c['field']=='channel']
+        for label in ('Amazon Order # ', 'AMAZON ORDER#', 'amazon.com order number: ',
+                      'Amazon Order No. ', 'Amazon Order ID is ', 'Amazon Order #\n'):
+            with self.subTest(label=label):
+                self.assertEqual(channels('My '+label+order),[('Amazon',order)])
+        self.assertEqual(channels('Order IKA778899\nAmazon Order # '+order),[('Amazon',order)])
+        for prefix in ('', 'Order # ', 'Amazon has a sale. Order # ', 'I saw it on Amazon.\n',
+                       'Amazon Order # unknown. My order is ', 'Not my Amazon Order # ',
+                       "My friend's Amazon Order # ", 'Example: Amazon Order # '):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(channels(prefix+order),[])
+        self.assertEqual(channels('Amazon Order # pending'),[])
+
+    def test_amazon_existing_order_reopen_and_manual_override(self):
+        order='123-1234567-7654321'
+        self.add('My Break X2 is defective. Amazon Order # '+order)
+        old=[c for c in extract_candidates(self.view) if c['field']!='channel']
+        customer_profiles.merge_customer(self.store,self.buyer,old,'current')
+        self.assertFalse(self.store.customer(self.buyer)['purchases'][0].get('channel'))
+        self.assertEqual(customer_profiles.ingest(self.view,s=self.store),1)
+        self.assertEqual(customer_profiles.ingest(self.view,s=self.store),0)
+        self.assertEqual(self.summary(['Break X2'])[0],dict(product='Break X2',channel='Amazon',order_number=order))
+        self.assertEqual([(r['order_number'],r.get('channel')) for r in self.store.customer(self.buyer)['purchases']],[(order,'Amazon')])
+        self.add('The problem is still there.')
+        cached={'models':['Break X2'],'relevant_facts':[['0','order_number',order]],'latest_message_id':'1'}
+        summary=customer_inquiry.product_summary(self.view,self.buyer,cached,self.store.customer(self.buyer),self.store.mailbox)[0]
+        self.assertEqual(summary['channel'],'Amazon')
+        self.assertNotIn('channel',customer_inquiry.product_summary(self.view,self.buyer,
+            {**cached,'models':['Shell S2']},self.store.customer(self.buyer),self.store.mailbox)[0])
+        current=customer_inquiry.ensure(self.store,self.view,self.buyer)
+        for value in ('Costco',''):
+            profile=self.store.customer(self.buyer)
+            customer_profiles.manual_save(self.store,self.buyer,{'channel':value},profile['purchases'],
+                profile['revision'],'test','current',inquiry_revision=current['revision'])
+            customer_profiles.ingest(self.view,s=self.store)
+            summary=customer_inquiry.product_summary(self.view,self.buyer,cached,self.store.customer(self.buyer),self.store.mailbox)[0]
+            self.assertEqual(summary.get('channel',''),value)
