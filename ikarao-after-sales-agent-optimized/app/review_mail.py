@@ -193,7 +193,8 @@ def read_draft(client, draft_id: str) -> dict:
 def create_mail(client,headers,body,signature,channel):
     from email.message import EmailMessage
     message=EmailMessage()
-    message['From']=client.support_email
+    from app.mailboxes import sender
+    message['From']=sender(client)
     for key in ('to','cc','subject'):
         if headers[key]:message[key.title()]=headers[key]
     message['X-Ikarao-Draft-Source']='new-mail-v1'
@@ -205,6 +206,8 @@ def create_mail(client,headers,body,signature,channel):
     if signature:message['X-Ikarao-Signature']=base64.urlsafe_b64encode(signature.encode()).decode()
     set_plain_body(message,body)
     raw=base64.urlsafe_b64encode(message.as_bytes()).decode()
+    from app.mailboxes import recheck
+    recheck()
     return client.service.users().drafts().create(userId='me',body={'message':{'raw':raw}}).execute()['id']
 
 
@@ -214,6 +217,13 @@ def render_draft(client, draft_id: str, revision: str, body: str, options: dict 
     if _revision(draft) != revision:
         raise ReviewConflict('草稿已在其他页面修改，请重新载入后再编辑。')
     message = _parse(draft)
+    from app.mailboxes import current, sender
+    if current.get():
+        from app.workbench_channels import official
+        if len(message.get_all('From',[]))>1 or not official({'from_address':str(message.get('From',''))}):
+            raise ReviewConflict('原草稿发件邮箱不匹配。')
+        del message['From']
+        message['From']=sender(client)
     if message.get_content_type() in ('multipart/signed', 'multipart/encrypted'):
         raise ReviewConflict('签名或加密邮件请在 Gmail 中编辑。')
     if not message.is_multipart():
@@ -307,10 +317,12 @@ def render_draft(client, draft_id: str, revision: str, body: str, options: dict 
 
 def update_draft(client, draft_id: str, revision: str, body: str, options: dict | None = None) -> dict:
     rendered=render_draft(client,draft_id,revision,body,options)
+    from app.mailboxes import recheck
     if options and options.get('expected_thread_revision'):
         fresh=read_draft(client,draft_id)
         if fresh['revision']!=revision or fresh['thread_revision']!=options['expected_thread_revision'] or fresh['stale']:
             raise ReviewConflict('写入前邮件或草稿已经变化，请保留当前编辑。')
+    recheck()
     client.service.users().drafts().update(userId='me', id=draft_id,body={'message':rendered}).execute()
     return read_draft(client, draft_id)
 
@@ -348,6 +360,9 @@ def prepare_snapshot(client,draft_id,revision,thread_revision,body,options=None)
     preview=validate_view({**view,**(options or {}).get('envelope',{}),'body':body,'attachments':files})
     if options is not None:preview.update(editable_body=True,body_version='v2',quote_chars=options.get('quote_chars'),tracking_enabled=bool(options.get('pixel')),managed_footer=options.get('footer',''))
     rendered=render_draft(client,draft_id,revision,body,options)
+    from app.mailboxes import current, sender
+    if current.get():
+        preview['from_address']=sender(client)
     marker=uuid.uuid4().hex
     raw=base64.urlsafe_b64encode(('X-Ikarao-Delivery: '+marker+'\r\n').encode()+_decode(rendered['raw'])).decode()
     return {'view':preview,'raw':raw}
@@ -360,7 +375,9 @@ def send_snapshot(client,draft_id,revision,thread_revision,raw):
     if view['revision']!=revision or view['thread_revision']!=thread_revision or view['stale']:
         raise ReviewConflict('邮件或草稿已变化，已停止发送，请重新审核。')
     message=BytesParser(policy=policy.default).parsebytes(_decode(raw))
-    if str(message.get('From',''))!=view.get('from_address',''):
+    from app.mailboxes import current, sender, recheck
+    expected=sender(client) if current.get() else view.get('from_address','')
+    if str(message.get('From',''))!=expected or len(message.get_all('From',[]))>1:
         raise ReviewConflict('预览发件邮箱已变更。')
     if view.get('new_mail') and not view.get('turns') and not view.get('bcc') and not message.get('Bcc'):
         from app.workbench_compose import envelope
@@ -379,6 +396,7 @@ def send_snapshot(client,draft_id,revision,thread_revision,raw):
             # Snapshots prepared by an older server do not have a marker.
             marker=uuid.uuid4().hex
             raw=base64.urlsafe_b64encode(('X-Ikarao-Delivery: '+marker+'\r\n').encode()+_decode(raw)).decode()
+    recheck()
     request=client.service.users().drafts().send(userId='me',body={
         'id':draft_id,'message':{'raw':raw,'threadId':view['thread_id']}})
     if boundary is not None:
@@ -407,11 +425,15 @@ def prepare_supplement(client,thread_id,pending=False,expected_message_id=None):
         existing=read_draft(client,row['id'])
         if existing['thread_id']==thread_id and not existing['stale']:return existing
     message=EmailMessage()
+    from app.mailboxes import sender
+    message['From']=sender(client)
     message['To']=recipient;message['Subject']=view.get('subject','') if view.get('subject','').lower().startswith('re:') else 'Re: '+view.get('subject','')
     message['Message-ID']=message_id;message['In-Reply-To']=parent;message['References']=parent
     message['X-Ikarao-Draft-Source']='human-reply-v1' if pending else 'human-supplement-v1'
     message['X-Ikarao-Editable-Body']='v2'
     set_plain_body(message,'\n\n'+DEFAULT_SIGNOFF)
+    from app.mailboxes import recheck
+    recheck()
     result=client.service.users().drafts().create(userId='me',body={'message':{
         'raw':base64.urlsafe_b64encode(message.as_bytes()).decode(),'threadId':thread_id}}).execute()
     return read_draft(client,result['id'])

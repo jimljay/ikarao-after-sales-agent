@@ -25,6 +25,8 @@ from app.operations import OperationsStore
 from app.simulation import EXAMPLES, SimulateTicketRequest, build_context
 from app.state_store import build_state_store
 from app.version import VERSION
+from app import mailboxes
+from functools import lru_cache
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("ikarao.after_sales")
@@ -41,6 +43,11 @@ _last_checks: dict = {}
 
 
 def get_settings() -> Settings:
+    bound=mailboxes.current.get()
+    return bound.settings if bound else base_settings()
+
+
+def base_settings() -> Settings:
     global _settings
     if _settings is None:
         _settings = Settings.from_env()
@@ -48,9 +55,14 @@ def get_settings() -> Settings:
 
 
 def get_operations() -> OperationsStore:
+    bound=mailboxes.current.get()
+    return mailboxes.operations(bound.box) if bound else base_operations()
+
+
+def base_operations() -> OperationsStore:
     global _operations
     if _operations is None:
-        s = get_settings()
+        s = base_settings()
         _operations = OperationsStore(s.state_backend, s.operations_db_path)
     return _operations
 
@@ -60,14 +72,21 @@ def get_mailbox_operations() -> OperationsStore:
     global _mailbox_operations
     s = get_settings()
     path = os.getenv("MAILBOX_LEASE_DB_PATH", "").strip()
-    if not path or s.state_backend != "sqlite" or path == s.operations_db_path:
+    if (mailboxes.current.get() and mailboxes.current.get().box["id"]!="default") or not path or s.state_backend != "sqlite" or path == s.operations_db_path:
         return get_operations()
     if _mailbox_operations is None:
         _mailbox_operations = OperationsStore("sqlite", path)
     return _mailbox_operations
 
 
+@lru_cache(maxsize=64)
+def mailbox_state(path):
+    return build_state_store('sqlite',path)
+
+
 def get_state_store():
+    if mailboxes.current.get() and mailboxes.current.get().box['id']!='default':
+        return mailbox_state(get_settings().sqlite_db_path)
     global _state_store
     if _state_store is None:
         s = get_settings()
@@ -76,26 +95,39 @@ def get_state_store():
 
 
 def get_agent_runner():
+    if get_settings() is not base_settings():
+        return AfterSalesAgentRunner(get_settings())
     global _agent_runner
     if _agent_runner is None:
         _agent_runner = AfterSalesAgentRunner(get_settings())
     return _agent_runner
 
 
+def build_gmail(s):
+    if configuration_status(s)["gmail"]["missing"]:
+        raise RuntimeError("Gmail is not configured")
+    return GmailServiceClient(
+        client_id=s.gmail_client_id, client_secret=s.gmail_client_secret,
+        refresh_token=s.gmail_refresh_token, support_email=s.support_email,
+        min_attachment_bytes=s.min_attachment_bytes, label_map=s.label_map,
+        processed_label=s.label_processed,
+        download_images=s.llm_supports_vision or s.llm_provider == "gemini",
+        download_videos=s.llm_provider == "gemini",
+    )
+
+
+@lru_cache(maxsize=32)
+def mailbox_client(path, identity, revision):
+    return build_gmail(get_settings())
+
+
 def get_gmail_client():
     global _gmail_client
+    s=get_settings()
+    if s is not base_settings():
+        return mailbox_client(s.operations_db_path,s.support_email,mailboxes.version())
     if _gmail_client is None:
-        s = get_settings()
-        if configuration_status(s)["gmail"]["missing"]:
-            raise RuntimeError("Gmail is not configured")
-        _gmail_client = GmailServiceClient(
-            client_id=s.gmail_client_id, client_secret=s.gmail_client_secret,
-            refresh_token=s.gmail_refresh_token, support_email=s.support_email,
-            min_attachment_bytes=s.min_attachment_bytes, label_map=s.label_map,
-            processed_label=s.label_processed,
-            download_images=s.llm_supports_vision or s.llm_provider == "gemini",
-            download_videos=s.llm_provider == "gemini",
-        )
+        _gmail_client=build_gmail(s)
     return _gmail_client
 
 
@@ -168,12 +200,19 @@ async def gmail_call(method: str, *args, **kwargs):
                       'prepare_manual_supplement','prepare_manual_reply','create_workbench_mail'}:
             await asyncio.to_thread(verify_leases)
         def invoke():
+            mailboxes.recheck()
             fn=getattr(get_gmail_client(),method)
             if method=='send_review_snapshot':
                 from app.review_mail import send_boundary
                 boundary=send_boundary.get()
                 if boundary is not None:boundary['phase']='adapter'
-            return fn(*args,**kwargs)
+            try:
+                return fn(*args,**kwargs)
+            except Exception as exc:
+                if getattr(getattr(exc,'resp',None),'status',None)==401 or (type(exc).__name__=='RefreshError' and 'invalid_grant' in str(exc)):
+                    mailboxes.invalidate()
+                    raise HTTPException(503,detail='邮箱授权已失效，请管理员重新授权。',headers={'X-Mailbox-State':'unavailable'}) from None
+                raise
         call = asyncio.create_task(asyncio.to_thread(invoke))
         try:
             return await asyncio.shield(call)
@@ -205,6 +244,9 @@ def require_llm() -> None:
 async def verify_mailbox() -> dict:
     profile = await gmail_call("get_profile")
     if str(profile.get("emailAddress", "")).lower() != get_settings().support_email:
+        mailboxes.invalidate()
+        if mailboxes.current.get():
+            raise HTTPException(502,detail='实际授权邮箱不匹配，请重新授权。',headers={'X-Mailbox-State':'unavailable'})
         raise RuntimeError("mailbox_mismatch")
     return profile
 
@@ -441,11 +483,15 @@ async def process_notification(payload: dict) -> dict:
 
 async def execute_job(job: dict) -> dict:
     if job['type'] == 'workbench_prepare':
-        await verify_mailbox()
         payload = job['payload']
-        row = await handle_thread(payload['thread_id'], workbench_prepare=True,
-                                  expected_message_id=payload['message_id'],requested_language=payload.get('reply_language','auto'))
+        mailboxes.verify_job(payload)
+        with mailboxes.job_owner(payload):
+            await verify_mailbox()
+            row = await handle_thread(payload['thread_id'], workbench_prepare=True,
+                                      expected_message_id=payload['message_id'],requested_language=payload.get('reply_language','auto'))
         return {'results': [row], 'failed': 0, 'succeeded': int(row['action'] in ('draft_created', 'draft_available'))}
+    if job["type"] == "auto_scan" and job['payload'].get('mailbox_revision',0)!=mailboxes.version():
+        return {'failed':0,'succeeded':0,'skipped':1,'results':[]}
     if job["type"] == "notification":
         return await process_notification(job["payload"])
     return await scan_unprocessed_inbox(job["payload"])
@@ -541,7 +587,7 @@ async def worker_loop():
     while True:
         _wake_worker.clear()
         try:
-            if await run_one_job():
+            if await mailboxes.each(run_one_job):
                 idle_delay = 3
                 continue
         except Exception as exc:
@@ -578,7 +624,7 @@ async def automatic_scan_tick() -> dict | None:
         require_llm()
         from app.reply_quality import batch_reply_choice
         payload = {"dry_run": False, "max_threads": min(state["max_threads"], s.max_scan_threads),
-                   "auto_generation": state["generation"], "received_after_ms": state["received_after_ms"],
+                   "mailbox_revision":mailboxes.version(), "auto_generation": state["generation"], "received_after_ms": state["received_after_ms"],
                    "page_token": state.get("page_token", ""), 'reply_language': batch_reply_choice(state)}
         dedupe = f"auto:{s.support_email}:{state['generation']}:{state['next_run_at']}:{payload['reply_language']}"
         job, _ = await asyncio.to_thread(ops.enqueue, "auto_scan", payload, dedupe)
@@ -593,7 +639,7 @@ async def automatic_scan_tick() -> dict | None:
 async def automatic_scan_loop():
     while True:
         try:
-            await automatic_scan_tick()
+            await mailboxes.each(automatic_scan_tick)
         except Exception as exc:
             logger.warning("Automatic scan scheduling failed (%s)", type(exc).__name__)
         await asyncio.sleep(5)
@@ -640,6 +686,22 @@ app = FastAPI(
                   {"name": "3 · 邮箱扫描与任务"}, {"name": "4 · 自动邮件通知"},
                   {"name": "5 · 定时自动扫描"}],
 )
+
+
+async def service_mailbox():
+    if base_settings().state_backend!='sqlite':
+        yield
+        return
+    def original():
+        with mailboxes.init().connection() as db:
+            b=mailboxes.load(db,'default')
+        mailboxes.check(b,None,'','admin')
+        return mailboxes.bind(b)
+    token=mailboxes.current.set(await asyncio.to_thread(original))
+    try:
+        yield
+    finally:
+        mailboxes.current.reset(token)
 
 
 class LimitBody:
@@ -738,7 +800,7 @@ class AutoScanRequest(BaseModel):
     max_threads: int = Field(default=5, ge=1, le=100, description="每轮处理上限，还受 MAX_SCAN_THREADS 限制。")
 
 
-@app.post("/notifications/initialize", tags=["4 · 自动邮件通知"], dependencies=[Depends(require_secret)],
+@app.post("/notifications/initialize", tags=["4 · 自动邮件通知"], dependencies=[Depends(require_secret), Depends(service_mailbox)],
           summary="启用 Pub/Sub 前初始化当前游标，不回扫旧未读邮件")
 async def initialize_notifications():
     require_gmail()
@@ -762,7 +824,7 @@ async def notification_status():
             "last_recovery": await asyncio.to_thread(get_operations().get, "notification-state:" + mailbox)}
 
 
-@app.get("/automation/inbox", tags=["5 · 定时自动扫描"], dependencies=[Depends(require_secret)],
+@app.get("/automation/inbox", tags=["5 · 定时自动扫描"], dependencies=[Depends(require_secret), Depends(service_mailbox)],
          summary="查看自动扫描状态、下次执行时间和最近任务")
 async def automatic_scan_status():
     s = get_settings()
@@ -782,7 +844,7 @@ async def automatic_scan_status():
             "note": "只处理本次启用后收到的未读收件箱邮件。每次暂停后重新开启会重设起点；电脑休眠或服务停止时暂停执行。仅创建草稿，不发送。"}
 
 
-@app.put("/automation/inbox", tags=["5 · 定时自动扫描"], dependencies=[Depends(require_secret)],
+@app.put("/automation/inbox", tags=["5 · 定时自动扫描"], dependencies=[Depends(require_secret), Depends(service_mailbox)],
          summary="开启或暂停定时扫描（默认每5分钟、每轮5个线程）")
 async def configure_automatic_scan(payload: AutoScanRequest = Body(openapi_examples={
     "start": {"summary": "每5分钟扫描新邮件", "value": {"enabled": True, "interval_seconds": 300, "max_threads": 5}},
@@ -799,7 +861,7 @@ async def configure_automatic_scan(payload: AutoScanRequest = Body(openapi_examp
     return await automatic_scan_status()
 
 
-@app.post("/connections/check", tags=["1 · 服务状态"], dependencies=[Depends(require_secret)], summary="手动检测真实连接（模型检测可能产生少量费用）")
+@app.post("/connections/check", tags=["1 · 服务状态"], dependencies=[Depends(require_secret), Depends(service_mailbox)], summary="手动检测真实连接（模型检测可能产生少量费用）")
 async def connections_check(payload: CheckRequest = Body(default=CheckRequest())):
     import time
     result = {}
@@ -894,7 +956,7 @@ async def enqueue_job(kind: str, payload: dict, dedupe_key: str = "") -> tuple[d
     return value
 
 
-@app.post("/cron/scan-inbox", tags=["3 · 邮箱扫描与任务"], dependencies=[Depends(require_secret)], status_code=202,
+@app.post("/cron/scan-inbox", tags=["3 · 邮箱扫描与任务"], dependencies=[Depends(require_secret), Depends(service_mailbox)], status_code=202,
           response_model=AcceptedJob, summary="提交邮箱扫描任务（默认只预览）")
 async def cron_scan_inbox(payload: ScanRequest = Body(default=ScanRequest())):
     require_gmail()
@@ -991,6 +1053,7 @@ async def gmail_pubsub_webhook(payload: PubSubEnvelope):
 # Human review endpoints are separate from all automatic model tools/jobs.
 from app.review_routes import router as review_router
 app.include_router(review_router)
+app.include_router(mailboxes.router)
 from app.feature_routes import router as feature_router, public as public_mail_router
 app.include_router(feature_router)
 from app.workbench_compose import router as compose_router

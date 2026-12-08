@@ -86,27 +86,32 @@ class OperationsStore:
             "last_job_id": None, "page_token": "",
         }
 
+    @staticmethod
+    def scan_settings(old, enabled, interval, limit, workbench, reply_language):
+        now = time.time()
+        old = old or {}
+        starting = enabled and not old.get("enabled")
+        value = {**old, "kind": "auto_scan", "enabled": enabled,
+                 "interval_seconds": interval, "max_threads": limit,
+                 "updated_at": now}
+        if workbench:
+            value['workbench_initialized'] = True
+            value.setdefault('reply_language','auto')
+            if reply_language is not None:
+                value['reply_language']=reply_language
+        if starting:
+            # Resume starts a new window; paused backlog is never imported.
+            value.update(received_after_ms=int(now * 1000), generation=uuid.uuid4().hex,
+                         next_run_at=now + interval, page_token="", last_job_id=None)
+        elif enabled:
+            value["next_run_at"] = now + interval
+        else:
+            value["next_run_at"] = None
+        return value
+
     def configure_auto_scan(self, mailbox: str, enabled: bool, interval: int, limit: int, workbench: bool = False, reply_language: str | None = None) -> dict:
         def update(old):
-            now = time.time()
-            old = old or {}
-            starting = enabled and not old.get("enabled")
-            value = {**old, "kind": "auto_scan", "enabled": enabled,
-                     "interval_seconds": interval, "max_threads": limit,
-                     "updated_at": now}
-            if workbench:
-                value['workbench_initialized'] = True
-                value.setdefault('reply_language','auto')
-                if reply_language is not None:
-                    value['reply_language']=reply_language
-            if starting:
-                # Resume starts a new window; paused backlog is never imported.
-                value.update(received_after_ms=int(now * 1000), generation=uuid.uuid4().hex,
-                             next_run_at=now + interval, page_token="", last_job_id=None)
-            elif enabled:
-                value["next_run_at"] = now + interval
-            else:
-                value["next_run_at"] = None
+            value = self.scan_settings(old, enabled, interval, limit, workbench, reply_language)
             return value, value
         return self._atomic("auto-scan:" + mailbox, update)
 

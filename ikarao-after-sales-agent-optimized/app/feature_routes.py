@@ -30,6 +30,11 @@ def store():
     return FeatureStore(Path(review.archive().path).with_name('workbench-features.db'),review.services().get_settings().support_email)
 
 
+def personal_store():
+    # Preserve each person's pre-existing preferences across inboxes.
+    return FeatureStore(Path(review.archive().path).with_name('workbench-features.db'),review.services().base_settings().support_email)
+
+
 def actor(request):return request.state.actor['id']
 
 
@@ -52,7 +57,7 @@ async def settings(request:Request):
     def tracking_settings(uid):
         return {k:v for k,v in s.settings(uid).items() if k in ('revision','tracking_default')}
     from app.workbench_compose import signature_fields
-    prefs=s.settings(actor(request))
+    prefs=personal_store().settings(actor(request))
     personal={k:v for k,v in prefs.items() if k in ('revision','tracking_default')}
     return {'personal':{**personal,**signature_fields(prefs)},'company':tracking_settings('*')}
 
@@ -172,7 +177,8 @@ async def retry_attachments(thread_id:str,payload:review.AutoDraftConsent):
 @router.put('/settings')
 async def edit_settings(payload:SettingsEdit,request:Request):
     if payload.scope=='company':review.administrator(request)
-    s=store();uid='*' if payload.scope=='company' else actor(request)
+    s=store() if payload.scope=='company' else personal_store()
+    uid='*' if payload.scope=='company' else actor(request)
     if payload.section=='signature':
         if payload.scope!='personal' or payload.signature is None or '\x00' in payload.signature:
             raise HTTPException(422,detail='请提供个人签名原文。')
@@ -245,7 +251,7 @@ def delete_private_file(s,row):
 @router.get('/drafts/{draft_id}/composer')
 async def composer(draft_id:str,request:Request):
     view=await review.gmail('read_review_draft',draft_id)
-    s=store();prefs=s.settings(actor(request))
+    s=store();prefs=personal_store().settings(actor(request))
     saved_ids=set(view.get('managed_upload_ids',[]))
     # Merely opening a draft never restores abandoned, unsaved uploads.
     rows=[r for r in s.uploads(draft_id,actor(request)) if r['id'] in saved_ids]
@@ -288,6 +294,8 @@ async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,ma
                 file.write(chunk)
         if not size:raise HTTPException(422,detail='文件为空。')
         mime=mimetypes.guess_type(name)[0] or 'application/octet-stream'
+        from app.mailboxes import recheck
+        await asyncio.to_thread(recheck)
         # Transactional quota recheck also covers concurrent upload requests.
         with s.db() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -589,6 +597,8 @@ def launch_job(job,payload,actor_data,kind,target):
 
 @router.post('/drafts/{draft_id}/rewrite-jobs')
 async def rewrite_job(draft_id:str,payload:review.Rewrite,request:Request):
+    from app.mailboxes import language
+    payload=language(payload)
     review.services().require_llm();review.services().require_gmail()
     job,created=store().new_job(draft_id,payload.revision,actor(request),reply_language=payload.reply_language)
     if created:launch_job(job,payload,request.state.actor,'rewrite',draft_id)
@@ -645,6 +655,8 @@ async def generate_followup(thread_id,request,requested_language='auto',expected
 
 @router.post('/threads/{thread_id}/followup-draft')
 async def followup_draft(thread_id:str,payload:review.AutoDraftConsent,request:Request):
+    from app.mailboxes import language
+    payload=language(payload)
     review.services().require_llm();review.services().require_gmail()
     if len(thread_id)>128:raise HTTPException(422)
     view=await review.gmail('read_review_thread',thread_id)

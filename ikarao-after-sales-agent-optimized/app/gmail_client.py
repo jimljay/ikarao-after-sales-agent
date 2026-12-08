@@ -392,6 +392,9 @@ class GmailServiceClient:
         msg['X-Ikarao-Draft-Source'] = 'agent-v1'
         msg['X-Ikarao-Editable-Body'] = 'v2'
         msg['X-Ikarao-Attachment-Processing'] = 'partial-v1' if partial_attachments else 'complete-v1'
+        from app.mailboxes import sender, current
+        if current.get():
+            msg['From']=sender(self)
         msg["To"] = to_email
         msg["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
         if rfc_message_id:
@@ -403,8 +406,22 @@ class GmailServiceClient:
         if customer_body.lstrip().startswith("[INTERNAL NOTE") or not customer_body.strip():
             raise RuntimeError("unsafe_or_empty_customer_draft")
         from app.review_mail import set_plain_body
+        if current.get():
+            from app.mail_display import DEFAULT_SIGNOFF
+            from app.workbench_compose import join_signature, signature_fields
+            from app.feature_routes import personal_store
+            c=current.get()
+            uid=c.job_actor or c.actor_id
+            sig=signature_fields(personal_store().settings(uid) if uid else {})['signature']
+            customer_body=join_signature(customer_body.removesuffix('\n\n'+DEFAULT_SIGNOFF),sig)
+            msg['X-Ikarao-Signature']=base64.urlsafe_b64encode(sig.encode()).decode()
+            msg['X-Ikarao-Quote-Length']='0'
+            import hashlib
+            msg['X-Ikarao-Body-Hash']=hashlib.sha256(customer_body.encode()).hexdigest()
         set_plain_body(msg,customer_body)
 
+        from app.mailboxes import recheck
+        recheck()
         encoded_msg = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
         draft = (
             self.service.users()

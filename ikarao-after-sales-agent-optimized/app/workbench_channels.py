@@ -28,9 +28,14 @@ def require_source(view,actor):
         raise HTTPException(409,detail='草稿发件邮箱或归属不一致，无法从当前账号发出。')
 
 
+def label():
+    from app.mailboxes import current
+    return current.get().box['channel'] if current.get() else '官网邮箱'
+
+
 def attributes(view):
     allowed=official(view)
-    return dict(channel='official' if allowed else 'unknown',channel_label='官网邮箱' if allowed else '未确认',
+    return dict(channel='official' if allowed else 'unknown',channel_label=label() if allowed else '未确认',
                 channel_reason='' if allowed else '发件邮箱未核实',channel_url=None,
                 can_send=allowed and os.getenv('HUMAN_SEND_ENABLED','').lower()=='true')
 
@@ -41,7 +46,7 @@ def capabilities(connected):
                              available=key=='official' and connected,can_compose=key=='official' and connected,
                              can_send=key=='official' and connected and os.getenv('HUMAN_SEND_ENABLED','').lower()=='true',
                              reason=('' if connected else '邮箱尚未连接') if key=='official' else '独立邮箱未启用')
-                         for key,label in [('official','官网邮箱'),('amazon','Amazon'),('shopify','Shopify')]],
+                         for key,label in [('official',label()),('amazon','Amazon'),('shopify','Shopify')]],
             'ai_available':bool(s.llm_api_key),'sorts':['newest','oldest','waiting']}
 
 

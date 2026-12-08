@@ -157,6 +157,7 @@ async def tick(force=False):
 async def loop():
     while True:
         if os.getenv('MAIL_SYNC_ENABLED','').lower()=='true':
-            try:await tick()
+            from app.mailboxes import each
+            try:await each(tick)
             except Exception:pass  # Status records safe exception class, never customer contents.
         await asyncio.sleep(2)

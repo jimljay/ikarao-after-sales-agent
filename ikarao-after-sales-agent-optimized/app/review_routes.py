@@ -33,7 +33,7 @@ _read_cache = {}
 _selected_jobs = set()
 
 def start_selected_job(job_id):
-    key=(asyncio.get_running_loop(),job_id)
+    key=(asyncio.get_running_loop(),services().get_settings().support_email,job_id)
     if key in _job_runners:return
     task=asyncio.create_task(services().run_one_job(job_id))
     _job_runners[key]=task
@@ -57,11 +57,17 @@ def archive() -> ReviewArchive:
     if s.state_backend != 'sqlite':
         raise HTTPException(503, detail='当前历史工作台使用本机持久化数据库；云端部署前需配置独立持久化档案存储。')
     path = os.getenv('REVIEW_DB_PATH') or str(Path(s.operations_db_path).parent / 'review-history.db')
+    from app.mailboxes import current
+    bound=current.get()
+    if bound and bound.box['id']!='default':
+        path=str(Path(path).with_name('review-history-'+bound.box['id']+'.db'))
     return ReviewArchive(path,s.support_email)
 
 
 def users() -> UserStore:
-    return UserStore(str(Path(archive().path).with_name('workbench-users.db')))
+    s=services().base_settings()
+    path=os.getenv('REVIEW_DB_PATH') or s.operations_db_path
+    return UserStore(str(Path(path).with_name('workbench-users.db')))
 
 
 def same_origin(request: Request, required: bool = False):
@@ -78,7 +84,29 @@ async def access(request: Request, response: Response):
     request.state.actor = actor
     same_origin(request, required=request.method not in ('GET', 'HEAD') and actor['id'] != 'operator')
     response.headers['Cache-Control'] = 'no-store'
-    archive()  # Do not pretend ephemeral Cloud Run storage is durable history.
+    from app import mailboxes
+    path=request.url.path
+    account=path.startswith(('/review/mailboxes','/review/users')) or path in {
+        '/review/start-link','/review/password','/review/account','/review/account-audit'}
+    if path in ('/review/status','/review/profile') and 'x-mailbox-id' not in request.headers and 'mailbox_id' not in request.query_params:
+        account=True
+        try:
+            bound=await asyncio.to_thread(mailboxes.select,request,actor)
+        except HTTPException:
+            bound=None
+    else:
+        try:
+            bound=None if account else await asyncio.to_thread(mailboxes.select,request,actor)
+        except HTTPException as exc:
+            exc.headers={'X-Mailbox-State':'unavailable'}
+            raise
+    request.state.no_mailbox=bound is None
+    ctx=mailboxes.current.set(bound)
+    try:
+        archive()
+        yield
+    finally:
+        mailboxes.current.reset(ctx)
 
 
 @contextlib.asynccontextmanager
@@ -347,6 +375,10 @@ async def status(request: Request):
     s = services().get_settings()
     # Account administration remains available before Gmail is configured or
     # while its API is unavailable. Never equate account login with Gmail auth.
+    if getattr(request.state,'no_mailbox',False):
+        return {'mailbox':None,'send_enabled':False,'model_provider':s.llm_provider,
+                'model_host':urlsplit(s.llm_base_url).hostname,'archive_total':0,
+                'user':request.state.actor,'mailbox_connected':False}
     connected = False
     if s.gmail_client_id and s.gmail_client_secret and s.gmail_refresh_token:
         try:
@@ -376,7 +408,7 @@ async def profile(request: Request):
     staff.update(use_product_knowledge=True,manage_product_knowledge=actor['role']=='admin')
     if actor['role']=='admin':
         staff.update(manage_accounts=True,manage_automation=True,manage_archive=True,manage_company_signature=False)
-    return {'user':actor,'permissions':staff,'mailbox':services().get_settings().support_email}
+    return {'user':actor,'permissions':staff,'mailbox':None if getattr(request.state,'no_mailbox',False) else services().get_settings().support_email}
 
 
 @api.get('/sync-status')
@@ -608,6 +640,8 @@ class Rewrite(BaseModel):
 
 @api.post('/drafts/{draft_id}/rewrite')
 async def rewrite(draft_id: str, payload: Rewrite, request: Request):
+    from app.mailboxes import language
+    payload=language(payload)
     main = services()
     main.require_gmail()
     main.require_llm()
@@ -732,6 +766,8 @@ async def prepare(draft_id: str, payload: Prepare, request: Request):
         body,_,options=compose_edit(previous,payload,request)
         snapshot=await gmail('prepare_review_snapshot',draft_id,payload.revision,payload.thread_revision,body,options)
         view=snapshot['view']=await draft_details(snapshot['view'],explicit_preview=True)
+        from app.mailboxes import version
+        view['mailbox_revision']=version()
         if payload.signature_revision is not None:
             view['signature_revision']=payload.signature_revision
         preview_evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'],view=previous,preview_id=payload.reviewed_preview_id)
@@ -777,6 +813,9 @@ async def send(draft_id: str, payload: Confirm, request: Request):
             if not approval.get('content_preview'):
                 raise HTTPException(409,detail='签名规则已更新，请重新预览后发送。')
             intent=conflict(feature_store().preview,payload.token,draft_id,request.state.actor['id'])
+            from app.mailboxes import version
+            if intent['view'].get('mailbox_revision',0)!=version():
+                raise send_error('changed')
             fresh=await gmail('read_review_draft',draft_id)
             if fresh['revision']!=source_revision or fresh['thread_revision']!=approval['thread_revision'] or fresh['stale']:
                 raise send_error('changed')
@@ -1122,6 +1161,8 @@ async def visible_threads(payload:VisibleThreads):
 
 @api.post('/threads/{thread_id}/prepare-reply')
 async def prepare_reply(thread_id: str, payload: AutoDraftConsent):
+    from app.mailboxes import language
+    payload=language(payload)
     if not thread_id.strip() or len(thread_id) > 128:
         raise HTTPException(422, detail='无效邮件线程。')
     main = services()
@@ -1185,11 +1226,14 @@ async def prepare_reply(thread_id: str, payload: AutoDraftConsent):
         return {**preparing,'reason':'model_unavailable'}
     # Selection explicitly authorizes this one thread, including an old pending
     # thread. Existing manual drafts are preserved; only one Agent reply is made.
+    from app.mailboxes import current, version
+    binding=current.get()
     dedupe = 'workbench-prepare:'+main.get_settings().support_email+':'+thread_id+':'+turns[-1]['id']+':'+first['language']
     for _ in range(20):
         try:
             job, _ = await asyncio.to_thread(main.get_operations().enqueue,'workbench_prepare',
-                {'mailbox':main.get_settings().support_email.lower(),'thread_id':thread_id,'message_id':turns[-1]['id'],'reply_language':payload.reply_language},dedupe)
+                {'mailbox':main.get_settings().support_email.lower(),'thread_id':thread_id,'message_id':turns[-1]['id'],'reply_language':payload.reply_language,
+                 'mailbox_revision':version(),'requester':binding.actor_id if binding else ''},dedupe)
         except (RuntimeError,OSError):
             return preparing
         if job['status'] in ('queued', 'running'):

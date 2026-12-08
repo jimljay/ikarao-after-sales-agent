@@ -5,6 +5,7 @@ google-genai==1.55.0
 google-api-python-client==2.154.0
 google-auth==2.36.0
 google-auth-oauthlib==1.2.1
+cryptography>=42  # AES-GCM for mailbox grants
 pycryptodome==4.6.0
 # The bundled local FastMCP server uses SDK v1 APIs.
 mcp==1.26.0

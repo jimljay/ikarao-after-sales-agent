@@ -19,12 +19,15 @@ router=APIRouter(prefix='/review',dependencies=[Depends(review.access)])
 
 
 def signature_fields(prefs):
-    return {'signature':prefs.get('signature_text',DEFAULT_SIGNOFF),
+    from app.mailboxes import current
+    fallback=current.get().box['default_signature'] if current.get() else DEFAULT_SIGNOFF
+    return {'signature':prefs.get('signature_text',fallback),
             'signature_configured':'signature_text' in prefs}
 
 
 def signature(uid,revision):
-    prefs=store().settings(uid)
+    from app.feature_routes import personal_store
+    prefs=personal_store().settings(uid)
     if prefs['revision']!=revision:
         raise HTTPException(409,detail='签名设置已更新，请刷新设置后重新审核。')
     return signature_fields(prefs)['signature']
@@ -131,6 +134,8 @@ class Assist(BaseModel):
 
 @router.post('/compose/assist')
 async def assist(payload:Assist,request:Request):
+    from app.mailboxes import language
+    payload=language(payload)
     if not (payload.body.strip() or payload.subject.strip()) or payload.reply_language not in LANGUAGES:
         raise HTTPException(422,detail='请填写主题或写信要点，并选择支持的语言。')
     main=review.services()

@@ -41,6 +41,7 @@ def intercept(route):
     if req.method!='GET' and not (req.method=='POST' and path.endswith('/prepare-reply')):
         errors.append('unexpected write '+path)
         return route.abort()
+    if path=='/review/mailboxes':return route.fulfill(json=dict(mailboxes=[dict(id='default',email='staff@example.test',enabled=True,available=True,revision=0,status='connected')],admin=False,selected_id='default',oauth_configured=False))
     if path=='/review/channels':return route.fulfill(json={'channels':[]})
     if path=='/review/settings':return route.fulfill(json={'personal':{'signature':'','revision':1}})
     if path=='/review/status':

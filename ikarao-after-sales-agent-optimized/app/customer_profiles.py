@@ -337,11 +337,16 @@ def backfill_tick(limit=50):
     return s.put_settings(key,value,state['revision'])
 
 
+async def profile_tick():
+    await asyncio.to_thread(migrate_tick)
+    await asyncio.to_thread(backfill_tick)
+
+
 async def loop():
     while True:
         try:
-            await asyncio.to_thread(migrate_tick)
-            await asyncio.to_thread(backfill_tick)
+            from app.mailboxes import each
+            await each(profile_tick)
         except Exception:pass  # Mirror sync continues; profiles also update on each new thread.
         await asyncio.sleep(2)
 
