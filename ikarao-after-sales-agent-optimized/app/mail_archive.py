@@ -39,6 +39,9 @@ def _listed_summary(raw):
     if row.get('reply_state') == 'pending' and seel_statement(
             row.get('sender') or row.get('customer'), row.get('subject')):
         row.update(reply_state='notice', notice_reason='seel_weekly_statement')
+    row['customer_received_ms']=row.get('latest_customer_ms') or None
+    row.update(channel='official',channel_label='官网邮箱',channel_reason='',channel_url=None,
+               can_send=os.getenv('HUMAN_SEND_ENABLED','').lower()=='true',phone_hit=None,deadline_ms=None)
     return row
 
 
@@ -89,7 +92,8 @@ class MailArchive:
         times = {}
         def legacy_customer_ms(tid, snapshot, mid):
             if tid not in times:
-                times[tid] = _customer_ms(json.loads(zlib.decompress(snapshot)).get('turns',[]), mid)
+                turns=json.loads(zlib.decompress(snapshot)).get('turns',[])
+                times[tid] = _customer_ms(turns,mid) or _customer_ms(turns,None)
             return times[tid]
         db.create_function('legacy_customer_ms',3,legacy_customer_ms)
         db.create_function('seel_statement',2,seel_statement)
@@ -116,6 +120,7 @@ class MailArchive:
             db.execute('BEGIN IMMEDIATE')
             mid=summary.get('latest_customer_message_id') or (turns[-1].get('id') if turns else '')
             if mid:summary.setdefault('latest_customer_message_id',mid)
+            summary['latest_customer_ms'] = _customer_ms(turns, summary.get('latest_customer_message_id')) or _customer_ms(turns,None)
             if summary.get('reply_state') == 'pending':
                 summary['latest_customer_ms'] = _customer_ms(turns, mid)
                 summary.setdefault('subject', view.get('subject',''))
@@ -172,7 +177,7 @@ class MailArchive:
         found={row['id']:_listed_summary(row['summary']) for row in rows}
         keys=('id','thread_id','reply_state','latest_customer_message_id','last_reply_message_id',
               'has_agent_draft','has_supplement_draft','received_ms','latest_customer_ms','disposition',
-              'draft_id','subject','customer','sender','date','gmail_history_id')
+              'draft_id','subject','customer','sender','date','gmail_history_id','customer_received_ms','channel','channel_label')
         return {'items':[{k:found[i][k] for k in keys if k in found[i]} for i in ids if i in found],
                 'missing':[i for i in ids if i not in found]}
 
@@ -193,7 +198,7 @@ class MailArchive:
             args.extend([query]*3)
         return where,args
 
-    def pending_page(self, query, draft_filter, cursor=None, limit=100):
+    def pending_page(self, query, draft_filter, cursor=None, limit=100,sort='newest'):
         """Pending work is always recent, including requests from older archive-scope clients."""
         where,args = self.list_filter('pending', query, 'recent')
         if draft_filter != 'all':
@@ -202,28 +207,34 @@ class MailArchive:
         with self.connection() as db:
             db.execute('BEGIN')
             total = db.execute('SELECT COUNT(*) FROM mail_threads t WHERE '+where,args).fetchone()[0]
+            ascending = sort in ('waiting','oldest')
+            direction,op = ('ASC','>') if ascending else ('DESC','<')
             if cursor:
                 ms, tid = cursor
-                where += f' AND ({_CUSTOMER_MS} < ? OR ({_CUSTOMER_MS} = ? AND id > ?))'
+                where += f' AND ({_CUSTOMER_MS} {op} ? OR ({_CUSTOMER_MS} = ? AND id > ?))'
                 args.extend([ms, ms, tid])
             rows = db.execute(f'SELECT {_CUSTOMER_MS} AS customer_ms,id,summary FROM mail_threads t WHERE '+where+
-                              ' ORDER BY customer_ms DESC,id LIMIT ?', [*args,limit+1]).fetchall()
+                              f' ORDER BY customer_ms {direction},id LIMIT ?', [*args,limit+1]).fetchall()
         token = ''
         if len(rows)>limit:
             last = rows[limit-1]
             token = str(last['customer_ms'])+':'+last['id']
-        return {'threads':[_listed_summary(r['summary']) for r in rows[:limit]], 'total':total,
+        return {'threads':[{**_listed_summary(r['summary']),'customer_received_ms':r['customer_ms']} for r in rows[:limit]], 'total':total,
                 'next_page_token':token}
 
-    def search(self,state='all',query='',offset=0,limit=100,scope=None):
+    def search(self,state='all',query='',offset=0,limit=100,scope=None,sort=None):
         scope=scope or ('archive' if state=='no_reply' else 'recent')
-        if state=='no_reply':return mail_disposition.search(self,query,offset,limit,scope)
+        if state=='no_reply':return mail_disposition.search(self,query,offset,limit,scope,sort)
         where,args=self.list_filter(state,query,scope)
         with self.connection() as db:
             total=db.execute('SELECT COUNT(*) FROM mail_threads t WHERE '+where,args).fetchone()[0]
-            rows=db.execute('SELECT summary FROM mail_threads t WHERE '+where+' ORDER BY latest_ms DESC,id LIMIT ? OFFSET ?',
+            order='latest_ms DESC,id'
+            if sort:
+                direction='ASC' if sort in ('oldest','waiting') else 'DESC'
+                order=f'nullif(customer_ms,0) {direction} NULLS LAST,id'
+            rows=db.execute(f'SELECT summary,{_CUSTOMER_MS} AS customer_ms FROM mail_threads t WHERE '+where+' ORDER BY '+order+' LIMIT ? OFFSET ?',
                             [*args,limit,offset]).fetchall()
-        return {'threads':[_listed_summary(row[0]) for row in rows],'total':total,
+        return {'threads':[{**_listed_summary(row[0]),'customer_received_ms':row[1] or None} for row in rows],'total':total,
                 'next_offset':offset+len(rows) if offset+len(rows)<total else None}
     def customer(self,email,offset=0):
         with self.connection() as db:

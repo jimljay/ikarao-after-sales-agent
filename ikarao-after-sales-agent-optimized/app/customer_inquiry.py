@@ -62,6 +62,15 @@ def message_subject(view, turn, mailbox, email):
     return (view.get('subject') or '').strip()
 
 
+def serial_subject(view,turn,mailbox,email):
+    subject=message_subject(view,turn,mailbox,email)
+    body=clean(turn.get('body',''))
+    # A corrected number or explicitly new topic supersedes a carried-over title.
+    if re.search(r'(?i)\b(?:correction|correct (?:serial|s/?n)|different device|another device|new (?:question|topic)|wrong serial)\b|更正|纠正|另一台|换个',body):
+        return ''
+    return subject
+
+
 def models_in(body):
     text=clean(body)
     sentences=re.split(r'(?<=[.!?。！？])\s+|\n',text)
@@ -127,7 +136,8 @@ def ensure(s,view,email):
     latest=turns[-1] if turns else {};last_models=models_in(latest.get('body',''))
     latest_key=latest.get('id') or 'body:'+hashlib.sha256(clean(latest.get('body','')).encode()).hexdigest()
     profile=s.customer(email)
-    serial_hints=sn_device.serial_context(view,latest,profile,clean(latest.get('body','')))
+    subject=serial_subject(view,latest,s.mailbox,email)
+    serial_hints=sn_device.serial_context(view,latest,profile,clean(latest.get('body','')),subject)
     selected=last_models;origin=latest
     reset=bool(re.search(r'(?i)different (?:device|product|model)|another (?:device|product)|new (?:topic|question)|换个|另一个(?:设备|型号|问题)',clean(latest.get('body',''))))
     if not selected and not reset and not serial_hints:
@@ -158,7 +168,7 @@ def ensure(s,view,email):
                     bool(selected) and source.get('inquiry_models')==selected and not reset))
     if manual_sn:
         serial_hints=sn_device.hints(profile.get('fields',{}).get('serial_number',''),latest_key,'manual')
-    fingerprint=hashlib.sha256(json.dumps([6,manual_sn,serial_hints,
+    fingerprint=hashlib.sha256(json.dumps([7,manual_sn,serial_hints,
         sorted((f['value'],f.get('attachment',''),f.get('reading_reliability','')) for f in sn_device.attachment_facts(view,latest.get('id',''),include_uncertain=True)),[(t.get('id',''),message_subject(view,t,s.mailbox,email),clean(t.get('body',''))) for t in turns],attachment_context],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
     with s.db() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -216,6 +226,8 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     candidates=extract_candidates({**view,'turns':[{**t,'body':clean(t.get('body','')),'subject':''} for t in span]})
     phone_candidates=extract_candidates({**view,'turns':[{**t,'body':clean(t.get('body','')),'subject':''} for t in turns]})
     candidates.extend(c for c in phone_candidates if c['field']=='phone' and c not in candidates)
+    for turn in span:
+        candidates.extend(sn_device.subject_facts(serial_subject(view,turn,mailbox,email),turn,view))
     span_ids={t.get('id') for t in span}
     for mid in span_ids:
         candidates.extend(sn_device.attachment_facts(view,mid))
@@ -235,6 +247,8 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
         # A matching label in this customer turn is direct evidence even if a cached
         # semantic verdict omitted the SN fact or staff corrected just the model.
         def current_label(c):
+            if c['field']=='serial_number' and c.get('method') in ('customer_subject','customer_mail') and turns and c.get('message_id')==turns[-1].get('id'):
+                return True
             if c['field']!='serial_number' or c.get('method')!='attachment_ocr' or len(inquiry.get('models',[]))!=1:
                 return False
             if not turns or c.get('message_id')!=turns[-1].get('id'):
@@ -288,7 +302,12 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     for key in ('serial_number','channel','order_number','phone'):
         vals=list(dict.fromkeys(c['value'] for c in candidates if c['field']==key)) if key=='phone' or not presales and len(models)<2 else []
         if key=='serial_number':
-            vals=list({v.casefold():v for v in vals if not sn_device.prefix_only(v)}.values())
+            # Current confirmed correction wins. Otherwise different complete
+            # identifiers must be reviewed even when they share a model prefix.
+            direct_sn=[c for c in candidates if c['field']==key and turns and c.get('message_id')==turns[-1].get('id')]
+            if vals and any(c.get('device_relation')=='correction' for c in direct_sn):
+                vals=[c['value'] for c in direct_sn]
+            vals=list({v.casefold():v for v in reversed(vals) if not sn_device.prefix_only(v)}.values())
             if inquiry.get('sn_conflict') or (len(models)==1 and any(
                     not sn_device.compatible(models[0],h['model']) for v in vals
                     for h in sn_device.hints(v,'','attachment_ocr'))):

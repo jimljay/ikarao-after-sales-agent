@@ -25,6 +25,9 @@ def synthetic_page(out: Path, **options):
             with suppress(Error):
                 context.tracing.stop(path=out / 'trace.zip')
             raise
+        else:
+            # Finish the trace before Chrome detaches, including long successful runs.
+            context.tracing.stop()
         finally:
             context.close()
             browser.close()

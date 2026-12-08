@@ -181,6 +181,7 @@ class TestWorkbench(unittest.TestCase):
         path='/review/drafts/r1/rewrite'
         self.assertEqual(self.client.post(path,headers=test_api.HEADERS,json={'revision':REV,'confirmed':False}).status_code,422)
         self.runner.process_ticket.assert_not_called()
+        self.runner.process_ticket.return_value={**test_api.good_result(),'draft_reply':'Guten Tag, bitte überprüfen Sie das Kabel.'}
         result=self.client.post(path,headers=test_api.HEADERS,json={'revision':REV,'reply_language':'de','confirmed':True})
         self.assertEqual(result.status_code,200)
         self.assertFalse(result.json()['saved'])
@@ -272,7 +273,7 @@ class TestWorkbench(unittest.TestCase):
 
     def test_rewrite_separates_internal_notes(self):
         self.runner.process_ticket.return_value={'draft_reply':'[INTERNAL NOTE: internal only]\n\n---\n\nGuten Tag, bitte senden Sie Ihre Bestellnummer.','internal_summary':'人工核查'}
-        result=self.client.post('/review/drafts/r1/rewrite',headers=test_api.HEADERS,json={'revision':REV,'confirmed':True})
+        result=self.client.post('/review/drafts/r1/rewrite',headers=test_api.HEADERS,json={'revision':REV,'reply_language':'de','confirmed':True})
         self.assertEqual(result.status_code,200)
         self.assertNotIn('INTERNAL',result.json()['body'])
         self.assertEqual(result.json()['internal_summary'],'人工核查')

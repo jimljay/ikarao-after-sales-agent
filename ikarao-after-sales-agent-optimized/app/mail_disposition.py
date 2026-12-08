@@ -82,16 +82,20 @@ def list_filter(mailbox,query,scope):
     return where,args
 
 
-def search(archive,query,offset,limit,scope='archive'):
+def search(archive,query,offset,limit,scope='archive',sort=None):
     where,args=list_filter(archive.mailbox,query,scope)
     with archive.connection() as db:
         total=db.execute('SELECT count(*) FROM mail_dispositions d WHERE '+where,args).fetchone()[0]
-        rows=db.execute('SELECT d.* FROM mail_dispositions d WHERE '+where+' ORDER BY updated_at DESC,message_id LIMIT ? OFFSET ?',args+[limit,offset])
+        order='updated_at DESC,message_id'
+        if sort:
+            order="coalesce(json_extract(summary,'$.latest_customer_ms'),json_extract(summary,'$.received_ms')) "+('DESC' if sort=='newest' else 'ASC')+' NULLS LAST,message_id'
+        rows=db.execute('SELECT d.* FROM mail_dispositions d WHERE '+where+' ORDER BY '+order+' LIMIT ? OFFSET ?',args+[limit,offset])
         threads=[]
         for row in rows:
             summary=json.loads(row['summary'])
             decision={k:row[k] for k in ('thread_id','message_id','revision','actor','actor_id','updated_at')}
-            threads.append({**summary,'disposition':{**decision,'active':True}})
+            threads.append({**summary,'customer_received_ms':summary.get('latest_customer_ms') or summary.get('received_ms'),
+                            'channel':'official','channel_label':'官网邮箱','disposition':{**decision,'active':True}})
     return {'threads':threads,'total':total,'next_offset':offset+len(threads) if offset+len(threads)<total else None}
 
 

@@ -35,7 +35,7 @@ class ReplyTargets(unittest.TestCase):
         self.assertTrue(draft_readiness_error('客服团队','zh'))
     def test_saved_batch_language_and_legacy_default(self):
         from app.reply_quality import batch_reply_choice
-        self.assertEqual(batch_reply_choice({}),'en')
+        self.assertEqual(batch_reply_choice({}),'auto')
         self.assertEqual(batch_reply_choice({'reply_language':'en'}),'en')
         self.assertEqual(batch_reply_choice({'reply_language':'auto'}),'auto')
         self.assertEqual(batch_reply_choice({'reply_language':'en','reply_language_explicit':True}),'en')

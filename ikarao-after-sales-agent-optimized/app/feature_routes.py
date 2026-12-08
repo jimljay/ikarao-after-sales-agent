@@ -41,6 +41,7 @@ def conflict(function,*args):
 class SettingsEdit(BaseModel):
     revision:int=Field(ge=0)
     scope:str=Field(pattern='^(personal|company)$')
+    signature:str|None=Field(default=None,max_length=1200)
     section:Literal['signature','tracking'] | None = None
     tracking_default:bool=True
 
@@ -50,7 +51,10 @@ async def settings(request:Request):
     s=store()
     def tracking_settings(uid):
         return {k:v for k,v in s.settings(uid).items() if k in ('revision','tracking_default')}
-    return {'personal':tracking_settings(actor(request)),'company':tracking_settings('*')}
+    from app.workbench_compose import signature_fields
+    prefs=s.settings(actor(request))
+    personal={k:v for k,v in prefs.items() if k in ('revision','tracking_default')}
+    return {'personal':{**personal,**signature_fields(prefs)},'company':tracking_settings('*')}
 
 
 @router.delete('/send-previews/{token}')
@@ -170,7 +174,13 @@ async def edit_settings(payload:SettingsEdit,request:Request):
     if payload.scope=='company':review.administrator(request)
     s=store();uid='*' if payload.scope=='company' else actor(request)
     if payload.section=='signature':
-        raise HTTPException(409,detail='对客签名统一为 Ikarao Team。')
+        if payload.scope!='personal' or payload.signature is None or '\x00' in payload.signature:
+            raise HTTPException(422,detail='请提供个人签名原文。')
+        prefs=s.settings(uid)
+        prefs.pop('revision')
+        conflict(s.put_settings,uid,{**prefs,'signature_text':payload.signature},payload.revision)
+        s.audit(uid,'personal_signature',uid)
+        return await settings(request)
     previous=s.settings(uid)
     if previous.pop('revision')!=payload.revision:
         raise HTTPException(409,detail='内容已由其他同事修改，请重新打开后保存。')
@@ -447,7 +457,8 @@ async def customer(thread_id:str):
         if unclear:
             profile['product_summary_sources']['serial_number']={k:v for k,v in unclear.items()
                 if k in {'method','thread_id','message_id','reading_status','reading_reliability','attachment'}}
-    return {'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
+    from app.workbench_channels import activation
+    return {'activation':activation(),'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
 
 
 class ERPRefresh(BaseModel):
@@ -610,7 +621,7 @@ async def generate_followup(thread_id,request,requested_language='auto',expected
     from app.document_reading import enrich_for_draft as enrich
     await stage(request,'正在读取附件与 OCR')
     context=await enrich({**view,'turns':[{**t,'role':'support' if t.get('is_support') else 'customer'} for t in view.get('turns',[])],
-                         'attachments':attachments,'sender_email':email,'sender':email,'reply_language':reply_language,
+                         'attachments':attachments,'sender_email':email,'sender':email,'reply_language':reply_language,'requested_language':requested_language,
                          'followup_instruction':'Write a concise follow-up to our most recent support reply. Do not treat our own reply as a new customer request. Ask only about outstanding questions. Do not claim actions not backed by evidence.'})
     await stage(request,'模型正在生成跟进回复')
     result=await review.services().get_agent_runner().process_ticket(context)

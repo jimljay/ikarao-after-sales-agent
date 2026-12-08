@@ -7,15 +7,6 @@ from app.email_parser import strip_quoted_reply
 LANGUAGES = {'auto': '跟随客户语言', 'de': '德语', 'en': '英语', 'fr': '法语',
              'es': '西班牙语', 'it': '意大利语', 'pt': '葡萄牙语', 'nl': '荷兰语',
              'zh': '中文', 'ja': '日语', 'ko': '韩语'}
-WORDS = {
-    'de': 'ich habe danke hallo nicht mein meine meinen meiner eine einen ist kann können für bitte fragen werden die und sie mir sich das der den zur',
-    'en': 'hello thank thanks please the this that with have can could would your my is does not and for',
-    'fr': 'bonjour merci avec pour votre vous suis pas est une mon ma des dans comment',
-    'es': 'hola gracias quiero tengo puede puedo para por mi pedido una está cómo con',
-    'it': 'buongiorno grazie vorrei sono non mio mia posso della della per avete funziona',
-    'pt': 'olá obrigado obrigada gostaria tenho não meu minha pode para com uma funciona',
-    'nl': 'hallo bedankt graag mijn niet het een voor werkt kunnen heb jullie met',
-}
 
 
 def reply_text(body: str) -> str:
@@ -27,83 +18,29 @@ def reply_text(body: str) -> str:
 
 
 def detect_language(text: str) -> str:
-    text = reply_text(text)
-    if re.search(r'[\u3040-\u30ff]', text):
-        return 'ja'
-    if re.search(r'[\uac00-\ud7af]', text):
-        return 'ko'
-    if len(re.findall(r'[\u4e00-\u9fff]', text)) >= 5:
-        return 'zh'
-    tokens = set(re.findall(r'[^\W\d_]+', text.lower()))
-    scores = sorted(((len(tokens & set(words.split())), code) for code, words in WORDS.items()), reverse=True)
-    # Short or mixed-language messages stay unknown; no forced English fallback.
-    return scores[0][1] if scores[0][0] >= 3 and scores[0][0] >= scores[1][0] + 2 else ''
+    from app.reply_language import identify
+    return identify(reply_text(text))
 
 
 def batch_reply_choice(state):
     """Preserve the mailbox's saved batch choice, including legacy English."""
     choice = state.get('reply_language')
-    return choice if choice in LANGUAGES else 'en'
+    return choice if choice in LANGUAGES else 'auto'
 
 
 def target_language(turns, explicit='auto'):
     """Select one language for every generated customer-facing variant."""
     if explicit in LANGUAGES and explicit!='auto':
         return explicit
-    from email.utils import parseaddr
-    from app.customer_inquiry import clean
-    from app.email_parser import parse_website_form_submission, is_website_support_form
-    from app.mail_display import split_quoted_content
-    identity=None
-    for turn in reversed(turns or []):
-        if turn.get('is_support') or turn.get('role')=='support' or turn.get('profile_eligible') is False:
-            continue
-        raw=turn.get('body') or ''
-        headers={'from':turn.get('sender') or turn.get('from',''),'subject':turn.get('subject','')}
-        form=parse_website_form_submission(clean(raw)) if is_website_support_form(headers) else {}
-        sender=(form.get('customer_email') if form.get('problem_description') else None) or parseaddr(turn.get('sender') or turn.get('from',''))[1]
-        if identity is None:identity=sender.casefold()
-        if identity and sender.casefold()!=identity:break
-        raw=form.get('problem_description') or raw
-        body=clean(raw)
-        if not body and thanks_only(split_quoted_content(raw)[0]):
-            body=reply_text(split_quoted_content(raw)[0])
-        latin=re.findall(r"[A-Za-zÀ-ž]+",body)
-        words={w.casefold() for w in latin}
-        han=re.findall(r'[一-鿿]',body)
-        # A quoted display label or error is often in another language.
-        # Prefer the language of the surrounding sentence when it is substantial.
-        western=detect_language(' '.join(latin))
-        if western and len(latin)>=4 and len(han)<=2*len(latin):
-            return western
-        phrase=body.strip().casefold().strip('.,!?！。，？ ')
-        for code,markers in SHORT_LANGUAGE.items():
-            if phrase in markers:return code
-        if re.search(r'[぀-ヿ]',body):return 'ja'
-        if re.search(r'[가-힯]',body):return 'ko'
-        if han and (not latin or len(han)>2*len(latin)):
-            return 'zh'
-        if western:return western
-        if words & {'cannot','charging','reset','please','thanks','hello','won','broken','screen','yes'}:
-            return 'en'
-    return 'en'
-
-
-SHORT_LANGUAGE={'en':{'thanks','thank you','hello','yes','no'},'de':{'danke','vielen dank','hallo'},
-    'fr':{'merci','merci beaucoup','bonjour'},'es':{'gracias','muchas gracias','hola'},
-    'pt':{'obrigado','obrigada','olá'},'nl':{'bedankt','dankjewel'},'it':{'grazie','buongiorno'}}
+    from app.reply_language import customer_language
+    return customer_language(turns) or 'en'
 
 
 def mismatched_generated_language(body, target):
-    # Validate the entire outgoing authored text, including closing lines.
-    text=re.sub(r'https?://\S+','',body)
-    if any(x in text for x in ('[INTERNAL NOTE','内部备注：','内部摘要：')):return True
-    if target not in ('zh','ja','ko') and re.search(r'[一-鿿぀-ヿ가-힯]',text):return True
-    if target=='zh' and not re.search(r'[一-鿿]',text):return True
-    if target=='ko' and not re.search(r'[가-힯]',text):return True
-    if target=='ja' and not re.search(r'[぀-ヿ]',text):return True
-    detected=detect_language(text)
-    return bool(detected and detected!=target and target not in ('zh','ja','ko'))
+    from app.reply_language import check_output
+    if any(x in body for x in ('[INTERNAL NOTE','内部备注：','内部摘要：')):
+        return True
+    return check_output(body, target) != 'match'
 
 
 def customer_text(turns: list[dict]) -> str:
@@ -132,10 +69,10 @@ THANKS_REPLIES={
 
 def thanks_only(text):
     """Recognize a small affirmative acknowledgment, never a new request."""
-    value=reply_text(text).strip()
+    value=reply_text(text).strip().lstrip('¡').strip()
     if len(value)>200 or '?' in value or '？' in value:return False
     if re.search(r'(?i)\b(?:but|however|still|broken|refund|replacement|cancel|problem|question|help|cannot|can.t)\b|但是|不过|仍然|退款|换机|坏了',value):return False
-    return bool(re.fullmatch(r"(?is)\s*(?:(?:hi|hello|great|perfect|awesome|okay|ok|yes)[!, .]*)?(?:thanks(?:\s+(?:so|very)\s+much|\s+a\s+lot)?|thank\s+you(?:\s+(?:so|very)\s+much)?|danke(?:\s+schön)?|vielen\s+dank|merci(?:\s+beaucoup)?|gracias|grazie|obrigad[oa]|bedankt|谢谢(?:您|你)?|多谢|ありがとうございます|감사합니다)[!.！。 ,]*(?:(?:it\s+works(?:\s+(?:now|perfectly|great))?|all\s+(?:good|fixed)|that\s+worked|much\s+appreciated)[!. ]*)?",value))
+    return bool(re.fullmatch(r"(?is)\s*(?:(?:hi|hello|great|perfect|awesome|okay|ok|yes)[!, .]*)?(?:thanks(?:\s+(?:so|very)\s+much|\s+a\s+lot)?|thank\s+you(?:\s+(?:so|very)\s+much)?|danke(?:\s+schön)?|vielen\s+dank|merci(?:\s+beaucoup)?|gracias|grazie|obrigad[oa]|bedankt|dank(?:jewel| je(?: wel)?| u(?: wel)?)|谢谢(?:您|你)?|多谢|ありがとうございます|감사합니다)[!.！。 ,]*(?:(?:it\s+works(?:\s+(?:now|perfectly|great))?|all\s+(?:good|fixed)|that\s+worked|much\s+appreciated)[!. ]*)?",value))
 
 
 def draft_readiness_error(body: str, language: str = 'en') -> str:
@@ -153,6 +90,11 @@ def draft_readiness_error(body: str, language: str = 'en') -> str:
         return 'internal_chinese_in_customer_reply'
     if re.search(r'\[INTERNAL NOTE\s*:', text, re.I):
         return 'internal_note_in_customer_reply'
+    # The private leading block is stripped by the compose pipeline. Check
+    # everything else, including any unexpected closing or trailing sentence.
+    outgoing = re.sub(r'^\[INTERNAL NOTE\s*:.*?\]\s*(?:---\s*)?', '', body, flags=re.S | re.I)
+    if language in LANGUAGES and language != 'auto' and mismatched_generated_language(outgoing,language):
+        return 'reply_language_unverified'
     return ''
 
 
@@ -166,8 +108,11 @@ def review_quality(view: dict, explicit='auto') -> dict:
     warnings = []
     if draft_readiness_error(body,target)=='draft_incomplete_or_signature_only':
         warnings.append('正文过短或主要是签名，可能没有回答客户问题。请补全或重新起草。')
-    if actual and target != actual:
+    mismatch=bool(authored and mismatched_generated_language(authored,target))
+    if mismatch and actual and target != actual:
         warnings.append(f'目标回复语言为{LANGUAGES[target]}，草稿似乎使用{LANGUAGES[actual]}，请核对回复语言。')
+    elif mismatch:
+        warnings.append(f'未能确认草稿全文使用{LANGUAGES[target]}，请核对回复语言。')
     if target in ('de', 'en', 'fr', 'es', 'it', 'pt', 'nl') and re.search(r'[\u4e00-\u9fff]{2}', body):
         warnings.append('客户外语邮件的回复中含有中文，请核对是否混入内部分类或备注。')
-    return {'customer_language': language, 'reply_language': actual, 'target_reply_language':target, 'language_mismatch':bool(authored and mismatched_generated_language(authored,target)), 'quality_warnings': warnings}
+    return {'customer_language': language, 'reply_language': actual, 'target_reply_language':target, 'language_mismatch':mismatch, 'quality_warnings': warnings}

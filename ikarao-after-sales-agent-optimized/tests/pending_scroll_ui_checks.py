@@ -41,13 +41,16 @@ def intercept(route):
     if req.method!='GET' and not (req.method=='POST' and path.endswith('/prepare-reply')):
         errors.append('unexpected write '+path)
         return route.abort()
+    if path=='/review/channels':return route.fulfill(json={'channels':[]})
+    if path=='/review/settings':return route.fulfill(json={'personal':{'signature':'','revision':1}})
     if path=='/review/status':
         result=dict(mailbox='staff@example.test',user=dict(id='demo',role='staff',name='Demo'),send_enabled=False)
     elif path=='/review/mailbox':
         q={k:v[0] for k,v in parse_qs(u.query).items()}
         queries.append(q)
         start=100 if q.get('page_token')=='900:case100' else 0
-        result=dict(threads=rows[start:start+100],total=len(rows),next_page_token='' if start else '900:case100',
+        ordered=rows[::-1] if q.get('sort') in ('oldest','waiting') else rows
+        result=dict(threads=ordered[start:start+100],total=len(rows),next_page_token='' if start else '900:case100',
                     sync=dict(phase='incremental',older_archive='in_progress'))
     elif path.endswith('/prepare-reply'):
         tid=path.split('/')[3]
@@ -169,6 +172,16 @@ with synthetic_page(out,viewport={'width':1440,'height':900}) as page:
     until("rows.length===120 && !paging")
     assert note('manual refresh and load more')['nodes']==120
     assert all(q.get('scope')=='recent' and q.get('draft_filter')=='all' for q in queries)
+    for sort in ('oldest','waiting','newest'):
+        page.locator('#mail-sort').select_option(sort)
+        until("rows.length===100 && !paging")
+        page.locator('#load-more').click()
+        until("rows.length===120 && !paging")
+        assert [q.get('sort') for q in queries[-2:]]==[sort,sort]
+        assert queries[-1].get('page_token')=='900:case100'
+        ids=page.evaluate("rows.map(r=>r.id)")
+        assert ids==[row['id'] for row in (rows if sort=='newest' else rows[::-1])]
+    print('PASS all three sort modes retain server order and cursor over both pages')
     page.evaluate("changeTab('archive')")
     until("rows.length===120 && !next")
     assert snapshot()['nodes']<60

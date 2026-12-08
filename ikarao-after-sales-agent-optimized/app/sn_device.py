@@ -96,10 +96,21 @@ def compatible(model, family):
     return bool(re.fullmatch(r'(?:Ikarao\s+)?'+re.escape(family)+r'(?:\s*[（(]?WBT\d+[A-Z]*[）)]?)?',model.strip(),re.I))
 
 
-def serial_context(view, latest, profile, text):
+def subject_facts(subject,turn,view):
+    """A subject is evidence for this turn only. Do not import orders from it."""
+    if not subject or turn.get('profile_file'):
+        return []
+    from app.workbench_features import extract_candidates
+    isolated={'thread_id':view['thread_id'],'turns':[{'id':turn.get('id',''),'subject':subject,'body':''}]}
+    return [c for c in extract_candidates(isolated) if c['field']=='serial_number']
+
+
+def serial_context(view, latest, profile, text, subject=''):
     """Read only same-message customer evidence, including already available file readings."""
     mid = latest.get('id','')
     items = hints(text, mid, 'customer_mail')
+    if subject:
+        items.extend(hints(subject,mid,'customer_subject'))
     for record in profile.get('purchases', []) + profile.get('product_clues', []):
         for item in record.get('evidence', []):
             if (mid and item.get('message_id') == mid and item.get('thread_id') == view['thread_id']

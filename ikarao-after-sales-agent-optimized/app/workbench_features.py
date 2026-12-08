@@ -395,7 +395,7 @@ def extract_candidates(view):
                         and not re.match(r'[.:]\d',text[m.end(1):])
                         and not TOKEN.fullmatch(m[1]) and not serial_placeholder(m[1]) and (any(ch.isdigit() for ch in m[1]) or '-' in m[1]
                         or m[1].isupper() or re.search(r'[:：#]',text[m.start():m.start(1)]))]
-        serial_matches.extend(serial_tokens(body,complete=True))
+        serial_matches.extend(serial_tokens(text,complete=True))
         serial_matches.sort(key=lambda match:match.start())
         correction=bool(re.search(r'\b(?:correction|correct (?:serial|s\s*/?\s*n)|previous.{0,30}(?:wrong|incorrect)|only (?:have )?one (?:unit|device))\b|更正|纠正|之前.{0,8}(?:错|不对)|只有一台',body,re.I))
         additional=not correction and (bool(re.search(r'\b(?:second|another|additional|two|three|[2-9])\b.{0,35}\b(?:unit|device|speaker|microphone|Shell|Break)\b|\b(?:first|second|another|additional)\s+(?:unit|device)\b|第二台|另一台|两台|三台',body,re.I)) or len(serial_matches)>1 and len({m.group().casefold() for m in model_matches})>1)
@@ -451,7 +451,7 @@ def extract_candidates(view):
                                'thread_id':view.get('thread_id',''),'date':t.get('date',''),'status':'待确认',
                                **({'purchase_order':order} if order else {}),
                                **({'explicit_order_channel':True} if m.re is _AMAZON_ORDER else {}),
-                               'method':'forwarded_receipt' if is_forwarded else 'attachment_ocr' if t.get('profile_file') else 'customer_mail',
+                               'method':'customer_subject' if field=='serial_number' and m.start()>len(body) else 'forwarded_receipt' if is_forwarded else 'attachment_ocr' if t.get('profile_file') else 'customer_mail',
                                'verification':'customer_provided',
                                **({'product_role':product_role} if field=='product' else {}),
                                **({'device_serial':device_serial} if device_serial else {}),

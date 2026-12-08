@@ -165,7 +165,7 @@ async def gmail_call(method: str, *args, **kwargs):
     # finish an in-flight write before releasing the worker lease on shutdown.
     async with (_document_lock if method=='prepare_document_files' else _gmail_lock):
         if method in {'create_thread_draft_and_label','label_thread_for_review','update_review_draft','send_review_snapshot',
-                      'prepare_manual_supplement','prepare_manual_reply'}:
+                      'prepare_manual_supplement','prepare_manual_reply','create_workbench_mail'}:
             await asyncio.to_thread(verify_leases)
         def invoke():
             fn=getattr(get_gmail_client(),method)
@@ -283,7 +283,7 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
         return {'thread_id':thread_id,'action':'needs_manual','reason':'附件未完整读取，请在处理详情核查文件格式、大小和 OCR 配置。'}
     if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
         return ignored
-    result = await get_agent_runner().process_ticket({**ctx, 'reply_language': reply_language})
+    result = await get_agent_runner().process_ticket({**ctx, 'reply_language': reply_language, 'requested_language':requested})
     if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
         return ignored
     if result.get('suggested_no_reply'):
@@ -293,11 +293,17 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
                 'reason':result['reason'],'case_sop':result['case_sop']}
     result['attachment_readings']=[{k:v for k,v in r.items() if k!='text'} for r in ctx.get('attachment_readings',[])]
     if result.get("processing_error"):
+        if result.get("language_repair") == "fallback":
+            return {"thread_id":thread_id, "message_id":message_id, "action":"needs_manual",
+                    "status_label":"AI-Escalation", "reason":"回复语言核对未通过，请人工处理。"}
         raise RuntimeError("model_generation_failed")
     from app.reply_quality import draft_readiness_error
     from app.mail_display import generated_reply_body, initial_reply_body
     result['draft_reply']=generated_reply_body(result.get('draft_reply', ''))
     problem = draft_readiness_error(result['draft_reply'], reply_language)
+    if problem == 'reply_language_unverified':
+        return {"thread_id":thread_id, "message_id":message_id, "action":"needs_manual",
+                "status_label":"AI-Escalation", "reason":"回复语言核对未通过，请人工处理。"}
     if problem:
         raise RuntimeError(problem)
     result['draft_reply']=initial_reply_body(result['draft_reply'])
@@ -316,6 +322,7 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
                     await asyncio.to_thread(archive().event,thread_id,existing['id'],'replacement_preview',
                         {**{k:v for k,v in result.items() if k.startswith('knowledge_') or k in {'language_repair','erp_status','erp_evidence','attachment_readings','support_plan','reply_focus_review'}},
                          'base_revision':existing['revision'],'thread_revision':existing.get('thread_revision'),
+                         'requested_language':requested,'parent_message_id':message_id,
                          'target_reply_language':reply_language,'generated_replacement':True,'preview_body':result['draft_reply']})
                 return {'thread_id':thread_id,'message_id':message_id,'action':'draft_available','draft_id':existing['id']}
         elif await gmail_call('thread_has_draft_for_rfc_id',thread_id,rfc_id):
@@ -572,7 +579,7 @@ async def automatic_scan_tick() -> dict | None:
         payload = {"dry_run": False, "max_threads": min(state["max_threads"], s.max_scan_threads),
                    "auto_generation": state["generation"], "received_after_ms": state["received_after_ms"],
                    "page_token": state.get("page_token", ""), 'reply_language': batch_reply_choice(state)}
-        dedupe = f"auto:{s.support_email}:{state['generation']}:{state['next_run_at']}"
+        dedupe = f"auto:{s.support_email}:{state['generation']}:{state['next_run_at']}:{payload['reply_language']}"
         job, _ = await asyncio.to_thread(ops.enqueue, "auto_scan", payload, dedupe)
         await asyncio.to_thread(ops.update_auto_scan, s.support_email, state["generation"],
                                 {"last_job_id": job["id"], "next_run_at": time.time() + state["interval_seconds"]})
@@ -985,6 +992,8 @@ from app.review_routes import router as review_router
 app.include_router(review_router)
 from app.feature_routes import router as feature_router, public as public_mail_router
 app.include_router(feature_router)
+from app.workbench_compose import router as compose_router
+app.include_router(compose_router)
 app.include_router(public_mail_router)
 from app.knowledge_routes import router as knowledge_router
 app.include_router(knowledge_router)

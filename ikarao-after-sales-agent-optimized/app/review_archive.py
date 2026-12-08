@@ -200,14 +200,18 @@ class ReviewArchive:
             rows = db.execute("""SELECT data FROM review_events WHERE draft_id=? AND (? IS NULL OR thread_id=?)
                 AND action IN ('generated','edited') ORDER BY created_at DESC,rowid DESC""", (draft_id,thread,thread)).fetchall()
         scores = {}
+        message = score_message(view) if view else None
         for index, row in enumerate(rows):
             data = json.loads(row['data'])
-            if index == 0 and view:
-                message = score_message(view)
-                if message and message == data.get('parent_message_id'):
-                    scores = review_scores(data.get('support_plan'))
+            bound = index == 0 and message and message == data.get('parent_message_id')
+            if bound:
+                scores = review_scores(data.get('support_plan'))
             evidence = {k:v for k,v in data.items() if k.startswith('knowledge_') or k in
-                        {'attachment_readings','erp_evidence','erp_status','reply_focus_review','target_reply_language','language_repair'}}
+                        {'attachment_readings','erp_evidence','erp_status','reply_focus_review','target_reply_language','language_repair','requested_language'}}
+            # A saved language choice is tied to the exact incoming message.
+            # Never revive it from an old generation beneath a later manual edit.
+            if not bound:
+                evidence.pop('requested_language', None)
             if evidence:
                 return evidence | scores
         return scores
@@ -231,10 +235,12 @@ class ReviewArchive:
             if not exact and not preview_id:
                 continue
             evidence = {k:v for k,v in data.items() if k.startswith('knowledge_') or k in
-                        {'attachment_readings','erp_evidence','erp_status','reply_focus_review','target_reply_language','language_repair'}} if exact else {}
+                        {'attachment_readings','erp_evidence','erp_status','reply_focus_review','target_reply_language','language_repair','requested_language'}} if exact else {}
             message = score_message(view) if view else None
             bound = message and (message == data.get('parent_message_id') or
                                  (replacement and data.get('thread_revision') and data['thread_revision'] == view.get('thread_revision')))
+            if not bound:
+                evidence.pop('requested_language', None)
             if bound:
                 # Edited text inherits only the turn's scores, never unverified product evidence.
                 evidence.update(review_scores(data.get('support_plan')))
@@ -278,6 +284,6 @@ class ReviewArchive:
         data = {k: result[k] for k in ('draft_reply', 'internal_summary', 'evidence', 'tool_calls', 'support_plan',
                                    'status_label', 'detected_category', 'llm_provider', 'llm_model', 'attachment_readings',
                                    'knowledge_references','knowledge_status','knowledge_models','knowledge_requires_version',
-                                   'erp_evidence','erp_status','human_decision_guarded','reply_focus_review','inquiry_devices','target_reply_language','language_repair') if k in result}
+                                   'erp_evidence','erp_status','human_decision_guarded','reply_focus_review','inquiry_devices','target_reply_language','language_repair','requested_language') if k in result}
         data['parent_message_id'] = score_message(context)
         self.event(context['thread_id'], draft_id, 'generated', data)

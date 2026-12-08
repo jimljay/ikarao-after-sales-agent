@@ -1,0 +1,164 @@
+"""Offline language evidence for the ten workbench languages.
+
+Only authored prose is scored. No network, training data, thread storage or
+writes. Individual shared words (e.g. "die", "de", "en") cannot win a vote.
+"""
+import re
+import unicodedata
+from email.utils import parseaddr
+
+from app.customer_inquiry import clean
+from app.email_parser import parse_website_form_submission, is_website_support_form
+
+_WORDS = {
+    'nl': 'ik u uw wij we ze hij je jij jullie mijn ons onze mij dit deze dat die het een de en als aan van op bij met naar binnen uit om voor ook maar of niet geen meer nog wel nu weer wat wanneer waar hoe waarom wil graag heb hebt had heeft ben bent zijn is was kan kunt zal zou moet krijg krijgt gekregen gekocht nodig werkt lukt doet gaat staat zit blijft steeds kunnen helpen controleren proberen sturen ontvangen laten weten bedankt dankjewel beste groeten gelieve hoor horen niets zie zien lukt altijd opnieuw scherm laden laadt begrijpen bestelling verbinding apparaat bericht geluid fout aansluiting bijlage foto probleem gedaan fijn',
+    'en': 'a an the my i you your we our me us it its he she is are am was were be being been have has had do does did will would should can could cannot may must not no never still now after before if for so as this these those that there here and or but with without in on to at of from when what which how why where all also again any then only once more during need want try check help tell let know send thanks thank please hello hi sorry glad serial number black color indicates appreciate welcome problem issue device screen sound working works work broken reset charging attached received yes',
+    'de': 'der die das dem den des und oder mit für nicht kein keine noch auch aber auf von aus bei sich nach zu zum zur dass wenn ich du sie mein meine meinen meiner wir mir ihnen ihr ihre uns unser ist sind habe hat haben wird wurde war eine ein einen einem kann können könnten möchte funktioniert geht mehr wie was warum bitte fragen werden danke vielen guten tag hallo leider gerät prüfen helfen versuchen senden nachricht brauche hilfe ton',
+    'fr': 'le la les un une des de du et en pour dans sur par avec sans que qui ce cette au aux je ai il elle ma mes mon vous votre vos nous notre j ne pas plus rien est suis avez avons pouvez pourriez peut quand comment pourquoi faire aider vérifier envoyer appareil fonctionne problème toujours encore bonjour merci désolé bien cordialement pièce jointe',
+    'es': 'el la los las un una del al y es está que qué cómo para con sin en por se mi mis me su sus nos alegra haber podido ayudarte tengo quiero puedo puede podría podemos hay he ha no más todavía sigue funciona hacer ayudar enviar necesito pedido dispositivo problema gracias hola favor siento revisar adjunto buen días',
+    'it': 'il lo la le gli un una al del della di e per con che come questo io ho è sono si non mi mio mia nostro posso può potete avete vorrei fare aiutare inviare ancora più funziona dispositivo problema buongiorno grazie ciao prego allegato verificare messaggio',
+    'pt': 'o a os as um uma do da de dos das ao e em que para por com sem no na meu minha seu sua não mais ainda está é tenho pode poderia posso gostaria fazer ajudar verificar enviar preciso funciona aparelho problema obrigado obrigada olá bom favor anexo mensagem vocês nós',
+}
+_WORDS = {k: frozenset(v.split()) for k, v in _WORDS.items()}
+_STRONG = {
+    'nl': 'bedankt dankjewel graag alsjeblieft alstublieft gelieve geen niet werkt lukt krijg ontvangen helaas',
+    'de': 'danke dankeschön bitte funktioniert nicht leider können',
+    'en': 'hello thanks please sorry cannot charging broken working',
+    'fr': 'merci bonjour fonctionne désolé pourriez',
+    'es': 'hola gracias necesito puedo quiero ayudar',
+    'it': 'grazie buongiorno ciao prego vorrei posso aiutare',
+    'pt': 'olá obrigado obrigada não gostaria preciso',
+}
+_STRONG = {k: frozenset(v.split()) for k, v in _STRONG.items()}
+_SHORT = {'thank you':'en','yes':'en','no':'en','hello':'en','vielen dank':'de',
+          'dank u':'nl','dank je':'nl','dank je wel':'nl','dank u wel':'nl',
+          'goedemorgen':'nl','graag gedaan':'nl','merci beaucoup':'fr','muchas gracias':'es',
+          'sehr gerne':'de','avec plaisir':'fr','you re welcome':'en','ja danke':'de'}
+_NOISE = re.compile(r"(?i)https?://\S+|\S+@\S+|\b(?:ikarao|break|shell|micbox|karafun|youtube|spotify|google play|app store|android|bluetooth|wi-?fi|hdmi|usb|amazon|shopify|paypal|ios|iphone|ipad|karaoke|mic mode|echo tab|smart tv|[a-z]*\d[\w-]*)\b")
+_SIGNATURE = re.compile(r'(?im)^[ \t]*(?:met vriendelijke groet(?:en)?|vriendelijke groet(?:en)?|mit freundlichen grüßen|cordialement|saludos(?: cordiales)?|cordiali saluti|atenciosamente|best regards|kind regards|regards|sincerely|sent from my [^\n]*|verzonden vanaf [^\n]*|get outlook for [^\n]*)[!, .]*$')
+_HISTORY = re.compile(r'(?im)^[ \t]*(?:Op [^\n]{1,260}(?:\n[^\n]{0,200})?(?:schreef\b[^\n]{0,200}|het volgende geschreven)\s*:|Van:[^\n]+\n\s*(?:Verzonden|Datum):|[- ]{2,}(?:oorspronkelijk bericht|ursprüngliche nachricht|message d.origine|mensaje original|messaggio originale|mensagem original)[ -]{2,}|you received a new message from your online store.s contact form\s*$)')
+# Require a full date plus attribution. A date in a customer's account of a
+# fault or an undated label with a colon is not a history boundary.
+_DATED_HISTORY = re.compile(
+    r'(?im)^[ \t]*(?:'
+    r'\d{4}年[ \t]*\d{1,2}月[ \t]*\d{1,2}日[^\n]{0,260}?'
+    r'(?:写道|寫道|<[^<>\s]+@[^<>\s]+>|のメッセージ)'
+    r'|\d{4}년[ \t]*\d{1,2}월[ \t]*\d{1,2}일[^\n]{0,260}?님이[ \t]*작성'
+    r')[ \t]*[:：][ \t]*$'
+)
+
+
+def without_history(text):
+    text = (text or '').replace('\r\n','\n')
+    return _DATED_HISTORY.split(_HISTORY.split(text, 1)[0], 1)[0]
+
+
+_TOKEN = re.compile(r"[^\W\d_]+")
+_SENTENCES = re.compile(r'[.!?。！？\n]+')
+
+
+def prose(value):
+    return _NOISE.sub(' ', unicodedata.normalize('NFKC', value or '')).strip()
+
+
+def latin_vote(text):
+    tokens = _TOKEN.findall(text.casefold())
+    phrase = ' '.join(tokens)
+    if phrase in _SHORT:
+        return _SHORT[phrase]
+    words = set(tokens)
+    if not words:
+        return ''
+    scores = sorted(((len(words & vocab) + 2 * len(words & _STRONG[code]), code)
+                     for code, vocab in _WORDS.items()), reverse=True)
+    (top, code), (second, _) = scores[:2]
+    if top >= 3 and top >= second + 2:
+        return code
+    if top >= 2 and second == 0:
+        return code
+    return ''
+
+
+def identify(text):
+    text = prose(text)
+    if re.search('[ぁ-ヿ]', text):
+        return 'ja'
+    if re.search('[가-힣]', text):
+        return 'ko'
+    latin = re.findall(r"[A-Za-zÀ-ž]+", text)
+    han = len(re.findall('[一-鿿]', text))
+    western = latin_vote(' '.join(latin))
+    if han and (not latin or han > 2 * len(latin)):
+        return 'zh'
+    return western
+
+
+def customer_samples(turns):
+    """Walk backwards only within the same customer, excluding form labels and quotes."""
+    identity = None
+    for turn in reversed(turns or []):
+        if turn.get('is_support') or turn.get('role') == 'support' or turn.get('profile_eligible') is False:
+            continue
+        raw = (turn.get('body') or '').replace('\r\n','\n')
+        headers = {'from':turn.get('sender') or turn.get('from',''), 'subject':turn.get('subject','')}
+        gateway = is_website_support_form(headers)
+        form = parse_website_form_submission(clean(raw)) if gateway else {}
+        sender = (form.get('customer_email','') if gateway else parseaddr(headers['from'])[1]).casefold()
+        if identity is not None and (identity != sender or (gateway and not sender)):
+            break
+        identity = sender
+        raw = form.get('problem_description','') if gateway else raw
+        raw = _SIGNATURE.split(without_history(raw),1)[0]
+        value = clean(raw)
+        if not value and re.fullmatch(r'(?i)\s*(?:thank(?:s| you)|谢谢(?:您|你)?|多谢)[.!,！。 ]*\s*',raw):
+            value = raw.strip()
+        yield value
+
+
+def customer_language(turns):
+    for sample in customer_samples(turns):
+        # Ignore English product/UI labels embedded in a substantive request.
+        text = re.sub(r'["“«][^"”»\n]{1,100}["”»]', ' ', sample)
+        # A greeting in another language is weaker evidence than the request.
+        request = re.sub(r'(?i)^\s*(?:hi|hello|hallo|bonjour|hola|ciao|olá|beste|dear)(?: +(?:support|team|ikarao))*[ ,!:.\n]+', '', text)
+        language = identify(request) or identify(text)
+        if language:
+            return language
+        # A short neutral update or an ambiguous greeting can inherit history.
+        votes = {identify(part) for part in _SENTENCES.split(text) if len(part.split()) >= 3} - {''}
+        if len(votes) == 1:
+            return votes.pop()
+    return ''
+
+
+def check_output(body, target):
+    """Verify the outgoing text independently of the input, including minority sentences."""
+    from app.mail_display import split_quoted_content, without_footer, DEFAULT_SIGNOFF
+    authored = split_quoted_content(without_history(body))[0]
+    text = prose(without_footer(authored, DEFAULT_SIGNOFF))
+    if not text:
+        return 'uncertain'
+    if re.search(r'[\u0400-\u052f\u0590-\u05ff\u0600-\u06ff\u0900-\u097f]{3,}',text):
+        return 'uncertain'
+    if target not in ('ja','zh') and re.search('[一-鿿]',text):
+        return 'mismatch'
+    if target != 'ja' and re.search('[ぁ-ヿ]',text):
+        return 'mismatch'
+    if target != 'ko' and re.search('[가-힣]',text):
+        return 'mismatch'
+    actual = identify(text)
+    if actual and actual != target:
+        return 'mismatch'
+    for part in _SENTENCES.split(text):
+        # Check foreign greetings even when attached to a longer sentence.
+        greeting = re.match(r'(?i)^\s*(hello|bonjour|hola|ciao|olá|guten tag|goedemorgen)\b',part)
+        if greeting and identify(greeting.group()) not in ('',target):
+            return 'mismatch'
+        other = identify(part)
+        if other and other != target and not (target == 'ja' and other == 'zh'):
+            return 'mismatch'
+        if target in ('ja','ko','zh'):
+            latin = re.findall(r'[A-Za-zÀ-ž]+',part)
+            if len(latin) >= 3 and latin_vote(' '.join(latin)):
+                return 'mismatch'
+    return 'match' if actual else 'uncertain'

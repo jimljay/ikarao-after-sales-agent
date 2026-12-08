@@ -176,8 +176,11 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
         body=replacement.get('preview_body','')
         value={**value,'body':body,'reply_body':body,'legacy_machine_placeholder':True,'saved':False}
         knowledge.pop('support_plan', None)
-        knowledge={**knowledge,**(review_scores(replacement.get('support_plan')) if score_message(value) else {}),**{k:v for k,v in replacement.items() if k.startswith('knowledge_') or k in {'target_reply_language','language_repair','erp_status','erp_evidence','attachment_readings','reviewed_preview_id'}}}
-    language=knowledge.get('target_reply_language','auto') if requested_language=='auto' else requested_language
+        knowledge.pop('requested_language', None)
+        knowledge={**knowledge,**(review_scores(replacement.get('support_plan')) if score_message(value) else {}),**{k:v for k,v in replacement.items() if k.startswith('knowledge_') or k in {'target_reply_language','language_repair','requested_language','erp_status','erp_evidence','attachment_readings','reviewed_preview_id'}}}
+    if replacement is not None and (not score_message(value) or score_message(value)!=replacement.get('parent_message_id')):
+        knowledge.pop('requested_language', None)
+    language=knowledge.get('requested_language','auto') if requested_language=='auto' else requested_language
     generation=knowledge.get('attachment_readings',reading)
     latest=generation
     if generation or any(t.get('attachments') for t in value.get('turns',[])):
@@ -186,6 +189,9 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
     display=with_display_fields({**value, **knowledge, 'draft_attachment_readings':generation,
         'attachment_readings':latest, **review_quality(value,language),
         'draft_source': 'manual' if value.get('manual_supplement') else 'agent' if value['id'] in generated or value.get('created_by_agent') else 'gmail'})
+    # Legacy migration can synthesize a team sign-off for old clients.
+    # The split editor must keep hand-written text and never import that fallback.
+    original_author=display['reply_body']
     if not explicit_preview:
         if replacement is not None:
             from app.mail_display import migrate_authored_signoff
@@ -193,6 +199,13 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
                 display['reply_body']=migrate_authored_signoff(display['reply_body'])
         else:
             display['reply_body']=await asyncio.to_thread(editable_draft_body,value)
+    from app.workbench_compose import editor_body
+    from app.workbench_channels import attributes
+    display.update(attributes(display))
+    display['editor_body']=editor_body({**display,'reply_body':original_author})
+    if display.get('managed_signature') and not explicit_preview:
+        display.update(review_quality({**value,'body':display['editor_body'],'quote_chars':0,'managed_footer':''},language))
+    display.pop('managed_signature',None)
     if display.get('stale'):
         display.pop('support_plan', None)
     for internal in ('saved_signature','managed_footer','quote_chars'):
@@ -286,7 +299,15 @@ async def disconnect(request: Request, response: Response):
 api = APIRouter(prefix='/review', dependencies=[Depends(access)], tags=['6 · 人工审核工作台'])
 
 
-class Edit(BaseModel):
+class ComposerFields(BaseModel):
+    channel:Literal['official']|None=None
+    signature_revision:int|None=Field(default=None,ge=0)
+    to:str|None=Field(default=None,max_length=254)
+    cc:str|None=Field(default=None,max_length=5120)
+    subject:str|None=Field(default=None,max_length=500)
+
+
+class Edit(ComposerFields):
     thread_revision: str | None = Field(default=None,pattern=r'^[a-f0-9]{64}$')
     reviewed_preview_id: str | None = Field(default=None,pattern=r'^[a-f0-9]{32}$')
     revision: str = Field(pattern=r'^[a-f0-9]{64}$')
@@ -296,7 +317,7 @@ class Edit(BaseModel):
     tracking: bool = False
 
 
-class Prepare(BaseModel):
+class Prepare(ComposerFields):
     reviewed_preview_id: str | None = Field(default=None,pattern=r'^[a-f0-9]{32}$')
     revision: str = Field(pattern=r'^[a-f0-9]{64}$')
     thread_revision: str = Field(pattern=r'^[a-f0-9]{64}$')
@@ -482,7 +503,7 @@ async def initialize_workbench_automation(payload: AutoDraftConsent, request: Re
     main.require_llm()
     if not main.get_settings().worker_enabled:
         raise HTTPException(503, detail='后台 Worker 未启用，无法自动起草。')
-    await asyncio.to_thread(main.get_operations().initialize_workbench_auto, main.get_settings().support_email)
+    await asyncio.to_thread(main.get_operations().initialize_workbench_auto, main.get_settings().support_email, payload.reply_language)
     return await workbench_automation()
 
 
@@ -524,6 +545,18 @@ def compose_edit(previous,payload,request):
     if signoff_only(body):
         raise HTTPException(422,detail='请填写回复正文，不能只有签名。')
     feature_store, options = compose_options(payload,request,previous)
+    from app.workbench_compose import envelope, signature, join_signature
+    if any(getattr(payload,key,None) is not None for key in ('to','cc','subject')):
+        if not previous.get('new_mail') or previous.get('turns') or previous.get('bcc'):
+            raise HTTPException(409,detail='仅允许修改独立新邮件的收件人和主题。')
+        options['envelope']=envelope(*(getattr(payload,k) if getattr(payload,k,None) is not None else previous.get(k,'') for k in ('to','cc','subject')))
+    if getattr(payload,'signature_revision',None) is not None:
+        if payload.body_mode!='reply':
+            raise HTTPException(422,detail='使用个人签名时仅提交正文。')
+        options['signature']=signature(request.state.actor['id'],payload.signature_revision)
+        if options['signature'].strip() and body.strip()==options['signature'].strip():
+            raise HTTPException(422,detail='请填写邮件正文，不能只有个人签名。')
+        body=join_signature(body,options['signature'])
     options['quote_chars']=len(quote)
     body = with_attachment_links(body,options['footer']) + quote
     if len(body)>200000:raise HTTPException(422,detail='完整草稿过长，请在 Gmail 中编辑。')
@@ -538,6 +571,8 @@ async def edit(draft_id: str, payload: Edit, request: Request):
             raise HTTPException(409, detail='草稿已修改，请刷新后再编辑。')
         # New UI edits the authored reply. Preserve the exact quoted suffix
         # server-side; never trust a browser-provided hidden history block.
+        from app.workbench_channels import require_source
+        require_source(previous,request.state.actor)
         body,feature_store,options=compose_edit(previous,payload,request)
         async with services().draft_create_lock(previous['thread_id']):
             await require_reply_allowed(previous)
@@ -615,6 +650,7 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
         from app.mail_display import closing_from_signature, existing_closing
         prior_body=await asyncio.to_thread(editable_draft_body,before)
         old_template=closing_from_signature(before.get('saved_signature',''))
+        editor_body=customer_body
         customer_body=initial_reply_body(customer_body,existing_closing(prior_body,old_template))
         await stage(request,'正在核对期间是否有新来信')
         fresh = await gmail('read_review_draft', draft_id)
@@ -630,7 +666,7 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
                                    {**result, 'preview_body':customer_body,'base_revision':before['revision'],
                                     'parent_message_id':score_message(fresh),'thread_revision':fresh['thread_revision'],
                                     'requested_language': payload.reply_language, 'actor': request.state.actor['username'],'actor_id':request.state.actor['id']})
-        return {'body': customer_body, 'reviewed_preview_id':preview_id, 'internal_summary': result.get('internal_summary', ''),
+        return {'body': customer_body, 'editor_body':editor_body,'reviewed_preview_id':preview_id, 'internal_summary': result.get('internal_summary', ''),
                 'revision': before['revision'], **review_quality({**fresh, 'body': customer_body},payload.reply_language),
                 'saved': False, 'attachment_readings':result.get('attachment_readings',[]),
                 **review_scores(result.get('support_plan')),
@@ -684,10 +720,17 @@ async def prepare(draft_id: str, payload: Prepare, request: Request):
         if payload.body is None:
             if await asyncio.to_thread(archive().legacy_preview,previous) is not None:
                 raise HTTPException(409,detail='已识别旧机器占位草稿，请先查看新回复或填写正文再预览。')
-            payload=payload.model_copy(update={'body':await asyncio.to_thread(editable_draft_body,previous),'body_mode':'reply'})
+            raw_body=await asyncio.to_thread(editable_draft_body,previous)
+            if payload.signature_revision is not None:
+                raw_body=(await draft_details(previous))['editor_body']
+            payload=payload.model_copy(update={'body':raw_body,'body_mode':'reply'})
+        from app.workbench_channels import require_source
+        require_source(previous,request.state.actor)
         body,_,options=compose_edit(previous,payload,request)
         snapshot=await gmail('prepare_review_snapshot',draft_id,payload.revision,payload.thread_revision,body,options)
         view=snapshot['view']=await draft_details(snapshot['view'],explicit_preview=True)
+        if payload.signature_revision is not None:
+            view['signature_revision']=payload.signature_revision
         preview_evidence=await asyncio.to_thread(archive().adopted_preview,draft_id,payload.revision,payload.body,request.state.actor['username'],request.state.actor['id'],view=previous,preview_id=payload.reviewed_preview_id)
         if payload.reviewed_preview_id or 'reviewed_preview_id' in preview_evidence:
             view.pop('support_plan',None)
@@ -712,6 +755,11 @@ async def send(draft_id: str, payload: Confirm, request: Request):
         raise send_error('forbidden')
     main = services()
     mailbox, ops = main.get_settings().support_email, main.get_operations()
+    # Reject a superseded tab before it can take the fail-fast mailbox lease
+    # away from the current preview. The locked CAS below remains authoritative.
+    state=await asyncio.to_thread(ops.human_send_status,mailbox,draft_id,request.state.actor['id'],payload.token)
+    if state['state'] in ('changed','expired'):
+        raise send_error(state['state'])
     async with writer(),services().draft_create_lock(draft_id,phase='uploads',wait_seconds=0):
         approval = await asyncio.to_thread(ops.claim_human_send, mailbox, draft_id, payload.token,request.state.actor['id'])
         if not approval:
@@ -732,7 +780,13 @@ async def send(draft_id: str, payload: Confirm, request: Request):
             if intent['upload_ids'] is not None:
                 conflict(feature_store().upload_plan,draft_id,intent['upload_ids'],request.state.actor['id'],str(request.base_url))
             from app.review_mail import validate_view
+            from app.workbench_channels import require_source
+            require_source(fresh,request.state.actor)
             view=validate_view(intent['view'])
+            require_source(view,request.state.actor)
+            if view.get('signature_revision') is not None:
+                from app.workbench_compose import signature
+                signature(request.state.actor['id'],view['signature_revision'])
             if intent.get('body_format')!='editable-v1':
                 raise HTTPException(409,detail='签名规则已更新，请重新预览后发送。')
         except BaseException as exc:
@@ -749,6 +803,8 @@ async def send(draft_id: str, payload: Confirm, request: Request):
             feature_store().activate_selection(draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
             return True
         boundary={'phase':'checking','dispatch':dispatch}
+        if view.get('new_mail'):
+            boundary['approved_envelope']={k:view.get(k,'') for k in ('to','cc','subject')}
         handle=send_boundary.set(boundary)
         try:
             async with main.draft_create_lock(view['thread_id']):
@@ -837,9 +893,14 @@ async def mail(q: str = Query('', max_length=500), page_token: str = Query('', m
 @api.get('/mailbox')
 async def mailbox(state: Literal['pending', 'replied', 'all', 'notice','no_reply'] = 'pending', q: str = Query('', max_length=500),
                   page_token: str = Query('', max_length=1024), refresh: bool = False, scope: Literal['recent','archive']|None=None,
-                  draft_filter: Literal['all','ready','attention']|None=None):
+                  draft_filter: Literal['all','ready','attention']|None=None,
+                  channel:Literal['all','official','amazon','shopify']='all',
+                  sort:Literal['newest','oldest','waiting']|None=None):
     from app.mail_sync import store
-    if draft_filter is not None:
+    if channel not in ('all','official'):
+        raise HTTPException(409,detail='该独立邮箱渠道未启用。')
+    if draft_filter is not None or (sort and state=='pending'):
+        draft_filter=draft_filter or 'all'
         if state!='pending':
             raise HTTPException(422,detail='草稿筛选仅适用于待回复会话。')
         cursor = None
@@ -849,12 +910,12 @@ async def mailbox(state: Literal['pending', 'replied', 'all', 'notice','no_reply
                 raise HTTPException(422,detail='无效列表分页。')
             cursor = (int(ms),tid)
         archive = store()
-        result = await asyncio.to_thread(archive.pending_page,q,draft_filter,cursor)
+        result = await asyncio.to_thread(archive.pending_page,q,draft_filter,cursor,100,sort or 'newest')
         return {**result, 'sync':await asyncio.to_thread(archive.status)}
     if page_token and not page_token.isdigit():
         raise HTTPException(422,detail='无效列表分页。')
     archive=store()
-    result=await asyncio.to_thread(archive.search,state,q,int(page_token or 0),100,scope)
+    result=await asyncio.to_thread(archive.search,state,q,int(page_token or 0),100,scope,sort)
     return {**result,'next_page_token':str(result['next_offset']) if result['next_offset'] is not None else '',
             'sync':await asyncio.to_thread(archive.status)}
 
@@ -1150,7 +1211,8 @@ async def thread(thread_id: str):
     if not value:
         fetched=await gmail('read_archived_thread',thread_id)
         value=await asyncio.to_thread(mirror.get,thread_id) or fetched
-    return with_display_fields(value)
+    from app.workbench_channels import attributes
+    return {**with_display_fields(value),**attributes(value)}
 
 
 @api.get('/threads/{thread_id}/customer-history')

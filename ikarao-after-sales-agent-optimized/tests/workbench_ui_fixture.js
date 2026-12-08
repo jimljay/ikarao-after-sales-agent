@@ -92,8 +92,10 @@ window.fetch=async(path,options={})=>{
      if(body.scope==='company'&&fx.role!=='admin'){code=403;result={detail:'需要管理员权限'}}
      else if(fx.settingsConflict||body.revision!==src.revision){code=409;result={detail:'内容已由其他同事修改，请重新打开后保存。'}}
      else {
-       if(body.section!=='tracking'||Object.hasOwn(body,'signature')||Object.hasOwn(body,'use_personal'))throw Error('Unexpected signature write');
-       src.tracking_default=body.tracking_default;src.revision++;
+       if(body.section==='signature'&&body.scope==='personal'){src.signature=body.signature;src.signature_configured=true}
+       else if(body.section==='tracking'&&!Object.hasOwn(body,'signature'))src.tracking_default=body.tracking_default;
+       else throw Error('Unexpected settings write');
+       src.revision++;
      }
    }
    if(code===200)result=cfg;

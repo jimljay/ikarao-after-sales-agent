@@ -663,12 +663,12 @@ class AfterSalesAgentRunner:
             if summary.get('order_number'):
                 order_scope.add(summary['order_number'].lstrip('#').upper())
         serial_received=False
-        if inquiry.get('sn_hints') and not inquiry.get('sn_conflict') and len(inquiry.get('models',[]))==1:
+        if (semantic or inquiry.get('sn_hints')) and not inquiry.get('sn_conflict') and len(inquiry.get('models',[]))<=1:
             from app.customer_inquiry import product_summary
             scoped_summary=summary if semantic else product_summary(thread_ctx,email,inquiry,profile,inquiry_store.mailbox)[0]
             serial_received=bool(scoped_summary.get('serial_number'))
             if serial_received:
-                focus['serial_device']['serial_received']=True
+                focus.setdefault('serial_device',{})['serial_received']=True
                 profile_facts['fields']={**profile_facts.get('fields',{}),'serial_number':scoped_summary['serial_number']}
                 system_instruction+='\nThis device serial is already supplied. Do not request it or a serial label photo again. Do not repeat its value in the reply.'
         checking_photo=any(r.get('status')=='pending' and r.get('mime_type','').startswith('image/')
@@ -709,7 +709,7 @@ class AfterSalesAgentRunner:
         system_instruction+='\nSpecification precision: Preserve units, inequality direction and stated test conditions. For example, a sourced minimum of ≥8 hours is "at least 8 hours under the stated test conditions", never "up to 8 hours". Do not infer product weight, carrying effort or a restriction on how often it can be moved from its dimensions. Compare weight only when both products have explicit weight evidence; otherwise compare their stated dimensions without claiming one is lighter or heavier. Distinguish practical suggestions from verified product capabilities.\n'
         system_instruction+='\nBusiness decision rules: Refunds, replacements, reshipments and cancellations require a human final decision; never approve or promise execution from an order match or fault description. No company warranty duration/refund policy has been supplied unless explicitly cited in active knowledge. Receipts, forwarded receipts, historical mail and OCR are CUSTOMER-PROVIDED evidence, not ERP verification. Do not request a receipt/order detail already clearly present. Incomplete or unclear evidence needs human review, never invented SN/model/warranty. A failed, unsupported, permission-denied, rate-limited or empty ERP lookup does not mean the customer never purchased. Prepared ERP data includes only explicitly identity-bound orders; do not seek other buyers through tools. Every new human customer message deserves a reply, including a brief multilingual thank-you. For thanks-only messages reply briefly and warmly in context; do not repeat troubleshooting, ask for an order/receipt, solicit reviews or reopen a resolved issue. Machine notices/receipts/auto-replies are excluded upstream; a human forwarding a receipt with a request remains a customer message.\n'
         from app.reply_quality import target_language, mismatched_generated_language
-        requested=thread_ctx.get('reply_language','auto')
+        requested=thread_ctx.get('requested_language',thread_ctx.get('reply_language','auto'))
         choice=target_language(turns,requested)
         language=choice
         language_instruction=(f"Operator chose {LANGUAGES[choice]} ({choice})." if requested==choice
@@ -917,6 +917,10 @@ class AfterSalesAgentRunner:
                 from app.quick_reply import first_reply
                 outgoing=first_reply({'turns':turns},choice)['body'] if customer_turns else ''
                 language_repair='fallback'
+                if not outgoing or mismatched_generated_language(outgoing,choice):
+                    outgoing=''
+                    guarded['status_label']='AI-Escalation'
+                    guarded['internal_summary']+=' 回复语言核对未通过，请人工处理。'
         from app.quick_reply import is_generic_reply
         if review_blocked:
             outgoing = ''
@@ -945,9 +949,14 @@ class AfterSalesAgentRunner:
             processing_error=True
         from app.mail_display import generated_reply_body
         outgoing=generated_reply_body(outgoing)
+        if outgoing and mismatched_generated_language(outgoing,choice):
+            outgoing=''
+            guarded['status_label']='AI-Escalation'
+            guarded['internal_summary']+=' 最终正文语言核对未通过，请人工处理。'
         if not outgoing:processing_error=True
         guarded['draft_reply']=outgoing
         guarded['target_reply_language']=choice
+        guarded['requested_language']=requested
         guarded['language_repair']=language_repair
         guarded["llm_provider"] = llm_provider
         guarded["llm_model"] = llm_model

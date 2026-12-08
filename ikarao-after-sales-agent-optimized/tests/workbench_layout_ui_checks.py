@@ -274,8 +274,8 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.evaluate("fixtureSetRole('staff')");page.locator('#open-settings').click();page.locator('#settings-dialog').wait_for(state='visible')
     assert not page.locator('#settings-knowledge').is_visible()
     assert page.locator('#settings-scope option[value="company"]').evaluate('(el)=>el.disabled')
-    assert page.locator('.directory-row:visible').count()==2 and not page.locator('#settings-save').is_visible()
-    assert page.locator('#to-signature,#composer-settings,#use-personal,#settings-signature').count()==0
+    assert page.locator('.directory-row:visible').count()==3 and not page.locator('#settings-save').is_visible()
+    assert page.locator('#to-signature').is_visible() and not page.locator('#settings-signature').is_visible()
     assert page.locator('#to-tracking-summary').inner_text()=='已关闭'
     page.locator('#to-tracking').click();assert not page.locator('#settings-scope-row').is_visible()
     page.locator('#settings-tracking').check();page.keyboard.press('Escape')
@@ -288,7 +288,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.locator('#to-tracking-summary').get_by_text('已开启',exact=True).wait_for()
     assert page.evaluate("fixture.settings.personal.signature")=='Demo Support'
     assert page.locator('#editor').input_value()=='Unsaved body goes directly to human send preview.'
-    passed('Staff tracking, conflict, Escape and unsaved mail remain available with no editable signature settings')
+    passed('Staff tracking, conflict, Escape and unsaved mail remain available with personal signatures separate')
     page.locator('#settings-close').click()
     assert page.locator('#signature-summary,#outgoing-signature').count()==0
     page.locator('#send').click();page.locator('#confirmation').wait_for()
@@ -325,13 +325,13 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.evaluate("document.querySelector('.thread').scrollTop=160")
     scroll=page.locator('.thread').evaluate('el=>el.scrollTop')
     page.locator('#open-settings').click()
-    assert page.locator('.directory-row:visible').count()==4
+    assert page.locator('.directory-row:visible').count()==5
     page.locator('#to-tracking').click();page.locator('#settings-scope').select_option('company')
     assert not page.locator('#settings-tracking').is_checked()
     page.locator('#settings-tracking').check();page.locator('#settings-save').click()
     page.locator('#directory-home').wait_for()
     assert page.evaluate("fixture.settings.company.signature==='Demo Team' && fixture.settings.company.tracking_default")
-    assert page.locator('#to-signature,#settings-signature,#use-personal').count()==0
+    assert page.locator('#to-signature').is_visible() and page.locator('#use-personal').count()==0
     assert page.evaluate("fixture.settings.personal.signature==='Demo Support'")
     page.locator('#settings-back').click()
     page.evaluate("document.getElementById('open-settings').click()")
@@ -339,7 +339,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.evaluate("()=>{document.getElementById('settings-close').click();document.getElementById('open-settings').click()}")
     page.locator('#directory-home').wait_for()
     page.locator('#settings-close').click()
-    passed('Administrator can change company tracking while the obsolete signature settings stay unavailable')
+    passed('Administrator can change company tracking independently of personal signatures')
     page.locator('#open-settings').click();page.locator('#manage-users').click()
     page.locator('#new-user').click()
     labels=page.locator('#account-form label:visible').all_text_contents()

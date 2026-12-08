@@ -92,6 +92,7 @@ def conversation_from_raw(client, thread: dict, truncate: bool = True) -> dict:
                 collect_files(child)
         collect_files(payload)
         turns.append({'id': message['id'], 'attachments': file_metadata, 'sender': headers.get('from', ''),
+                      'to':headers.get('to',''),'delivered_to':headers.get('delivered-to',''),
                       'reply_to':headers.get('reply-to',''), 'date': headers.get('date', ''), 'subject': headers.get('subject', ''),
                       'body': body[:100000] if truncate else body, 'truncated': truncate and len(body) > 100000,
                       'received_ms': int(message.get('internalDate') or 0),
@@ -156,7 +157,10 @@ def read_draft(client, draft_id: str) -> dict:
         raise
     parent = str(message.get('In-Reply-To', '')).strip()
     stale = bool(parent and conversation['latest_rfc_id'] != parent)
-    view = {'id': draft_id, 'thread_id': draft['message']['threadId'], 'revision': _revision(draft),
+    new_mail = message.get('X-Ikarao-Draft-Source') == 'new-mail-v1' and not parent
+    view = {'new_mail':new_mail,'outgoing_channel':str(message.get('X-Ikarao-Channel','')),
+            'from_address':str(message.get('From','')),
+            'id': draft_id, 'thread_id': draft['message']['threadId'], 'revision': _revision(draft),
             'created_by_agent': str(message.get('X-Ikarao-Draft-Source', '')) == 'agent-v1',
             'body_version':str(message.get('X-Ikarao-Editable-Body','')),
             'editable_body': str(message.get('X-Ikarao-Editable-Body','')) in ('v1','v2'),
@@ -185,7 +189,27 @@ def read_draft(client, draft_id: str) -> dict:
     view['composer_saved'] = bool(message.get('X-Ikarao-Composer'))
     try:view['saved_signature']=_decode(str(message.get('X-Ikarao-Signature',''))).decode()
     except (ValueError,UnicodeError):view['saved_signature']=''
+    if 'quote_chars' in view and 'X-Ikarao-Signature' in message:
+        view['managed_signature']=view.get('saved_signature','')
     return view
+
+
+def create_mail(client,headers,body,signature,channel):
+    from email.message import EmailMessage
+    message=EmailMessage()
+    message['From']=client.support_email
+    for key in ('to','cc','subject'):
+        if headers[key]:message[key.title()]=headers[key]
+    message['X-Ikarao-Draft-Source']='new-mail-v1'
+    message['X-Ikarao-Channel']=channel
+    message['X-Ikarao-Composer']='v1'
+    message['X-Ikarao-Editable-Body']='v2'
+    message['X-Ikarao-Quote-Length']='0'
+    message['X-Ikarao-Body-Hash']=hashlib.sha256(body.encode()).hexdigest()
+    if signature:message['X-Ikarao-Signature']=base64.urlsafe_b64encode(signature.encode()).decode()
+    set_plain_body(message,body)
+    raw=base64.urlsafe_b64encode(message.as_bytes()).decode()
+    return client.service.users().drafts().create(userId='me',body={'message':{'raw':raw}}).execute()['id']
 
 
 def render_draft(client, draft_id: str, revision: str, body: str, options: dict | None = None) -> dict:
@@ -236,6 +260,14 @@ def render_draft(client, draft_id: str, revision: str, body: str, options: dict 
         remove_managed(message)
         for name in ('X-Ikarao-Body-Hash','X-Ikarao-Quote-Length','X-Ikarao-Editable-Body','X-Ikarao-Managed-Footer','X-Ikarao-Uploads','X-Ikarao-Tracking','X-Ikarao-Composer','X-Ikarao-Signature'):
             if name in message: del message[name]
+        if options.get('envelope'):
+            if message.get('X-Ikarao-Draft-Source')!='new-mail-v1' or message.get('In-Reply-To') or message.get('Bcc'):
+                raise ReviewConflict('仅可修改新邮件的收件人和主题。')
+            for key,value in options['envelope'].items():
+                del message[key]
+                if value:message[key.title()]=value
+        if 'quote_chars' in options and options.get('signature'):
+            message['X-Ikarao-Signature']=base64.urlsafe_b64encode(options['signature'].encode()).decode()
         footer=options.get('footer','')
         message['X-Ikarao-Composer']='v1'
         message['X-Ikarao-Editable-Body']='v2'
@@ -250,7 +282,7 @@ def render_draft(client, draft_id: str, revision: str, body: str, options: dict 
         def html_body():
             content=html.escape(body).replace('\n','<br>')
             content=re.sub(r'https?://[^\s<>]+',lambda m:'<a href="'+m.group()+'">'+m.group()+'</a>',content)
-            return '<div>'+content+'</div>'
+            return '<div style="white-space:pre-wrap">'+content+'</div>'
         def add_html(part):
             if part.get_content_disposition()=='attachment' or part.get_filename():return
             if part.is_multipart():
@@ -317,7 +349,7 @@ def prepare_snapshot(client,draft_id,revision,thread_revision,body,options=None)
         files=[a for a in files if not a.get('managed_id')]+[
             {'filename':r['filename'],'mime_type':r['mime'],'size':r['size'],'managed_id':r['id']}
             for r in options.get('uploads',[]) if r['mode']=='attachment']
-    preview=validate_view({**view,'body':body,'attachments':files})
+    preview=validate_view({**view,**(options or {}).get('envelope',{}),'body':body,'attachments':files})
     if options is not None:preview.update(editable_body=True,body_version='v2',quote_chars=options.get('quote_chars'),tracking_enabled=bool(options.get('pixel')),managed_footer=options.get('footer',''))
     rendered=render_draft(client,draft_id,revision,body,options)
     marker=uuid.uuid4().hex
@@ -332,6 +364,14 @@ def send_snapshot(client,draft_id,revision,thread_revision,raw):
     if view['revision']!=revision or view['thread_revision']!=thread_revision or view['stale']:
         raise ReviewConflict('邮件或草稿已变化，已停止发送，请重新审核。')
     message=BytesParser(policy=policy.default).parsebytes(_decode(raw))
+    if str(message.get('From',''))!=view.get('from_address',''):
+        raise ReviewConflict('预览发件邮箱已变更。')
+    if view.get('new_mail') and not view.get('turns') and not view.get('bcc') and not message.get('Bcc'):
+        from app.workbench_compose import envelope
+        target=envelope(str(message.get('To','')),str(message.get('Cc','')),str(message.get('Subject','')))
+        if not boundary or target!=boundary.get('approved_envelope'):
+            raise ReviewConflict('新邮件收件人、抄送或主题与已审核预览不符。')
+        view.update(target)
     if any(str(message.get(k,''))!=view[k.lower()] for k in ('To','Cc','Bcc','Subject')):
         raise ReviewConflict('发送预览的收件人或主题不匹配，已停止发送。')
     validate_view({**view,'body':_text(message)})

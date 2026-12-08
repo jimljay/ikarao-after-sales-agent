@@ -33,7 +33,7 @@ from app.emotion_guardrails import (
     clean_customer_text,
     inspect_draft_reply_compliance,
 )
-from app.reply_quality import customer_text, detect_language
+from app.reply_quality import target_language
 
 DEFAULT_SILENCE_SECONDS = 5 * 86400
 DEFAULT_COOLDOWN_SECONDS = 14 * 86400
@@ -599,7 +599,7 @@ _FOLLOWUP_TEMPLATES = {
 def generate_followup_draft(
     tier: FollowupTier, turns: list[dict], *, customer_name: str = "", reply_language: str = "auto",
 ) -> dict:
-    language = detect_language(customer_text(turns)) if reply_language == "auto" else reply_language
+    language = target_language(turns) if reply_language == "auto" else reply_language
     if language not in _FOLLOWUP_TEMPLATES:
         language = "en"
     name = " ".join(customer_name.split())

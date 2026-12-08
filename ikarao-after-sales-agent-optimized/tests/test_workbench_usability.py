@@ -36,7 +36,7 @@ class TestWorkbenchUsability(unittest.TestCase):
         self.assertEqual(self.client.post(path,headers=test_api.HEADERS,json={'confirmed':False}).status_code,422)
         first=self.client.post(path,headers=test_api.HEADERS,json={'confirmed':True}).json()
         self.assertTrue(first['enabled']);self.assertEqual(first['interval_seconds'],60)
-        self.assertEqual(first['max_threads'],3);self.assertEqual(first['reply_language'],'en')
+        self.assertEqual(first['max_threads'],3);self.assertEqual(first['reply_language'],'auto')
         self.assertTrue(first['received_after_ms'])
         again=self.client.post(path,headers=test_api.HEADERS,json={'confirmed':True}).json()
         self.assertEqual(again['received_after_ms'],first['received_after_ms'])

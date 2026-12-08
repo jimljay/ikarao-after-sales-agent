@@ -85,6 +85,9 @@ def _inputs(store, view, email, base):
                     by_id[item['message_id']].setdefault('attachment_models', []).append(item['value'])
                 elif item['field'] != 'phone':
                     evidence.append(item)
+    for turn in customer_turns:
+        subject=customer_inquiry.serial_subject(view,turn,store.mailbox,email)
+        evidence.extend(sn_device.subject_facts(subject,turn,view))
     for mid,t in by_id.items():
         evidence.extend(sn_device.attachment_facts(view,mid))
         serials = ([h for h in base.get('sn_hints',[]) if h['message_id']==mid] if mid==base.get('latest_message_id') else
@@ -187,7 +190,12 @@ async def resolve(s, view, email, settings, provider=None):
         for fact in inputs['facts'].values():
             if not base.get('sn_manual') and fact[0]==current['message_id'] and fact[1]=='serial_number' and sn_device.hints(fact[2],fact[0],'customer_mail') and fact not in row['relevant_facts']:
                 row['relevant_facts'].append(fact)
-        return sn_device.apply(row,hints)
+        row=sn_device.apply(row,hints)
+        current_ids={value.casefold() for mid,field,value in inputs['facts'].values()
+                     if mid==current['message_id'] and field=='serial_number' and not sn_device.prefix_only(value)}
+        if len(current_ids)>1 and not base.get('sn_manual'):
+            row.update(sn_conflict=True,sn_color='')
+        return row
 
     if base.get('manual') and base.get('source',{}).get('message_id') == base.get('latest_message_id'):
         return base
@@ -199,7 +207,7 @@ async def resolve(s, view, email, settings, provider=None):
                 'topic_start_message_id':current['message_id'],'resolution_status':'unconfigured',
                 'reason':'未配置用于会话解析的模型。'})
     encoded = json.dumps(inputs,ensure_ascii=False,sort_keys=True)
-    key = hashlib.sha256(json.dumps([6,s.mailbox,view['thread_id'],email,settings.llm_provider,settings.llm_model,encoded]).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([7,s.mailbox,view['thread_id'],email,settings.llm_provider,settings.llm_model,encoded]).encode()).hexdigest()
     def cached(row):
         if any(sn_device.model_without_finish(m)!=m for m in row.get('models',[])):
             return False

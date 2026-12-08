@@ -431,6 +431,10 @@ class GmailServiceClient:
         return draft["id"]
 
     # Human review actions. The automatic Agent has no tool for sending mail.
+    def create_workbench_mail(self, headers, body, signature, channel):
+        from app.review_mail import create_mail
+        return create_mail(self,headers,body,signature,channel)
+
     def list_review_drafts(self, page_token: str = '') -> dict:
         from app.review_mail import list_drafts
         return list_drafts(self, page_token)
