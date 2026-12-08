@@ -88,6 +88,11 @@ def _inputs(store, view, email, base):
     for turn in customer_turns:
         subject=customer_inquiry.serial_subject(view,turn,store.mailbox,email)
         evidence.extend(sn_device.subject_facts(subject,turn,view))
+    from app.image_evidence import aggregate
+    for fact in aggregate(view.get('attachment_readings',[]),set(by_id),view['thread_id'])['facts']:
+        if fact['field']=='product':
+            by_id[fact['message_id']].setdefault('attachment_models',[]).append(fact['value'])
+        elif fact['field'] in ('channel','order_number','serial_number'):evidence.append(fact)
     for mid,t in by_id.items():
         evidence.extend(sn_device.attachment_facts(view,mid))
         serials = ([h for h in base.get('sn_hints',[]) if h['message_id']==mid] if mid==base.get('latest_message_id') else
@@ -169,6 +174,14 @@ async def resolve(s, view, email, settings, provider=None):
     if current and current['message_id'] != base.get('latest_message_id'):
         return for_current(base)
     def with_serial(row):
+        from app.image_evidence import aggregate
+        current_images=aggregate(view.get('attachment_readings',[]),{current['message_id']},view['thread_id'])
+        image_models={x['value'] for x in current_images['facts'] if x['field']=='product'}
+        if (len(image_models)==1 and not row.get('manual') and not row.get('models') and
+                not customer_inquiry.models_in(current.get('text','')) and not customer_inquiry.models_in(current.get('subject',''))):
+            name=next(iter(image_models))
+            row={**row,'models':[name],'status':'identified','source_message_ids':[current['message_id']],
+                 'source':{'method':'attachment_ocr','message_id':current['message_id']}}
         hints = base.get('sn_hints',[])
         if not hints and not base.get('sn_manual') and not row.get('manual'):
             # An older SN applies only when the semantic resolver explicitly cites its fact.

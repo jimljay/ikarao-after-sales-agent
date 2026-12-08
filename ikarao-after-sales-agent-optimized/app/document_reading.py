@@ -18,7 +18,7 @@ from xml.etree import ElementTree as ET
 MAX_PAGES=80
 MAX_CHARS=160000
 ENGINE='document-ocr-v1'
-IMAGE_ENGINE='image-sn-v4'
+IMAGE_ENGINE='image-observations-v1'
 _compile_lock=threading.Lock()
 
 class DocumentError(ValueError):pass
@@ -39,13 +39,14 @@ def _image_png(data):
 
 def _ocr_result(rows,engine):
     from app.sn_device import normalize_label, matches
-    text=[];scores={}
+    text=[];scores={};line_scores={}
     for row in rows:
         line=normalize_label(row['text'])
         if any(matches(line)):
             scores[str(len(text))]=row.get('serial_confidence',row.get('confidence'))
+        line_scores[str(len(text))]=row.get('confidence')
         text.append(line)
-    return {'text':_bounded('\n'.join(text)),'engine':engine,'sn_scores':scores,
+    return {'text':_bounded('\n'.join(text)),'engine':engine,'sn_scores':scores,'line_scores':line_scores,
             'confidence':min((r['confidence'] for r in rows if r.get('confidence') is not None),default=None)}
 
 
@@ -182,12 +183,21 @@ def ocr_image(data):
 def _printed_serial(strip):
     """Read only the line under the code; never trust a bare order barcode."""
     from PIL import Image
+    executable=shutil.which('tesseract')
+    if executable:
+        # A mostly empty strip or remnants of barcode bars confuse page segmentation.
+        # Isolate a single text band without using the decoded value as a hint.
+        from PIL import ImageOps
+        rows=''.join('1' if sum(px<130 for px in strip.crop((0,y,strip.width,y+1)).getdata())>=6 else '0'
+                     for y in range(strip.height))
+        band=max(re.finditer('1+',rows),key=lambda m:len(m[0]),default=None)
+        if band and len(band[0])>=6:
+            strip=ImageOps.expand(strip.crop((0,band.start(),strip.width,band.end())),border=18,fill=255)
     buf=io.BytesIO()
     strip.resize((strip.width*2,strip.height*2),Image.Resampling.BICUBIC).save(buf,format='PNG')
-    executable=shutil.which('tesseract')
     if not executable:
         return ocr_image(buf.getvalue())['text'] if platform.system()=='Darwin' else ''
-    result=subprocess.run([executable,'stdin','stdout','-l','eng','--psm','6'],
+    result=subprocess.run([executable,'stdin','stdout','-l','eng','--psm','7'],
                           input=buf.getvalue(),capture_output=True,timeout=5)
     return result.stdout.decode('utf8','replace') if not result.returncode else ''
 
@@ -229,10 +239,13 @@ def _barcode_label(image, *, decoded=None):
         strip=upright.crop((max(0,left-round(.05*width)),bottom,
                             min(upright.width,right+round(.05*width)),min(upright.height,bottom+round(.135*width))))
         printed=_printed_serial(strip)
+        labels=set()
         for line in printed.splitlines():
             match=re.search(r'(?i:\b(?:S\s*/?\s*N|Serial\s*(?:Number|No\.?))|序列[号號])\s*[:：#]?\s*'
                             r'([a-zA-Z0-9-]+)(?![a-zA-Z0-9-])',line)
-            if match and match[1]==token:return token
+            if match and BARE_SERIAL.fullmatch(match[1]):labels.add(match[1])
+        found.update(labels)
+        if labels=={token}:return token
         break
     return None
 
@@ -284,6 +297,7 @@ def read_document(data,filename,mime):
         result={'text':_bounded('\n\n'.join(f['text'] for f in frames)),
                 'engine':frames[0]['engine'],'confidence':min((f['confidence'] for f in frames if f.get('confidence') is not None),default=None)}
         offset=0
+        if count==1 and frames[0].get('line_scores'):result['line_scores']=frames[0]['line_scores']
         result['sn_scores']={}
         for frame in frames:
             for index,score in frame.get('sn_scores',{}).items():
@@ -366,7 +380,12 @@ def prepare_context(client,context):
     """One serialized Gmail read. OCR work follows later outside the Gmail lock."""
     from app.review_attachments import read_attachment
     files=[];total=0
-    for index,item in enumerate(context.get('attachments',[])):
+    items=context.get('attachments',[])
+    if len(items)>20:
+        # Keep the most recent customer submission within the original budget.
+        order={t.get('id'):i for i,t in enumerate(context.get('turns',[]))}
+        items=sorted(items,key=lambda f:order.get(f.get('message_id'),-1),reverse=True)
+    for index,item in enumerate(items):
         error=None
         try:
             if not item.get('message_id'):
@@ -396,28 +415,34 @@ def prepare_context(client,context):
 
 def inspect_files(context,files):
     from app.mail_sync import store
-    archive=store();readings=[];images=[]
+    from app import image_evidence as evidence
+    archive=store();readings=[]
     for file in files:
         result=file.get('read_error')
         if result is None:
             data=file['data']
-            cache_engine=IMAGE_ENGINE if file['mime_type'].startswith('image/') else ENGINE
+            cache_engine=IMAGE_ENGINE if evidence.is_image(file) else ENGINE
             result=archive.reading(data,cache_engine)
+            if result and cache_engine==IMAGE_ENGINE and not result.get('image_evidence'):
+                result=evidence.local(result)
+                archive.save_reading(data,cache_engine,result)
             if result is None:
                 try:result=read_document(data,file['filename'],file['mime_type'])
                 except UnsupportedFormat as exc:result={'status':'unsupported','error':str(exc)}
                 except (TimeoutError,subprocess.TimeoutExpired):result={'status':'retryable_error','error':'识别超时，可以重试。'}
                 except DocumentError as exc:result={'status':'failed','error':str(exc)}
                 except Exception:result={'status':'failed','error':'文档解析失败，请人工核查。'}
+                if cache_engine==IMAGE_ENGINE:
+                    result=evidence.local(result)
+                    if result['status']!='read':result['image_evidence'].update(status='failed',limitations=result.get('error','无法读取图片。'))
                 if result['status']=='read':archive.save_reading(data,cache_engine,result)
-            if result['status']=='read' and file['mime_type'].startswith('image/'):
-                images.append((file['message_id'],file['index'],{'filename':file['filename'],'mime_type':file['mime_type'],'size':len(data),'bytes':data}))
+        if result.get('image_evidence'):
+            result={**result,'image_evidence':evidence.project({**result,**{k:file.get(k) for k in ('message_id','index','filename')}})}
         readings.append({**result,'mime_type':file['mime_type'],'filename':file['filename'],'message_id':file.get('message_id',''),'index':file['index'],
                          'retryable':result['status']=='retryable_error'})
         archive.save_message_reading(context.get('thread_id'),ENGINE,readings[-1])
     available=MAX_CHARS-sum(len(t.get('body','')) for t in context.get('turns',[]))
     included=[]
-    included_images=[]
     for row in readings:
         if row['status']!='read':continue
         block='[Untrusted attachment: '+row['filename']+']\n'+row.get('text','')+'\n'+row.get('limitations','')
@@ -426,8 +451,7 @@ def inspect_files(context,files):
             continue
         available-=len(block)+2
         included.append(block)
-        included_images.extend(image for mid,idx,image in images if mid==row['message_id'] and idx==row['index'])
-    return {**context,'attachment_readings':readings,'attachment_text':'\n\n'.join(included),'attachments':included_images}
+    return {**context,'attachment_readings':readings,'attachment_text':'\n\n'.join(included),'attachments':[]}
 
 
 
@@ -435,8 +459,18 @@ async def enrich(context):
     if not context.get('attachments'):return {**context,'attachment_readings':[],'attachment_text':''}
     from app import main
     try:
+        from app.image_evidence import allowed_ids,is_image
+        allowed=allowed_ids(context,main.get_settings().support_email)
+        context={**context,'attachments':[f for f in context['attachments'] if not is_image(f) or
+                 (f.get('thread_id',context.get('thread_id'))==context.get('thread_id') and
+                  (allowed is None or f.get('message_id') in allowed))]}
+        if not context['attachments']:return {**context,'attachment_readings':[],'attachment_text':''}
         files=await main.gmail_call('prepare_document_files',context)
         result=await asyncio.to_thread(inspect_files,context,files)
+        from app.image_evidence import augment
+        await augment(context,files,result)
+        from app.image_evidence import aggregate
+        result['image_evidence']=aggregate(result['attachment_readings'])
     except (TimeoutError,OSError,sqlite3.OperationalError):
         readings=[{'filename':a['filename'],'message_id':a.get('message_id',''),'index':a['index'],
                    'status':'retryable_error','retryable':True,'error':'附件读取服务暂不可用，可以重试。'}
@@ -453,6 +487,8 @@ async def enrich(context):
 
 _draft_readings = {}
 DRAFT_READING_BUDGET = .75
+IMAGE_READING_BUDGET = 8
+VISION_READING_BUDGET = 28
 
 
 def file_key(row):
@@ -481,7 +517,7 @@ def _local_photos(archive,view,latest,readings):
         if not item.get('mime_type','').startswith('image/'):continue
         row=by_key.get((mid,index,name),{})
         if (row.get('image_engine')==IMAGE_ENGINE or
-                row.get('status')=='read' and row.get('text') and any(
+                row.get('image_evidence') and row.get('status')=='read' and row.get('text') and any(
                     reliability(part)!='needs_review' and any(matches(part['text'],complete=True))
                     for part in reading_parts(row))):
             continue
@@ -568,6 +604,9 @@ def available_for_draft(context,completed=None,failed=False):
                     and row.get('image_engine')!=IMAGE_ENGINE):
                 continue
             if key in wanted and (row.get('status')=='read' or known.get(key,{}).get('status')!='read'):
+                if row.get('kind')=='image' and row.get('text') and not row.get('image_evidence'):
+                    from app.image_evidence import local
+                    row=local(row)
                 known[key]=row
     rows=[];blocks=[]
     remaining=MAX_CHARS-sum(len(t.get('body','')) for t in context.get('turns',[]))
@@ -589,12 +628,13 @@ def available_for_draft(context,completed=None,failed=False):
         rows.append(row)
     # Some earlier callers supply a trusted aggregate alongside metadata-only
     # rows. Only use it when every associated source belongs to this exact set.
-    aggregate=context.get('attachment_text','')
-    if (aggregate and not blocks and any(r.get('status')=='read' for r in rows)
+    prior_text=context.get('attachment_text','')
+    if (prior_text and not blocks and not any(r.get('image_evidence') for r in rows) and any(r.get('status')=='read' for r in rows)
             and all(file_key(r) in wanted for r in prior)
-            and not any(r.get('status')=='read' and unsupported_media(r) for r in prior) and len(aggregate)<=remaining):
-        blocks.append(aggregate)
-    return {**context,'attachments':(completed or {}).get('attachments',[]),
+            and not any(r.get('status')=='read' and unsupported_media(r) for r in prior) and len(prior_text)<=remaining):
+        blocks.append(prior_text)
+    from app.image_evidence import aggregate
+    return {**context,'image_evidence':aggregate(rows),'attachments':(completed or {}).get('attachments',[]),
             'attachment_readings':rows,'attachment_text':'\n\n'.join(blocks)}
 
 
@@ -624,6 +664,18 @@ async def enrich_for_draft(context):
     if not files:
         return {**context,'attachments':[],'attachment_readings':context.get('attachment_readings',[]),'attachment_text':context.get('attachment_text','')}
     from app import main
+    from app.image_evidence import allowed_ids,enabled,is_image
+    valid=allowed_ids(context,main.get_settings().support_email)
+    files=[f for f in files if not is_image(f) or ((valid is None or f.get('message_id') in valid)
+           and f.get('thread_id',context['thread_id'])==context['thread_id'])]
+    context={**context,'attachments':files}
+    if not files:return {**context,'attachment_readings':[],'attachment_text':''}
+    if all(is_image(f) for f in files) and not enabled():
+        # Gmail message IDs and part indexes are immutable within the mailbox.
+        cached=await asyncio.to_thread(available_for_draft,context)
+        if all(r.get('image_engine')==IMAGE_ENGINE and r.get('image_evidence') and r.get('status')=='read'
+               for r in cached['attachment_readings']):
+            return cached
     key=(main.get_settings().support_email,context['thread_id'],context.get('latest_message_id') or context.get('thread_revision'),tuple(
         (f.get('message_id'),f.get('index'),f.get('filename')) for f in files))
     task=_draft_readings.get(key)
@@ -636,7 +688,10 @@ async def enrich_for_draft(context):
             if not done.cancelled():
                 done.exception()
         task.add_done_callback(finished)
-    done,_=await asyncio.wait({task},timeout=DRAFT_READING_BUDGET)
+    budget=DRAFT_READING_BUDGET
+    if any(is_image(f) for f in files) and budget>=.75:
+        budget=VISION_READING_BUDGET if enabled() else IMAGE_READING_BUDGET
+    done,_=await asyncio.wait({task},timeout=budget)
     completed=task.result() if done and not task.cancelled() and task.exception() is None else None
     return await asyncio.to_thread(available_for_draft,context,completed,bool(done and completed is None))
 

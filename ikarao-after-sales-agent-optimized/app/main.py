@@ -291,7 +291,8 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
         return {'thread_id':thread_id,'message_id':message_id,'action':'needs_manual',
                 'status_label':'AI-Escalation','suggested_no_reply':True,
                 'reason':result['reason'],'case_sop':result['case_sop']}
-    result['attachment_readings']=[{k:v for k,v in r.items() if k!='text'} for r in ctx.get('attachment_readings',[])]
+    from app.image_evidence import snapshot
+    result['attachment_readings']=snapshot(ctx.get('attachment_readings',[]),result.get('image_evidence',{}).get('used_facts',[]))
     if result.get("processing_error"):
         if result.get("language_repair") == "fallback":
             return {"thread_id":thread_id, "message_id":message_id, "action":"needs_manual",

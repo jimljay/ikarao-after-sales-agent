@@ -202,6 +202,8 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
     from app.workbench_compose import editor_body
     from app.workbench_channels import attributes
     display.update(attributes(display))
+    from app.image_evidence import aggregate
+    display['image_evidence']=aggregate(generation,tid=value['thread_id'])
     display['editor_body']=editor_body({**display,'reply_body':original_author})
     if display.get('managed_signature') and not explicit_preview:
         display.update(review_quality({**value,'body':display['editor_body'],'quote_chars':0,'managed_footer':''},language))
@@ -669,6 +671,7 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
         return {'body': customer_body, 'editor_body':editor_body,'reviewed_preview_id':preview_id, 'internal_summary': result.get('internal_summary', ''),
                 'revision': before['revision'], **review_quality({**fresh, 'body': customer_body},payload.reply_language),
                 'saved': False, 'attachment_readings':result.get('attachment_readings',[]),
+                'image_evidence':result.get('image_evidence',{}),
                 **review_scores(result.get('support_plan')),
                 **{k:result[k] for k in ('knowledge_references','knowledge_status','knowledge_models','knowledge_requires_version','erp_evidence','erp_status','reply_focus_review') if k in result}}
 

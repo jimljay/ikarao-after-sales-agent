@@ -282,3 +282,10 @@ class MailArchive:
         with self.connection() as db:
             db.execute('INSERT OR REPLACE INTO file_readings VALUES (?,?,?,?)',
                        (self.mailbox,key,engine,zlib.compress(json.dumps(value,ensure_ascii=False).encode())))
+
+    def trim_vision_cache(self,prefix,limit):
+        # Only prune recomputable model cache entries, never message evidence.
+        with self.connection() as db:
+            db.execute('''DELETE FROM file_readings WHERE rowid IN (
+                SELECT rowid FROM file_readings WHERE mailbox=? AND engine GLOB ?
+                ORDER BY rowid DESC LIMIT -1 OFFSET ?)''',(self.mailbox,prefix+'*',limit))

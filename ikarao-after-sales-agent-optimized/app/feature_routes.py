@@ -458,7 +458,9 @@ async def customer(thread_id:str):
             profile['product_summary_sources']['serial_number']={k:v for k,v in unclear.items()
                 if k in {'method','thread_id','message_id','reading_status','reading_reliability','attachment'}}
     from app.workbench_channels import activation
-    return {'activation':activation(),'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
+    from app.image_evidence import aggregate
+    images=aggregate(view.get('attachment_readings',[]),{t.get('id') for t in scoped['turns']},thread_id)
+    return {'image_evidence':images,'activation':activation(),'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
 
 
 class ERPRefresh(BaseModel):

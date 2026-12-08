@@ -322,4 +322,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
             sources[key]=source
             if key in ambiguous:ambiguous.remove(key)
     summary={k:v for k,v in summary.items() if v}
+    if not presales:
+        from app.image_evidence import supplement
+        supplement(view,inquiry,profile,summary,ambiguous,sources)
     return (summary,ambiguous,{k:v for k,v in sources.items() if k in summary}) if with_sources else (summary,ambiguous)

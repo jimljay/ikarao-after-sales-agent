@@ -17,12 +17,20 @@ class AttachmentError(ValueError):
 
 
 def file_parts(payload):
-    result = []
-    if payload.get('filename'):
-        result.append(payload)
-    for part in payload.get('parts') or []:
-        result.extend(file_parts(part))
-    return result
+    # Preserve existing attachment indexes, including disk-cache keys. Append
+    # unnamed embedded customer photos after every previously named part.
+    named,inline=[],[]
+    def collect(part):
+        mime=part.get('mimeType','').lower()
+        body=part.get('body') or {}
+        if part.get('filename'):
+            named.append(part)
+        elif mime in IMAGE_TYPES|{'image/bmp','image/tiff','image/heic'} and (body.get('attachmentId') or body.get('data')):
+            inline.append({**part,'filename':f"inline-{len(inline)+1}.{mime.split('/')[-1]}"})
+        for child in part.get('parts') or []:
+            collect(child)
+    collect(payload)
+    return named+inline
 
 
 def cached_attachment(mailbox, thread_id, message_id, index):

@@ -84,13 +84,9 @@ def conversation_from_raw(client, thread: dict, truncate: bool = True) -> dict:
         headers = {h['name'].lower(): h['value'] for h in payload.get('headers', [])}
         body, _ = client._parse_parts(message['id'], payload, collect_media=False)
         latest_rfc_id = headers.get('message-id', '')
-        file_metadata = []
-        def collect_files(part):
-            if part.get('filename'):
-                file_metadata.append({'filename': part['filename'], 'mime_type': part.get('mimeType', ''), 'size': (part.get('body') or {}).get('size', 0)})
-            for child in part.get('parts') or []:
-                collect_files(child)
-        collect_files(payload)
+        from app.review_attachments import file_parts
+        file_metadata=[{'filename':p['filename'],'mime_type':p.get('mimeType',''),
+                        'size':(p.get('body') or {}).get('size',0)} for p in file_parts(payload)]
         turns.append({'id': message['id'], 'attachments': file_metadata, 'sender': headers.get('from', ''),
                       'to':headers.get('to',''),'delivered_to':headers.get('delivered-to',''),
                       'reply_to':headers.get('reply-to',''), 'date': headers.get('date', ''), 'subject': headers.get('subject', ''),
