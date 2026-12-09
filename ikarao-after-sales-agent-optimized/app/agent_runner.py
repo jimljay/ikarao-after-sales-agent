@@ -279,6 +279,7 @@ def apply_safety_guardrails(
     subject: str = "",
     triage: Optional[CustomerTriage] = None,
     reply_language: str = "",
+    turn_plan: dict | None = None,
 ) -> Dict[str, str]:
     """
     Deterministic Python post-check enforcing Ikarao red lines regardless of LLM provider.
@@ -302,9 +303,13 @@ def apply_safety_guardrails(
     safety_hit = (triage and SAFETY_RISK in triage.business_risks) or any(
         pattern.search(safety_text) for pattern in SAFETY_ESCALATION_PATTERNS
     )
+    if turn_plan is not None:
+        safety_hit = turn_plan.get('priority_safety') == 'active'
+        if turn_plan.get('priority_safety') == 'history':
+            forced_reasons.append('同案曾报告安全异常，处理当前诉求时需保留人工安全核查')
     if safety_hit:
         forced_reasons.append("触发安全异常关键词（请优先核查并建议停止使用设备）")
-    active_fire = safety_hit and any(pattern.search(safety_text) for pattern in ACTIVE_FIRE_PATTERNS)
+    active_fire = safety_hit and (turn_plan.get("priority_fire") if turn_plan is not None else any(pattern.search(safety_text) for pattern in ACTIVE_FIRE_PATTERNS))
 
     # A successful follow-up can close an older ordinary request. Earlier
     # safety, legal, dispute, and review threats still require human attention.
@@ -561,7 +566,7 @@ class AfterSalesAgentRunner:
             focus["approved_style_examples"] = examples
             focus["instruction"] = focus.get("instruction", "") + " Use approved style examples only for tone and structure, never as facts or authorization."
         focus["subject"] = subject
-        if plan["priority"] >= 4 and not triage.should_route_escalation_model:
+        if (plan.get("priority") or 0) >= 4 and not triage.should_route_escalation_model:
             triage = replace(triage, should_route_escalation_model=True,
                              escalation_reasons=[*triage.escalation_reasons, "高优先级售后问题"])
 
@@ -889,7 +894,7 @@ class AfterSalesAgentRunner:
             external_media_links=external_media_links,
             customer_history_text="\n\n".join(clean_customer_text(body) for body in customer_bodies),
             subject=subject,
-            triage=triage,
+            triage=triage, turn_plan=plan,
             reply_language=language if choice == "auto" else choice,
         )
         if unread_files:
@@ -974,6 +979,16 @@ class AfterSalesAgentRunner:
                 guarded['status_label']='AI-Escalation'
                 focus_verdict={'status':'blocked','reason':reason}
                 outgoing=''
+        if plan.get('priority_transport'):
+            from app.turn_priority import RETURN_HOLD
+            outgoing=RETURN_HOLD[choice]
+            processing_error=False
+            guarded['status_label']='AI-Escalation'
+        elif plan.get('priority_safety')=='active':
+            replies=ACTIVE_FIRE_HOLDING_REPLIES if plan.get('priority_fire') else SAFETY_HOLDING_REPLIES
+            outgoing=replies.get(choice, SAFETY_HOLDING_REPLIES[choice])
+            guarded['status_label']='AI-Escalation'
+            processing_error=False
         if internal_leak(outgoing):
             # Never trim a suspicious paragraph and pretend the rest is safe.
             guarded["internal_summary"] += " 检测到内部备注，已阻止草稿写入。"
@@ -995,10 +1010,20 @@ class AfterSalesAgentRunner:
         guarded['language_repair']=language_repair
         guarded["llm_provider"] = llm_provider
         guarded["llm_model"] = llm_model
+        if thread_ctx.get('thread_id') and customer_turns:
+            from app.mail_sync import archive_path
+            from app.mail_priority import local_rating
+            rating=await asyncio.to_thread(local_rating,archive_path(),self.settings.support_email,
+                                           thread_ctx['thread_id'],customer_turns[-1].get('id'))
+            if rating and rating['priority_source']=='manual':
+                plan={**plan,'priority':rating['business_priority'],'priority_reason':rating['priority_reason'],
+                      'priority_source':'manual'}
         guarded["support_plan"] = plan
         guarded["emotion_level"] = triage.emotion_level
         guarded["priority_level"] = triage.priority_level
-        guarded["business_risks"] = triage.business_risks
+        guarded["business_risks"] = list(triage.business_risks)
+        if plan.get('priority_safety')=='history':
+            guarded['business_risks'].append('历史安全异常（本轮需核对进展）')
         guarded["routed_to_escalation_model"] = routed_to_escalation_model
         guarded["lingxing_mode"] = self.settings.lingxing_mode
         guarded["tool_calls"] = tool_calls_made

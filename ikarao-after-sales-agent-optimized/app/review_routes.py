@@ -264,6 +264,17 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
         display.pop('support_plan', None)
     for internal in ('saved_signature','managed_footer','quote_chars'):
         display.pop(internal,None)
+    mid=score_message(value)
+    if mid and not value.get('new_mail'):
+        from app.mail_priority import local_rating, projection, fields
+        from app.mail_sync import archive_path
+        mailbox=services().get_settings().support_email
+        current=await asyncio.to_thread(local_rating,archive_path(),mailbox,value['thread_id'],mid)
+        if current is None and (display.get('support_plan') or {}).get('priority_version')!=2 and value.get('turns'):
+            source=await asyncio.to_thread(projection,value,dict(reply_state='pending',latest_customer_message_id=mid),mailbox)
+            current=fields(source,mid)
+        if current:
+            display.update(current)
     return display
 
 
@@ -1333,6 +1344,29 @@ async def prepare_reply(thread_id: str, payload: AutoDraftConsent):
     if job['status']=='queued':
         start_selected_job(job['id'])
     return {**preparing,'job_id':job['id']}
+
+
+class PriorityEdit(BaseModel):
+    message_id:str=Field(min_length=1,max_length=256)
+    revision:str=Field(max_length=64)
+    priority:Annotated[int,Field(strict=True,ge=1,le=5)]|None
+    reason:str=Field(default='',max_length=240)
+
+
+@api.get('/threads/{thread_id}/priority')
+async def thread_priority(thread_id:str,message_id:str=Query(min_length=1,max_length=256)):
+    from app.mail_sync import store
+    return await asyncio.to_thread(store().turn_rating,thread_id,message_id)
+
+
+@api.put('/threads/{thread_id}/priority')
+async def change_thread_priority(thread_id:str,payload:PriorityEdit,request:Request):
+    from app.mail_sync import store
+    reason=payload.reason.strip()
+    if payload.priority is not None and not reason:
+        raise HTTPException(422,'请填写本轮人工更正理由。')
+    edit=(payload.revision,payload.priority,reason,request.state.actor['id'])
+    return await asyncio.to_thread(store().turn_rating,thread_id,payload.message_id,edit=edit)
 
 
 @api.get('/threads/{thread_id}')

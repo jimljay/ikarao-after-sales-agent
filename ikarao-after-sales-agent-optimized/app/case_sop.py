@@ -120,13 +120,13 @@ def _result(ids: list[str], disposition: str = "draft") -> dict:
     return {"version": VERSION, "ids": ids, "guidance": "\n".join(lines), "disposition": disposition}
 
 
-def select_sop(latest: str, subject: str = "", history: str = "") -> dict:
+def select_sop(latest: str, subject: str = "", history: str = "", *, current_safety: bool | None = None) -> dict:
     """Current customer text wins. Only use prior turns to resolve a follow-up."""
     raw = _normalize(clean_customer_text(latest or "", strip_signature=False))
     title = _normalize(subject)
     prior = _normalize(history)[-4000:]
     full = title + " " + raw
-    if any(p.search(full + " " + prior) for p in SAFETY_ESCALATION_PATTERNS):
+    if current_safety is True or (current_safety is None and any(p.search(full + " " + prior) for p in SAFETY_ESCALATION_PATTERNS)):
         return _result(["09.1"])
     if _BOUNCE.search(title) or re.search(r"delivery status notification|收件人邮箱已满", raw):
         return _result(["10.2"], "manual")

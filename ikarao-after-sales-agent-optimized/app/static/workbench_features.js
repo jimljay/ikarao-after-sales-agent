@@ -142,6 +142,7 @@ cleanToLeave=async(waitForSave=true)=>{
   return result;
 };
 function clearDraftDetails(){
+  resetPriorityPanel();
   feedbackState=null;
   if($('reply-feedback').open)$('reply-feedback').close();
   $('draft-info').replaceChildren();
@@ -487,7 +488,7 @@ function renderContact(){
   const data=customerThread===selected?.thread_id?customerData:null;
   const hit=selected?.phone_hit===true||row?.phone_hit===true||data?.phone_hit===true;
   $('thread-priority').classList.toggle('hidden',!hit);
-  $('thread-priority').textContent=hit?'高优先级 · 此来信匹配到电话联系记录':'';
+  $('thread-priority').textContent=hit?'此来信匹配到电话联系记录':'';
   $('contact-evidence').textContent=[source?'来信渠道 · '+source:'',due?'截止 '+due:'',hit?'电话联系记录命中':''].filter(Boolean).join('　');
   const a=data?.activation;
   $('activation-status').textContent=a?.status==='found'&&a.first_activated_at?'首次激活 · '+a.first_activated_at:
@@ -2072,7 +2073,7 @@ function triageTurn(view){
 showThread=function(view){
   const scores=document.getElementById('draft-triage');
   if(scores&&scores.dataset.turn!==triageTurn(view))scores.remove();
-  watchPresence(view);originalShowThread(view);renderContact();renderAttachmentReadings(view,view.attachment_readings);if(view.reply_state==='notice'||view.historical){resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false')}
+  watchPresence(view);originalShowThread(view);void readTurnPriority();renderContact();renderAttachmentReadings(view,view.attachment_readings);if(view.reply_state==='notice'||view.historical){resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false')}
   else if(!view.fromList||customerCache.has(inquiryViewKey(view)))loadCustomer(view)};
 $('customer-retry').onclick=()=>selected&&loadCustomer(selected,true);
 $('customer-edit').onclick=()=>startProductEdit();
@@ -2144,7 +2145,7 @@ syncVisibleRows=async()=>{
         BigInt(row.gmail_history_id)>BigInt(item.gmail_history_id))continue;
     // A visible-row refresh can observe the next incoming turn before a full list reload.
     if(item.latest_customer_message_id&&item.latest_customer_message_id!==row.latest_customer_message_id)
-      row.business_priority=null;
+      Object.assign(row,{business_priority:null,priority_reason:'',priority_source:null,priority_revision:''});
     for(const field of ['reply_state','draft_id','has_supplement_draft','customer_received_ms','channel','channel_label','deadline_ms','phone_hit','priority','can_send','channel_reason','channel_url','has_agent_draft','latest_customer_message_id','last_reply_message_id','gmail_history_id','disposition']){
       if(Object.hasOwn(item,field))row[field]=item[field];
     }
@@ -2161,7 +2162,7 @@ syncVisibleRows=async()=>{
       cancelSkip();stopPresence();updateSend();
     }
   }
-  if(view===selected&&current){renderContact();updateSend()}
+  if(view===selected&&current){if(view?.stale)resetPriorityPanel();renderContact();updateSend()}
   const byKey=new Map(rows.map(row=>[rowKey(row),row]));
   for(const button of list.querySelectorAll('[data-key]')){
     const row=byKey.get(button.dataset.key);
@@ -2296,6 +2297,113 @@ $('tracking-help').onclick=()=>$('tracking-dialog').showModal();$('tracking-clos
 $('current-user').onclick=()=>$('my-password').onclick();
 $('profile-logout').onclick=()=>{$('profile-dialog').close();$('logout').onclick()};
 
+// The inbox and detail use the effective score of one exact incoming message.
+let priorityPanel=null;
+function priorityKey(){
+  const message=latestMessageId(selected);
+  if(!isUnified()||tab!=='drafts'||!liveBox(inbox)||!message||!selected?.thread_id||
+      selected.stale||selected.historical||selected.disposition?.active||
+      ['notice','replied','no_reply'].includes(selected.reply_state))return '';
+  return JSON.stringify([inbox.id,inbox.revision,selected.thread_id,message]);
+}
+function resetPriorityPanel(){
+  priorityPanel=null;
+  $('turn-priority').classList.add('hidden');
+  $('priority-choice').value='';$('priority-note').value='';
+}
+syncPriorityPanel=()=>{
+  const panel=priorityPanel;
+  if(!panel||panel.key!==priorityKey()||panel.loading||panel.saving)return;
+  const row=rows.find(r=>r.mailbox_id===panel.box.id&&r.thread_id===panel.thread);
+  if(!row)return;
+  if(row.latest_customer_message_id!==panel.message){resetPriorityPanel();return}
+  if(panel.editing){
+    if((row.priority_revision||'')!==(panel.data?.priority_revision||'')){
+      panel.conflict=true;panel.error='本封来信的评分已变化，请重新核对。';paintPriority(panel);
+    }
+  }else if(!panel.error){
+    panel.data=row;paintPriority(panel);
+  }
+};
+function paintPriority(panel){
+  const data=panel.data,n=data&&businessPriority(data);
+  $('turn-priority').classList.remove('hidden');
+  $('turn-priority-value').textContent=data?(n?n+'/5':'待评分'):'';
+  $('priority-reason').textContent=data?.priority_reason||'';
+  const safety={active:'当前安全风险',history:'历史安全警示'};
+  const due=customerTime(data?.priority_deadline_ms);
+  $('priority-context').textContent=[data&&n?(data.priority_source==='manual'?'人工纠正':'自动评分'):'',
+    data?.priority_action,due?'截止 '+due:'',safety[data?.priority_safety]].filter(Boolean).join(' · ');
+  $('priority-status').textContent=panel.error||(panel.loading?'正在核对本轮评分…':'');
+  $('priority-edit').classList.toggle('hidden',!data||panel.editing||panel.loading||!!panel.error);
+  $('priority-form').classList.toggle('hidden',!panel.editing);
+  $('priority-auto').classList.toggle('hidden',data?.priority_source!=='manual');
+  $('priority-reload').classList.toggle('hidden',!panel.error);
+  for(const id of ['priority-choice','priority-note','priority-save','priority-auto','priority-cancel'])
+    $(id).disabled=panel.saving||panel.loading||(panel.conflict&&['priority-save','priority-auto'].includes(id));
+}
+async function readTurnPriority(force=false){
+  if($('details-panel').classList.contains('hidden'))return;
+  const key=priorityKey();
+  if(!key){resetPriorityPanel();return}
+  let panel=priorityPanel;
+  if(panel?.key!==key){
+    const row=rows.find(r=>sameInboxRow(r)&&r.thread_id===selected.thread_id&&r.latest_customer_message_id===latestMessageId(selected));
+    panel=priorityPanel={key,box:inbox,thread:selected.thread_id,message:latestMessageId(selected),data:row};
+  }else if(!force||panel.loading||panel.saving)return;
+  panel.loading=true;panel.error='';paintPriority(panel);
+  try{
+    const data=await api('/review/threads/'+encodeURIComponent(panel.thread)+'/priority?message_id='+encodeURIComponent(panel.message),'GET',undefined,panel.box);
+    if(priorityPanel!==panel||priorityKey()!==key)return;
+    if(data.message_id!==panel.message)throw Error('评分所属来信已变化，请重新核对。');
+    panel.data=data;panel.conflict=false;
+    const row=rows.find(r=>r.mailbox_id===panel.box.id&&r.thread_id===panel.thread&&r.latest_customer_message_id===panel.message);
+    if(row&&['business_priority','priority_reason','priority_revision','priority_deadline_ms'].some(k=>row[k]!==data[k]))await load();
+  }catch(e){
+    if(priorityPanel!==panel||priorityKey()!==key)return;
+    panel.error=e.message;panel.conflict=true;
+  }finally{
+    if(priorityPanel===panel&&priorityKey()===key){panel.loading=false;paintPriority(panel)}
+  }
+}
+$('show-details').addEventListener('click',()=>void readTurnPriority());
+$('close-details').addEventListener('click',resetPriorityPanel);
+$('priority-reload').onclick=()=>void readTurnPriority(true);
+$('priority-edit').onclick=()=>{
+  const panel=priorityPanel;
+  if(!panel?.data||panel.key!==priorityKey()||panel.loading)return;
+  panel.editing=true;
+  $('priority-choice').value=String(businessPriority(panel.data)??'');
+  $('priority-note').value=panel.data.priority_source==='manual'?panel.data.priority_reason||'':'';
+  paintPriority(panel);$('priority-choice').focus();
+};
+$('priority-cancel').onclick=()=>{
+  if(!priorityPanel)return;
+  priorityPanel.editing=false;paintPriority(priorityPanel);
+};
+async function saveTurnPriority(restore){
+  const panel=priorityPanel;
+  if(!panel?.editing||panel.saving||panel.loading||panel.conflict||panel.key!==priorityKey())return;
+  const reason=$('priority-note').value.trim(),priority=Number($('priority-choice').value);
+  if(!restore&&(!reason||priority<1||priority>5)){panel.error='请选分并填写本封来信的依据。';paintPriority(panel);return}
+  panel.saving=true;panel.error='';paintPriority(panel);
+  try{
+    const data=await api('/review/threads/'+encodeURIComponent(panel.thread)+'/priority','PUT',
+      {message_id:panel.message,revision:panel.data.priority_revision||'',priority:restore?null:priority,reason:restore?'恢复自动评分':reason},panel.box);
+    if(data.message_id!==panel.message)throw Error('评分所属来信已变化，请重新核对。');
+    if(priorityPanel===panel&&panel.key===priorityKey()){panel.data=data;panel.editing=false}
+    // An acknowledged change still belongs in the list if its detail panel has closed.
+    if(tab==='drafts'&&liveBox(panel.box))await load();
+  }catch(e){
+    if(priorityPanel!==panel||panel.key!==priorityKey())return;
+    panel.error=e.message;panel.conflict=true;
+  }finally{
+    if(priorityPanel===panel&&panel.key===priorityKey()){panel.saving=false;paintPriority(panel)}
+  }
+}
+$('priority-form').onsubmit=e=>{e.preventDefault();void saveTurnPriority(false)};
+$('priority-auto').onclick=()=>void saveTurnPriority(true);
+
 // References live in processing details, not inside customer-facing prose.
 const originalQuality=showQuality;
 showQuality=function(view,extra=''){
@@ -2304,7 +2412,7 @@ showQuality=function(view,extra=''){
   const plan=turn&&turn===triageTurn(selected)?view.support_plan:null;
   const scores=[];
   if(['E1','E2','E3'].includes(plan?.current_emotion))scores.push('本轮情绪 '+plan.current_emotion);
-  if(Number.isInteger(plan?.priority)&&plan.priority>=1&&plan.priority<=5)scores.push('优先级 '+plan.priority+'/5');
+  if(!isUnified()&&Number.isInteger(plan?.priority)&&plan.priority>=1&&plan.priority<=5)scores.push('优先级 '+plan.priority+'/5');
   if(scores.length){
     const line=document.createElement('p');line.id='draft-triage';line.className='feature-info';
     line.dataset.turn=turn;line.textContent=scores.join(' · ');$('draft-info').appendChild(line);

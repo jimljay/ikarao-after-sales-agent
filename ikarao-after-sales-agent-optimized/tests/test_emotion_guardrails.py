@@ -821,7 +821,8 @@ class TestDualTierRouting(unittest.IsolatedAsyncioTestCase):
         ]
         result = await self.runner.process_ticket({"turns": turns})
         self.assertEqual(result["emotion_level"], "E1")
-        self.assertEqual(result["business_risks"], ["安全隐患(火花/过热/冒烟)"])
+        self.assertEqual(result["support_plan"]["priority_safety"], "history")
+        self.assertIn("历史安全异常（本轮需核对进展）", result["business_risks"])
         self.assertEqual(result["status_label"], "AI-Escalation")
         self.assertIn("安全异常", result["internal_summary"])
 

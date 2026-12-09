@@ -265,6 +265,7 @@ class GmailServiceClient:
                     "reply_to":msg_headers.get("reply-to",""),
                     "subject": msg_headers.get("subject", ""),
                     "date": msg_headers.get("date", ""),
+                    "received_ms": int(msg.get("internalDate") or 0),
                     "body": cleaned_body,
                 }
             )

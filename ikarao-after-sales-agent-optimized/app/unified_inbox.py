@@ -13,7 +13,10 @@ from typing import Literal
 from fastapi import Depends, HTTPException, Query, Request
 
 from app import mailboxes, mail_disposition, mail_sync, review_routes
-from app.mail_priority import accepted_scores
+import time
+from pathlib import Path
+from app.mail_priority import fields as rating_fields
+from app.turn_priority import VERSION as PRIORITY_VERSION
 from app.mail_archive import MailArchive, CUTOFF_MS, _CUSTOMER_MS, _SEEL, _listed_summary
 from app.workbench_users import digest
 
@@ -56,10 +59,12 @@ def cursor_decode(token, signature):
     try:
         data=json.loads(base64.b64decode(token+'='*(-len(token)%4),altchars=b'-_',validate=True))
         if isinstance(data,list) and len(data)==6:
-            data.insert(2,0)  # existing time-sort cursor
-        if (not isinstance(data,list) or len(data)!=7 or type(data[2]) is not int
-                or not 0 <= data[2] <= 6 or type(data[3]) is not int or abs(data[3])>MISSING
-                or not all(isinstance(x,str) for x in (*data[:2],*data[4:]))):
+            data.insert(2,0)
+        if isinstance(data,list) and len(data)==7:
+            data.insert(3,0)
+        if (not isinstance(data,list) or len(data)!=8 or type(data[2]) is not int
+                or not 0 <= data[2] <= 6 or not all(type(n) is int and abs(n)<=MISSING for n in data[3:5])
+                or not all(isinstance(x,str) for x in (*data[:2],*data[5:]))):
             raise ValueError
         if data[0]!=signature:
             raise HTTPException(409, '筛选或邮箱权限已变化，请重新载入第一页。')
@@ -105,52 +110,50 @@ def rows_for_box(db, archive, box, state, scope, q, draft_filter, sort, cursor, 
                  FROM mail_threads t WHERE {where}"""
     metadata=f"""WITH matches AS ({base}), scored_input AS (
         SELECT *, CASE WHEN json_extract(summary,'$.priority_message_id')=parent
-                       AND json_type(summary,'$.business_priority')='integer'
-                       AND json_extract(summary,'$.business_priority') BETWEEN 1 AND 5
-                       THEN json_extract(summary,'$.business_priority') END calculated,
-               CASE WHEN json_extract(summary,'$.priority_message_id')=parent
                        THEN json_extract(summary,'$.priority_waiting_ms') END waiting
         FROM matches) """
-    history=review_routes.history_path(mailboxes.base().operations_db_path,bid)
-    score_map={}
+    now=time.time()*1000
+    ranks={}
     unscored=None
     rank_revision=None
     if sort=='priority':
-        targets=list(db.execute(metadata+"SELECT tid,parent,calculated,coalesce(nullif(waiting,0),nullif(ms,0)) FROM scored_input ORDER BY tid,mid",params))
-        score_map=accepted_scores(history,[(row[0],row[1]) for row in targets if row[1]])
-        total=len(targets)
-        unscored=0
+        targets=db.execute(metadata+"SELECT tid,parent,summary,coalesce(nullif(waiting,0),nullif(ms,0)) FROM scored_input ORDER BY tid,mid",params)
+        total=unscored=0
         digestor=hashlib.sha256()
-        for tid,parent,calculated,waiting in targets:
-            score=score_map.get((tid,parent),calculated)
+        for tid,parent,raw,waiting in targets:
+            rating=rating_fields(json.loads(raw),parent,now)
+            score=rating['business_priority']
+            due=rating['priority_deadline_ms'] or rating['priority_day_end_ms']
+            ranks[(tid,parent)]=(score,due)
             unscored+=score is None
-            digestor.update(json.dumps([tid,parent,score,waiting],separators=(',',':')).encode())
+            total+=1
+            digestor.update(json.dumps([tid,parent,score,due,waiting],separators=(',',':')).encode())
         rank_revision=digestor.hexdigest()
     else:
         total=db.execute('SELECT count(*) FROM ('+base+')',params).fetchone()[0]
-    db.create_function('current_priority',3,lambda tid,parent,value:score_map.get((tid,parent),value))
     order="CASE WHEN ms>0 THEN "+('-' if sort=='newest' else '')+f"ms ELSE {MISSING} END"
-    group="0"
+    group=deadline="0"
     if sort=='priority':
-        group="6-coalesce(current_priority(tid,parent,calculated),0)"
+        db.create_function('current_score',2,lambda tid,parent:ranks[(tid,parent)][0])
+        db.create_function('current_due',2,lambda tid,parent:ranks[(tid,parent)][1])
+        group="6-coalesce(current_score(tid,parent),0)"
+        deadline=f"coalesce(current_due(tid,parent),{MISSING})"
         order=f"coalesce(nullif(waiting,0),nullif(ms,0),{MISSING})"
-    after="WHERE (bucket,ord,boxid,tid,mid)>(?,?,?,?,?)" if cursor else ""
+    after="WHERE (bucket,due,ord,boxid,tid,mid)>(?,?,?,?,?,?)" if cursor else ""
     page=db.execute(metadata+f""", ranked AS (
-                       SELECT *,{group} bucket,{order} ord,? boxid FROM scored_input)
-                     SELECT * FROM ranked {after} ORDER BY bucket,ord,boxid,tid,mid LIMIT ?""",
+                       SELECT *,{group} bucket,{deadline} due,{order} ord,? boxid FROM scored_input)
+                     SELECT * FROM ranked {after} ORDER BY bucket,due,ord,boxid,tid,mid LIMIT ?""",
                     [*params,bid,*(cursor or ()),limit+1]).fetchall()
-    if sort!='priority':
-        score_map=accepted_scores(history,[(row['tid'],row['parent']) for row in page if row['parent']])
     result=[]
     for row in page:
         value=_listed_summary(row['summary'])
         if row['disposition']:
             value['disposition']={**json.loads(row['disposition']),'active':True}
-        value['business_priority']=score_map.get((row['tid'],row['parent']),row['calculated'])
+        value.update(rating_fields(value,row['parent'],now))
         value.update(mailbox_id=bid,mailbox_email=box['email'],mailbox_revision=box['revision'],
                      mailbox_channel=box['channel'],id=row['tid'],thread_id=row['tid'],
                      customer_received_ms=row['ms'] if row['ms'] and row['ms']>0 else None)
-        result.append(((row['bucket'],row['ord'],bid,row['tid'],row['mid']),value))
+        result.append(((row['bucket'],row['due'],row['ord'],bid,row['tid'],row['mid']),value))
     return total,result,unscored,rank_revision
 
 
@@ -166,6 +169,26 @@ def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
     unscored_total=0
     rank_revisions=[]
     if boxes:
+        # Refresh a bounded portion of this user's current pending queues on first access.
+        # Later pages remain read-only. Unrelated archived rows are never enqueued.
+        if state=='pending' and not page_token:
+            budget=16
+            for box in boxes:
+                if budget<=0:break
+                candidate=MailArchive(mail_sync.archive_path(),box['email'],read_only=True)
+                if not Path(candidate.path).is_file():continue
+                try:
+                    with candidate.connection() as check:
+                        count=check.execute("""SELECT count(*) FROM (SELECT 1 FROM mail_threads WHERE mailbox=?
+                            AND recent=1 AND state='pending' AND coalesce(json_extract(summary,'$.priority_version'),0)<?
+                            LIMIT ?)""",(box['email'],PRIORITY_VERSION,budget)).fetchone()[0]
+                    if count:
+                        budget-=count
+                        writable=MailArchive(candidate.path,box['email'])
+                        writable.backfill_priorities(limit=count)
+                except (sqlite3.DatabaseError,OSError):
+                    # A failed refresh must not hide other readable, authorized mirrors.
+                    continue
         mirror=MailArchive(mail_sync.archive_path(),boxes[0]['email'],read_only=True)
         try:
             with mirror.connection() as db:

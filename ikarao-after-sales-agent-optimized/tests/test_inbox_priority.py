@@ -15,6 +15,14 @@ class InboxPriority(unittest.TestCase):
         locals()[name] = getattr(fixture.UnifiedInbox,name)
 
     def record(self,box,tid,mid,level,action='generated'):
+        if action in ('generated','edited') and mid=='incoming':
+            url=f'/review/threads/{tid}/priority'
+            h=self.h(box)
+            current=self.admin.get(url,headers=h,params={'message_id':mid}).json()
+            result=self.admin.put(url,headers=h,json=dict(message_id=mid,revision=current['priority_revision'],
+                                                          priority=level,reason='Synthetic reviewed priority.'))
+            self.assertEqual(result.status_code,200,result.text)
+            return
         history=ReviewArchive(review_routes.history_path(mailboxes.base().operations_db_path,box['id']),box['email'])
         history.event(tid,'same-draft',action,dict(parent_message_id=mid,support_plan={'priority':level}))
 
@@ -68,7 +76,7 @@ class InboxPriority(unittest.TestCase):
         save(b,'new-person',[incoming('prior',3,danger,'old@example.test'),incoming('current',20,'Thank you very much.')])
         results=self.page(sort='priority')['threads']
         self.assertEqual([r['id'] for r in results],['first','second','new-person'])
-        self.assertEqual([r['business_priority'] for r in results],[5,5,1])
+        self.assertEqual([r['business_priority'] for r in results],[5,5,2])
         self.assertEqual(self.page(sort='newest')['threads'][0]['id'],'new-person')
         self.assertEqual(self.page(sort='priority')['unscored_total'],0)
         self.runner.process_ticket.assert_not_called()
@@ -82,10 +90,9 @@ class InboxPriority(unittest.TestCase):
         def erase_projection():
             with archive.connection() as db:
                 db.execute("""UPDATE mail_threads SET summary=json_remove(summary,'$.priority_version',
-                              '$.business_priority','$.priority_message_id') WHERE id='legacy'""")
+                              '$.business_priority','$.priority_message_id','$.priority_code') WHERE id='legacy'""")
         erase_projection()
-        self.assertIsNone(self.page(sort='priority')['threads'][0]['business_priority'])
-        self.assertEqual(archive.backfill_priorities(limit=1),1)
+        self.assertEqual(self.page(sort='priority')['threads'][0]['business_priority'],5)
         self.assertEqual(archive.backfill_priorities(limit=1),0)
         self.assertEqual(self.page(sort='priority')['threads'][0]['business_priority'],5)
         erase_projection()

@@ -200,10 +200,13 @@ def assess_turn(turns, latest, subject, mailbox):
     """The pre-draft assessment shared by the writer and the mirrored inbox."""
     from dataclasses import replace
     triage = analyze_customer_emotion_and_risk(turns, latest, subject)
-    procedure = case_procedure(turns, subject, mailbox)
-    if '09.1' in procedure['ids'] and SAFETY_RISK not in triage.business_risks:
-        triage = replace(triage, business_risks=[*triage.business_risks, SAFETY_RISK])
-    return triage, procedure, plan_reply(turns, subject, triage)
+    plan = plan_reply(turns, subject, triage)
+    active = plan.get('priority_safety') == 'active'
+    procedure = case_procedure(turns, subject, mailbox, current_safety=active)
+    risks = [r for r in triage.business_risks if r != SAFETY_RISK]
+    if active:
+        risks.append(SAFETY_RISK)
+    return replace(triage,business_risks=risks), procedure, plan
 
 
 def plan_reply(turns, subject="", triage=None):
@@ -213,7 +216,9 @@ def plan_reply(turns, subject="", triage=None):
     latest = bodies[-1] if bodies else ""
     title = clean_customer_text(subject or "", strip_signature=False).lower().replace("’", "'")
     current = analyze_customer_emotion_and_risk([{"body": latest}], subject=title if len(bodies) < 2 else "")
-    safety = SAFETY_RISK in triage.business_risks
+    from app.turn_priority import incident, evaluate
+    state,_,_,current_title = incident(turns,latest,subject)
+    safety = state == "active"
     closed, open_text = _resolution_parts(latest)
     goals = _matches(open_text)
     if (_PARTIAL.search(latest) and "microphone" not in goals
@@ -230,27 +235,22 @@ def plan_reply(turns, subject="", triage=None):
                 if goals:
                     break
         intent = goals[0] if goals else "general"
-    deadline = _deadline(latest + "\n" + (title if len(bodies) < 2 else "")) if intent != "resolved" else 1
+    deadline = _deadline(latest + "\n" + current_title) if intent != "resolved" else 1
     impact = 5 if "硬件DOA/严重故障" in current.business_risks else 3 if intent in {"charging","microphone","damage","playback","missing_parts"} else 1
     repeated = FOLLOW_UP_RISK in triage.business_risks or re.search(r"already (?:sent|tried|did)|still waiting|no response|多次|已提交|一直没", latest)
     risk = 5 if safety or DISPUTE_RISK in current.business_risks or intent == "pickup_exception" else 3 if REFUND_RISK in current.business_risks or intent in {"refund", "return_status"} else 1
     dimensions = {"deadline": deadline, "impact": impact, "emotion": {"E1":1,"E2":3,"E3":5}[current.emotion_level],
                   "repeat": 4 if repeated else 1, "risk": risk}
-    weights = {"deadline":25,"impact":25,"emotion":20,"repeat":15,"risk":10}
-    # No verified amount is available here. Renormalize the remaining 95%.
-    weighted = sum(dimensions[k]*v for k,v in weights.items()) / sum(weights.values())
-    priority = max(round(weighted), 4 if deadline == 5 or risk == 5 or current.emotion_level == "E3" else 1,
-                   3 if deadline == 4 or impact == 5 or repeated else 1)
-    if _NOT_RECEIVED.search(open_text):
-        priority = max(priority, 2)
-    if intent == "resolved":
-        priority = 1
     secondary = [] if intent in {"resolved","safety"} else goals[1:4]
     next_step = _STEPS[intent]
     if "software_update" in secondary:
         next_step += " " + _STEPS["software_update"]
+    rating = evaluate(turns, customer_turn_bodies(turns)[-1] if bodies else "", subject, intent, deadline)
+    if rating.get("priority_transport"):
+        next_step = "Address the return-label and drop-off question. Carrier, label issuance, and safe transport must be checked by a human before packing or moving the device."
+        intent = "return_status"
     return {"also_address": secondary, "intent":intent, "next_step":next_step, "current_emotion":current.emotion_level,
-            "peak_emotion":triage.emotion_level, "dimensions":dimensions, "priority":5 if safety else priority}
+            "peak_emotion":triage.emotion_level, "dimensions":dimensions, **rating}
 
 
 def _customer_window(turns, mailbox):
@@ -277,13 +277,13 @@ def _customer_window(turns, mailbox):
     return window
 
 
-def case_procedure(turns, subject, mailbox):
+def case_procedure(turns, subject, mailbox, *, current_safety=None):
     from app.case_sop import select_sop
     window = _customer_window(turns, mailbox)
     latest = window[0] if window else {}
     prior = [clean_customer_text(t.get("body") or "")[:1400] for t in window[1:]]
     selection = select_sop(clean_customer_text(latest.get("body") or ""), subject=subject,
-                           history="\n".join(reversed(prior))[-4000:])
+                           history="\n".join(reversed(prior))[-4000:],current_safety=current_safety)
     return {key:selection[key] for key in ("version","ids","guidance","disposition")}
 
 

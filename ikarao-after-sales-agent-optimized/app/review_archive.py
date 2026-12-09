@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def review_scores(plan):
-    """Only the two bounded display values may leave the internal support plan."""
+    """Keep approved display fields and the versioned turn assessment."""
     if not isinstance(plan, dict):
         return {}
     scores = {}
@@ -19,6 +19,11 @@ def review_scores(plan):
     priority = plan.get('priority')
     if type(priority) is int and 1 <= priority <= 5:
         scores['priority'] = priority
+    from app.turn_priority import VERSION, POLICY
+    if plan.get('priority_version')==VERSION and plan.get('priority_code') in POLICY:
+        for key in ('priority_version','priority_code','priority_safety','priority_transport',
+                    'priority_irreversible','priority_deadline_ms','priority_day_end_ms','priority_action','priority_reason'):
+            if key in plan:scores[key]=plan[key]
     return {'support_plan': scores} if scores else {}
 
 

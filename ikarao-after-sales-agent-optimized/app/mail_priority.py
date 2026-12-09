@@ -7,14 +7,14 @@ from contextlib import closing
 from pathlib import Path
 
 from app.customer_history import identity
-from app.emotion_guardrails import clean_customer_text
 from app.stability_scope import scope_context
 from app.support_plan import assess_turn
+from app.turn_priority import VERSION, POLICY, effective, authored, REPLY_PREFIX
 
 
 def projection(view, summary, mailbox):
     mid = summary.get('latest_customer_message_id')
-    result = {'priority_version':1, 'priority_message_id':mid, 'business_priority':None,
+    result = {'priority_version':VERSION, 'priority_message_id':mid, 'business_priority':None,
               'priority_waiting_ms':None}
     if not mid or summary.get('reply_state') not in ('pending','replied','no_reply'):
         return result
@@ -51,34 +51,47 @@ def projection(view, summary, mailbox):
             stamps.append(int(turn['received_ms']))
     result['priority_waiting_ms'] = min(stamps,default=None)
     body = turns[-1].get('body') or ''
-    if not clean_customer_text(body).strip() or any(t.get('truncated') for t in turns):
+    if (not authored(body) and (not subject or REPLY_PREFIX.search(subject))) or any(t.get('truncated') for t in turns):
         return result
     _, procedure, plan = assess_turn(turns,body,context['subject'],mailbox)
     if procedure['disposition'] != 'no_reply':
-        result['business_priority'] = plan['priority']
+        result.update({k:v for k,v in plan.items() if k.startswith('priority_')})
+        result['business_priority'] = plan.get('priority')
     return result
 
 
-def accepted_scores(path, keys):
-    """Read only exact-parent scores, including pre-index review databases."""
-    if not keys or not Path(path).is_file():
-        return {}
-    with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='review_events'").fetchone():
-            return {}
-        # One indexed lookup per matching thread/parent. Historical review databases
-        # are physically separated by mailbox. Never pull full draft bodies into Python.
-        rows=db.execute("""
-          WITH wanted(tid,mid) AS (
-            SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?)
-          )
-          SELECT w.tid,w.mid, json_extract(e.data,'$.support_plan.priority') FROM wanted w
-          JOIN review_events e ON e.rowid=(
-            SELECT r.rowid FROM review_events r WHERE r.thread_id=w.tid
-              AND r.action IN ('generated','edited')
-              AND json_extract(r.data,'$.parent_message_id')=w.mid
-            ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1)
-          WHERE json_type(e.data,'$.support_plan.priority')='integer'
-            AND json_extract(e.data,'$.support_plan.priority') BETWEEN 1 AND 5
-          """,(json.dumps(keys),))
-        return {(tid,mid):score for tid,mid,score in rows}
+def fields(summary, parent, now_ms=None):
+    valid=bool(parent and summary.get('priority_version')==VERSION and summary.get('priority_message_id')==parent)
+    code=summary.get('priority_code') if valid else None
+    due=summary.get('priority_deadline_ms') if valid else None
+    day_end=summary.get('priority_day_end_ms') if valid else None
+    safety=summary.get('priority_safety','none') if valid else 'none'
+    if code in POLICY:
+        rated=effective(code,due,summary.get('priority_irreversible'),now_ms,day_end)
+        rank,reason,action=POLICY[rated]
+        if safety=='history' and summary.get('priority_transport'):
+            if rated!='transport':reason=reason.rstrip('。')+'，同案曾报告设备安全异常。'
+            action=POLICY['transport'][2]
+    else:
+        rank,reason,action=None,'当前来信资料不足，待评分。','请核对当前来信。'
+    override=summary.get('priority_override') or {}
+    if not parent or override.get('message_id')!=parent:
+        override={}
+    manual=override.get('priority') is not None
+    return dict(business_priority=override['priority'] if manual else rank,
+                priority_reason=override['reason'] if manual else reason,priority_action=action,
+                priority_safety=safety,priority_source='manual' if manual else 'automatic',
+                priority_revision=override.get('revision',''),priority_deadline_ms=due,priority_day_end_ms=day_end,
+                priority_automatic=rank)
+
+
+def local_rating(path,mailbox,tid,mid):
+    """View existing mirror evidence without initializing a database or another mailbox."""
+    if not tid or not mid or not Path(path).is_file():return None
+    with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='mail_threads'").fetchone():return None
+        row=db.execute("SELECT summary FROM mail_threads WHERE mailbox=? AND id=?",(mailbox.lower(),tid)).fetchone()
+    if not row:return None
+    summary=json.loads(row[0])
+    if summary.get('latest_customer_message_id')==mid and summary.get('priority_version')==VERSION:
+        return fields(summary,mid)

@@ -1,5 +1,6 @@
 """Offline Chrome with the real unified directory and mirror API, and simulated Gmail details."""
 import argparse
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
@@ -34,12 +35,16 @@ with ExitStack() as stack:
         archive.save(view,dict(latest_customer_message_id='incoming',reply_state='pending',subject=view['subject'],
                                has_agent_draft=n==1,customer='customer@example.test'),[])
         fixture.seed(box,'old',CUTOFF_MS-100)
-    fixture.seed(primary,'next',CUTOFF_MS)
+    archive,empty=fixture.seed(primary,'next',CUTOFF_MS)
+    empty['subject']=''
+    archive.save(empty,dict(latest_customer_message_id='incoming',reply_state='pending',subject='',customer='customer@example.test'),[])
     pool=stack.enter_context(ThreadPoolExecutor(1))
     page=stack.enter_context(synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN'))
     page.set_default_timeout(8000)
     errors=[]
     traffic=[]
+    hold_priority=False
+    held_priority=[]
     held_order=[]
     delay_oldest=False
     visible_mid='incoming'
@@ -72,6 +77,18 @@ with ExitStack() as stack:
             errors.append('Missing explicit mailbox binding for '+path)
             return route.abort()
         name='Alex' if key==primary['id'] else 'Jamie'
+        if path.endswith('/priority'):
+            params=parse_qs(url.query)
+            args=dict(headers=fixture.h(box),params={k:v[0] for k,v in params.items()})
+            if req.method=='PUT':
+                args['json']=req.post_data_json
+            reply=pool.submit(actor.request,req.method,path,**args).result(timeout=5)
+            if hold_priority and req.method=='GET' and key==second['id']:
+                held_priority.append((route,reply))
+                return
+            return route.fulfill(status=reply.status_code,json=reply.json())
+        if path.startswith('/review/history/'):
+            return route.fulfill(json=dict(events=[]))
         if path=='/review/status':
             value=dict(user=dict(id='agent',name='测试客服',role='admin'),mailbox=box['email'],send_enabled=True)
         elif path=='/review/settings':
@@ -210,12 +227,70 @@ with ExitStack() as stack:
     assert len(prepare_languages)==starts and attachment.is_visible()
     assert page.input_value('#editor')=='Pending manual edit' and choice.input_value()=='de'
     sender(second)
+    page.click('#show-details')
+    page.locator('#priority-edit').wait_for()
+    assert page.inner_text('#turn-priority-value')=='1/5'
+    reason=page.inner_text('#priority-reason')
+    assert reason and reason in row(0).locator('.business-priority').get_attribute('title')
+    page.click('#priority-edit')
+    page.select_option('#priority-choice','4')
+    manual='约定回电已逾期 <需核对>'
+    page.fill('#priority-note',manual)
+    page.click('#priority-save')
+    until("!paging&&document.getElementById('turn-priority-value').textContent==='4/5'")
+    assert manual in page.inner_text('#priority-reason') and manual in row(0).locator('.business-priority').get_attribute('title')
+    assert row(1).locator('.business-priority').inner_text()=='优先级 5/5'
+    assert page.input_value('#editor')=='Pending manual edit' and attachment.is_visible()
+    page.click('#priority-edit')
+    path='/review/threads/collision/priority'
+    revision=pool.submit(actor.get,path,headers=fixture.h(second),params={'message_id':'incoming'}).result().json()['priority_revision']
+    changed=pool.submit(actor.put,path,headers=fixture.h(second),json=dict(message_id='incoming',revision=revision,priority=2,reason='客服已回电，当前为常规咨询。')).result()
+    assert changed.status_code==200,changed.text
+    page.fill('#priority-note','保留当前人工核对意见')
+    page.click('#priority-save')
+    page.locator('#priority-reload').wait_for()
+    assert page.is_disabled('#priority-save') and page.input_value('#priority-note')=='保留当前人工核对意见'
+    page.click('#priority-reload')
+    until("document.getElementById('turn-priority-value').textContent==='2/5'&&!document.getElementById('priority-auto').disabled")
+    page.click('#priority-auto')
+    until("!paging&&document.getElementById('turn-priority-value').textContent==='1/5'")
+    assert page.inner_text('#priority-reason')==reason and row(0).locator('.business-priority').inner_text()=='优先级 1/5'
+    assert len(prepare_languages)==starts and page.input_value('#editor')=='Pending manual edit' and attachment.is_visible()
+    page.click('#close-details')
+    print('PASS Bound priority detail, shared score and reason, manual update, stale revision, restoration, editor and attachment protection')
     page.click('[data-upload-remove="local-attachment"]')
     attachment.wait_for(state='detached')
     page.fill('#editor','Hello Jamie')
     print('PASS Direct time toggle, global business priority, direction restored, same selection, unsaved draft and staged attachment')
 
     print('PASS Real aggregate API, newest selects second inbox, duplicate IDs, unchanged 112px cards')
+    hold_priority=True
+    page.click('#show-details')
+    until("document.getElementById('priority-status').textContent.includes('核对')")
+    for _ in range(100):
+        if held_priority:break
+        page.wait_for_timeout(20)
+    assert held_priority
+    hold_priority=False
+    row(1).click()
+    until("document.getElementById('turn-priority-value').textContent==='5/5'&&!document.getElementById('priority-edit').classList.contains('hidden')")
+    assert '当前安全风险' in page.inner_text('#priority-context')
+    late_priority,reply=held_priority.pop()
+    late_priority.fulfill(status=reply.status_code,json=reply.json())
+    page.wait_for_timeout(60)
+    assert page.inner_text('#turn-priority-value')=='5/5' and page.inner_text('#priority-reason')!=reason
+    page.click('#priority-edit')
+    page.select_option('#priority-choice','3')
+    page.fill('#priority-note','测试人工调整队列顺序')
+    page.click('#priority-save')
+    until("!paging&&document.getElementById('turn-priority-value').textContent==='3/5'")
+    assert '当前安全风险' in page.inner_text('#priority-context') and '安全处置' in page.inner_text('#priority-context')
+    page.click('#priority-edit');page.click('#priority-auto')
+    until("!paging&&document.getElementById('turn-priority-value').textContent==='5/5'")
+    page.click('#close-details')
+    row(0).click()
+    until("document.querySelector('#editor').value==='Hello Jamie'")
+    print('PASS Late reply to priority detail cannot overwrite another mailbox with identical thread and message IDs')
     hold=True
     row(1).click()
     until("document.querySelector('#reply-from').textContent.includes("+repr(primary['email'])+")")
@@ -325,3 +400,27 @@ with ExitStack() as stack:
     assert not page.input_value('#editor')
     assert not errors,errors
     print('PASS Revoked selection clears reply and sender, no automatic replacement')
+
+    # Among equal scores the earlier explicit deadline wins, then the earliest
+    # unanswered incoming, even when a newer nudge follows it.
+    now=datetime.now(timezone.utc)
+    stamp=int(now.timestamp()*1000)
+    for tid,hours,age,first_age in [('soon',1,3,None),('follow',5,1,20),('original',5,9,None),('unknown',None,30,None)]:
+        name='timing-'+tid
+        at=stamp-age*60_000
+        archive,view=fixture.seed(primary,name,at)
+        iso=(now+timedelta(hours=hours or 0)).isoformat(timespec='minutes')
+        view['turns'][0]['body']='I need help before '+iso+'.' if hours else 'Which cable do I need?'
+        if first_age:
+            view['turns'].insert(0,dict(id='first',received_ms=stamp-first_age*60_000,sender='customer@example.test',body='Can you check the order?'))
+        archive.save(view,dict(latest_customer_message_id='incoming',reply_state='pending',subject=name,customer='customer@example.test'),[])
+        res=pool.submit(actor.put,'/review/threads/'+name+'/priority',headers=fixture.h(primary),
+            json=dict(message_id='incoming',revision='',priority=4,reason='按本轮资料人工确认优先级。')).result()
+        assert res.status_code==200,res.text
+    page.fill('#search','timing-')
+    until("!paging&&rows.length===4")
+    page.get_by_role('switch',name='紧急优先').click()
+    until("!paging&&rows.map(r=>r.thread_id).join(',')==='timing-soon,timing-follow,timing-original,timing-unknown'")
+    assert page.locator('#draft-list .business-priority').all_text_contents()==['优先级 4/5']*4
+    assert not errors,errors
+    print('PASS Equal scores across four real mirror rows sort by deadline, uninterrupted wait, and missing deadline last')

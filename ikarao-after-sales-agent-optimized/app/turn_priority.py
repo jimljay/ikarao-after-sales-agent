@@ -1,0 +1,280 @@
+"""Current-inbound business priority. Only compact, controlled evidence is persisted."""
+import re
+import time
+from datetime import datetime, time as day_time, timedelta
+from email.utils import parsedate_to_datetime
+
+from app.emotion_guardrails import ACTIVE_FIRE_PATTERNS, SAFETY_ESCALATION_PATTERNS, clean_customer_text
+
+VERSION = 2
+HOUR = 3600000
+RETURN = re.compile(r'\b(?:return(?:ing)?|ship(?:ping)? (?:it|the unit) back|drop[ -]?off|prepaid|return label|rma|ups|fedex|courier|pack(?:ing)? (?:it|the|my)|box it up)\b|退运|退货|面单|寄回|交寄|取件|装箱|投递',re.I)
+PENDING = re.compile(r'\b(?:waiting|still need|not (?:yet )?(?:received|arrived)|any update|where is|checking in|following up|when will|status)\b|等(?:待|着)|未收到|没收到|进度|何时|催',re.I)
+PROMISE = re.compile(r"\b(?:we|i)(?:['’]ll| will| promised to| agreed to)\b|\b(?:you (?:said|promised|agreed)|was promised)\b|我们会|我会|答应|承诺",re.I)
+COMPANY = re.compile(r'\b(?:attached|provided|submitted|sent (?:the|my|you)|sent .*back|returned the|please (?:process|send|issue)|approved|replacement arranged|received the replacement)\b|已(?:经)?(?:附|提供|提交|寄回)|已同意换|请(?:办理|发送|补发)',re.I)
+IMPACT = re.compile(r"\b(?:won['’]?t|can(?:no|')t|cannot|unable to|does(?:n['’]?t| not)|no longer|no (?:sound|power)|unusable|dead on arrival|stopped working)\b|无法|不能开机|没声音|用不了|无法充电|无法启动",re.I)
+FAILED = re.compile(r'\b(?:still (?:fails?|broken|silent|not working|doesn.t work)|(?:twice|three times|several times|repeatedly|multiple times)|nothing (?:has )?worked|again.{0,25}no (?:reply|response|sound))\b|多次|反复|仍然.{0,8}(?:无效|无法)|试了.{0,4}次',re.I)
+LATE = re.compile(r'\b(?:overdue|past due|missed (?:the|your) deadline|promised.{0,55}(?:ago|yesterday|last week)|was due (?:yesterday|last)|days? past)\b|逾期|已过期|承诺.{0,8}(?:昨天|上周)|超过.{0,6}承诺',re.I)
+END = re.compile(r'\b(?:works? now|working (?:now|again)|(?:issue|problem) (?:is |has been )?(?:fixed|resolved)|all (?:fixed|sorted)|nothing else|all good|no further help)\b|已(?:经)?(?:解决|修好)|现在正常|不用再处理',re.I)
+IRREV = re.compile(r'\b(?:last (?:chance|day)|final (?:deadline|chance)|(?:return|appeal|claim|dispute|filing|refund) (?:window|deadline)|flight (?:leaves|departs)|lose (?:my|our|the) (?:right|eligibility)|expires?|nonrefundable)\b|最后机会|申诉期限|退货窗口|错过就|失去资格|不可延期',re.I)
+DUE = re.compile(r'\b(?:deadline|by|before|must|need|due|expires?|starts?|ends?|closes?|promised|will send)\b|截止|到期|之前|必须|演出|承诺|需在',re.I)
+NEAR = re.compile(r'\b(?:today|tomorrow|tonight|this (?:weekend|afternoon|evening)|within (?:an?|one) hour)\b|今天|明天|今晚|本周末',re.I)
+DANGER = re.compile(r'\b(?:too hot to (?:touch|handle)|(?:is|still|getting|currently|feels?) (?:very |extremely |dangerously )?hot(?:ter)?|scalding|electrocut\w*|(?:was|am|is|got) (?:burned|burnt|shocked|injured)|injured (?:me|my)|burned my|burnt my|battery (?:swelled|is swelling))\b|烫手|发热|电到|电伤|烫伤|受伤|灼伤',re.I)
+NEG = re.compile(r"(?:\b(?:no(?: longer| more| signs? of)?|not(?: currently| presently| any| actively)?|without|never|stopped|isn['’]t|wasn['’]t|didn['’]t|doesn['’]t)(?:\s+(?:any|more|visible|signs? of|see|smell|of|any more))?\s*$|(?:没有|并未|未见|不再|没有再|无|停止|不是|不)\s*$)",re.I)
+PAST = re.compile(r'\b(?:used to|previously|originally|earlier incident|last (?:week|month)|as (?:previously )?reported|yesterday)\b|此前|曾经|上周|之前|先前|昨天',re.I)
+SAFE_HANDOVER = re.compile(r'\b(?:safely (?:returned|disposed of)|(?:old (?:unit|device)|it) (?:was |has been )?(?:collected|picked up|returned)|handed (?:it|the unit) over)\b|已安全(?:退回|处理)|旧机已(?:回收|退回)',re.I)
+REPLY_PREFIX = re.compile(r'^\s*(?:(?:re|aw|sv|回复|答复)\s*[:：])',re.I)
+RECUR = re.compile(r"\b(?:it(?:'s| is)? (?:happening|doing (?:it|that)) again|(?:same (?:thing|issue|problem)|it) (?:just )?(?:happened|started|returned) again)\b|又出现同样|同样.{0,4}又发生",re.I)
+
+
+def authored(body):
+    text=re.split(r'(?im)^\s*(?:--\s*$|sent from my\b|on .{1,300} wrote:|在.{1,150}写道[:：]|-{2,}\s*(?:original|forwarded) message)',body or '',maxsplit=1)[0]
+    text='\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('>'))
+    signoff=re.search(r'(?im)^\s*(?:best regards|kind regards|sincerely|met vriendelijke groet|cordialement|此致)[,，!！]?\s*$',text)
+    if signoff:
+        tail=text[signoff.end():].strip()
+        if (len(tail)<200 and not re.search(r"(?i)\b(?:I|it|there|device|battery)\s+(?:am|is|was|started|still|just)|p\.?s\.?[:：]|[?？]|设备|机器",tail)):
+            text=text[:signoff.start()]
+    return clean_customer_text(text)
+
+
+def hazards(text):
+    """Negation and event time are scoped to the matching clause."""
+    active=history=fire=False
+    for clause in re.split(r'[.;!?。；！？\n]|\b(?:but|however|although|whereas)\b|但是|但',text,flags=re.I):
+        for pattern in (*SAFETY_ESCALATION_PATTERNS,DANGER):
+            for hit in pattern.finditer(clause):
+                before=clause[:hit.start()]
+                # A negated list can share a single 'no', as in 'no sparks or smoke'.
+                listed=re.search(r"(?i)(?:\b(?:no|without)\b|没有|并无)\s*(?:(?:smok\w*|sparks?|flames?|overheating|火花|冒烟|过热)(?:\s*(?:,|or|and|、|或|和)\s*))+?$",before)
+                if listed or NEG.search(before) or re.search(r'\b(?:if|in case of|what if|risk of)\b[^,]{0,35}$|如果.{0,12}$',before,re.I):
+                    continue
+                if re.match(r'\s+(?:has |have |is )?(?:stopped|gone|ended)\b',clause[hit.end():],re.I):
+                    history=True
+                    continue
+                # "Still waiting for the label after last week's spark" describes a wait,
+                # not a still-sparking device. Match recurrence at the incident itself.
+                present = (re.search(r'(?:still|currently|just started|again|正在|仍在|又)\s*$',before,re.I)
+                           or re.match(r'\s*(?:again|right now|currently|again today|再次|又出现)',clause[hit.end():],re.I))
+                if PAST.search(clause) and not present:
+                    history=True
+                else:
+                    active=True
+                    fire |= pattern in ACTIVE_FIRE_PATTERNS
+    return active,history,fire
+
+
+def incident(turns,latest,subject):
+    text=authored(latest)
+    prior=[authored(t.get('body')) for t in turns[:-1] if not (t.get('is_support') or t.get('role')=='support')]
+    title=authored(subject)
+    inherited=bool(REPLY_PREFIX.search(title)) or bool(prior and any(
+        REPLY_PREFIX.sub('',t.get('subject') or '').strip().casefold()==REPLY_PREFIX.sub('',title).strip().casefold()
+        for t in turns[:-1]))
+    a,p,fire=hazards(text)
+    ta,tp,tf=hazards(title)
+    history=p or tp or (ta and inherited) or any(any(hazards(v)[:2]) for v in prior)
+    # A fresh title is direct evidence unless the body expressly dates or denies that hazard.
+    if not inherited and ta and not (p or (re.search(r'no longer|no more|not (?:currently |any )?|不再|没有',text,re.I)
+                                             and any(q.search(text) for q in (*SAFETY_ESCALATION_PATTERNS,DANGER)))):
+        a=True
+        fire |= tf
+    if history and RECUR.search(text):
+        a=True
+    return ('active' if a else 'history' if history else 'none'),fire,text,('' if inherited else title)
+
+
+def _exact_deadline(text,turn):
+    """Anchor exact intervals to message receipt; calendar times need a known offset."""
+    if not DUE.search(text):
+        return None
+    stamp=turn.get('received_ms') or 0
+    match=re.search(r'\b(?:in|within)\s+(\d{1,3}|an?|one|two)\s+(minutes?|hours?|days?)\b|(\d{1,3})\s*(分钟|小时|天)(?:后|内)',text,re.I)
+    if match and stamp:
+        n=match[1] or match[3]
+        n=int(n) if n.isdigit() else {'a':1,'an':1,'one':1,'two':2}[n.lower()]
+        unit=(match[2] or match[4]).lower()
+        return int(stamp+n*(60000 if unit.startswith('min') or unit=='分钟' else HOUR if unit.startswith('hour') or unit=='小时' else 24*HOUR))
+    iso=re.search(r'\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})\b',text,re.I)
+    try:
+        if iso:return int(datetime.fromisoformat(iso[0].upper().replace('Z','+00:00')).timestamp()*1000)
+        absolute=re.search(r'\b(\d{4}-\d{2}-\d{2})\s+(?:at\s+)?(\d{1,2}:\d{2})\s*(UTC|GMT|Z|[+-]\d{2}:?\d{2})\b',text,re.I)
+        if absolute:
+            offset=absolute[3].upper()
+            if offset in ('UTC','GMT','Z'):offset='+00:00'
+            value=datetime.fromisoformat(absolute[1]+'T'+absolute[2].zfill(5)+offset)
+            return int(value.timestamp()*1000)
+        base=parsedate_to_datetime(turn.get('date',''))
+        if base.tzinfo is None:return None
+        day=re.search(r'\b(today|tomorrow)\b|今天|明天',text,re.I)
+        clock=re.search(r'(?:\b(?:at|by|before)\s+)?\b(\d{1,2})(?::(\d{2})\s*(am|pm)?|\s*(am|pm))\b',text,re.I)
+        if day and clock:
+            hour=int(clock[1]);meridian=clock[3] or clock[4]
+            if meridian:
+                if not 1<=hour<=12:return None
+                hour=hour%12+12*(meridian.lower()=='pm')
+            when=base.replace(hour=hour,minute=int(clock[2] or 0),second=0,microsecond=0)
+            if day[0].lower() in ('tomorrow','明天'):when+=timedelta(days=1)
+            return int(when.timestamp()*1000)
+    except (TypeError,ValueError,OverflowError):
+        pass
+    return None
+
+
+def deadline_window(text,turn):
+    """Exact time when supplied, otherwise both bounds of a known local calendar day."""
+    exact=[]
+    days=[]
+    for clause in re.split(r'[.!?;。！？；\n]',text):
+        if not DUE.search(clause):
+            continue
+        value=_exact_deadline(clause,turn)
+        if value is not None:
+            exact.append(value)
+            continue
+        try:
+            base=parsedate_to_datetime(turn.get('date') or '')
+            if base.tzinfo is None:
+                continue
+            relative=re.search(r'\b(today|tomorrow|yesterday)\b|今天|明天|昨天',clause,re.I)
+            absolute=re.search(r'\b\d{4}-\d{2}-\d{2}\b',clause)
+            if relative:
+                offset={'today':0,'今天':0,'tomorrow':1,'明天':1,'yesterday':-1,'昨天':-1}[relative[0].lower()]
+                day=base.date()+timedelta(days=offset)
+            elif absolute:
+                day=datetime.fromisoformat(absolute[0]).date()
+            else:
+                continue
+            start=datetime.combine(day,day_time.min,base.tzinfo)
+            days.append((int(start.timestamp()*1000),int((start+timedelta(days=1)).timestamp()*1000)))
+        except (ValueError,TypeError,OverflowError):
+            continue
+    if exact and (not days or min(exact)<min(days)[1]):
+        return min(exact),None
+    return (None,min(days)[1]) if days else (None,None)
+
+
+POLICY={
+ 'danger':(5,'本轮来信报告了设备或人身安全危险。','立即停用并转人工安全处置。'),
+ 'last_chance':(5,'客户说明不可挽回的办理期限已逼近。','优先核对截止时间并安排人工处理。'),
+ 'overdue':(4,'客户仍在等待，来信或先前承诺显示约定时限已过。','核查此前承诺和实际进度，给出可确认的下一步。'),
+ 'due':(4,'本次待办有明确的近期使用或办理期限。','先核对时限，再确认能及时完成的动作。'),
+ 'failed':(4,'客户多次尝试后问题仍妨碍使用或办理。','停止重复已有步骤，核查上轮结果并升级处理。'),
+ 'transport':(3,'本轮在问退运；先前报告过设备安全异常。','人工核对安全退运方式、面单和指定承运商。'),
+ 'company':(3,'客户已提供所需信息，或正在等客服办理已提出的事项。','核对已收到的资料、约定事项和实际办理进度。'),
+ 'impact':(3,'本轮问题已影响设备的核心使用功能。','结合客户已试步骤推进排查或安排人工核对。'),
+ 'history':(3,'同案曾报告安全异常，当前没有新的危险状态确认。','核对此前安全问题和本轮待办，保留人工安全复核。'),
+ 'routine':(2,'客户有待答问题，当前没有明确的重大影响或紧迫时限。','直接回答本轮咨询。'),
+ 'closed':(1,'客户确认事情已解决，本轮没有提出新的待办。','简短回应客户。'),
+}
+
+
+def effective(code, due_ms, irreversible, now_ms=None, day_end=None):
+    now=time.time()*1000 if now_ms is None else now_ms
+    if day_end and code not in ('danger','closed'):
+        if now>=day_end:return 'overdue'
+        if day_end-now<=7*24*HOUR:return 'due'
+    if due_ms and code not in ('danger','closed'):
+        delta=due_ms-now
+        if irreversible and 0<=delta<=HOUR:return 'last_chance'
+        if delta<0:return 'overdue'
+        if delta<=7*24*HOUR:return 'due'
+    return code
+
+
+def evaluate(turns,latest,subject,intent,legacy_deadline,*,now_ms=None):
+    safety,fire,text,title=incident(turns,latest,subject)
+    current=(text+' '+title).strip()
+    last=turns[-1] if turns else {}
+    prior=turns[:-1]
+    support=next((t for t in reversed(prior) if t.get('role')=='support' or t.get('is_support')), {})
+    support_text=authored(support.get('body'))
+    transport=bool(RETURN.search(current) or (PENDING.search(text) and RETURN.search(support_text)))
+    waiting=bool(PENDING.search(current) or transport)
+    due,day_end=deadline_window(current,last)
+    promise=bool(PROMISE.search(support_text))
+    if not (due or day_end) and promise and waiting:
+        due,day_end=deadline_window(support_text,support)
+    irreversible=bool(IRREV.search(current))
+    # A status-only reminder can refer back to the still-open deadline. An
+    # unrelated concrete question cannot inherit it just by sharing the thread.
+    reminder=bool(re.fullmatch(
+        r"(?:(?:hello|hi|thanks?|thank you|please|just|I(?: am|.m)?|any (?:news|updates?)|checking (?:in|back)|"
+        r"following up|still waiting|on this|about this|is there (?:any )?(?:news|an? update)|"
+        r"请问|有进展吗|有消息吗|催一下|谢谢|[,.!?，。！？\s])+)",text,re.I))
+    carried_impact=False
+    if reminder:
+        for earlier in reversed(prior):
+            previous=authored(earlier.get('body'))
+            if END.search(previous):
+                break
+            staff=earlier.get('is_support') or earlier.get('role')=='support'
+            if staff and not PROMISE.search(previous):
+                continue
+            if not staff and IMPACT.search(previous):
+                carried_impact=True
+            if not (due or day_end):
+                due,day_end=deadline_window(previous,earlier)
+                if due or day_end:
+                    irreversible=bool(IRREV.search(previous))
+                    break
+    # Keep distinct the evidence of an outstanding action and its time sensitivity.
+    open_request=bool('?' in current or '？' in current or waiting or re.search(r'\b(?:but|however|except|still need)\b|但是|还需要',text,re.I))
+    core_impact=bool(IMPACT.search(current) and (intent!='general' or re.search(
+        r'unit|device|machine|speaker|power|sound|audio|microphone|karaoke|charge|play|设备|机器|音箱|充电|开机|声音|麦克风',current,re.I)))
+    open_request |= core_impact
+    tried_before=any(re.search(r'\b(?:already tried|I (?:tried|reset|restarted|tested|replaced))\b|已经试|重置过|我试了',authored(t.get('body')),re.I)
+                     for t in prior if not (t.get('is_support') or t.get('role')=='support'))
+    repeated_failure=bool(FAILED.search(current) or (tried_before and re.search(
+        r"\b(?:nothing (?:has )?changed|still (?:can.t|cannot|won.t|no (?:sound|power))|getting worse)\b|还是无法|情况更糟",current,re.I)))
+    # A confirmed safe handover closes that incident. Keep the historical
+    # marker, but rate a later setup question by its own impact.
+    safety_open=safety=='history'
+    if safety_open:
+        for earlier in reversed([*prior,last]):
+            if earlier.get('is_support') or earlier.get('role')=='support':
+                continue
+            body=authored(earlier.get('body'))
+            handover=SAFE_HANDOVER.search(body)
+            if handover and not re.search(r"\b(?:not|never|haven.t|hasn.t|if|until)\b.{0,28}$|未|尚未",body[:handover.start()],re.I):
+                safety_open=False
+                break
+            if any(hazards(body)[:2]):
+                break
+    if safety=='active':code='danger'
+    elif LATE.search(current) and (waiting or PROMISE.search(current)):code='overdue'
+    elif repeated_failure and (core_impact or waiting):code='failed'
+    elif legacy_deadline>=4 or (DUE.search(current) and NEAR.search(current)):code='due'
+    elif END.search(text) and not safety_open and SAFE_HANDOVER.search(text) and not open_request:
+        code='closed'
+    elif safety_open and transport:code='transport'
+    elif safety_open:code='history'
+    elif (END.search(text) or intent=='resolved') and not open_request:code='closed'
+    elif COMPANY.search(current) or (promise and (waiting or re.search(r'\b(?:thank|thanks)\b|谢谢',text,re.I))) or (waiting and intent in ('refund','return_status','pickup_exception','return_packing')):code='company'
+    elif core_impact or carried_impact:code='impact'
+    elif not text and (not title or intent=="general" and not re.search(r"[?？]|how |why |what |能否|如何",title,re.I)):code=None
+    elif not current:code=None
+    else:code='routine'
+    if code is None:return dict(priority=None,priority_version=VERSION,priority_safety=safety)
+    effective_code=effective(code,due,irreversible,now_ms,day_end)
+    rank,reason,action=POLICY[effective_code]
+    transport = transport and safety_open and code!='closed'
+    if safety=='history' and transport:
+        if effective_code!='transport':reason=reason.rstrip('。')+'，同案曾报告设备安全异常。'
+        action=POLICY['transport'][2]
+    return dict(priority=rank,priority_version=VERSION,priority_reason=reason,priority_action=action,
+                priority_code=code,priority_safety=safety,priority_transport=safety=='history' and transport,
+                priority_deadline_ms=due,priority_day_end_ms=day_end,priority_irreversible=irreversible,priority_fire=fire)
+
+RETURN_HOLD = {
+ 'en':"Please wait before packing, moving or dropping off the device. Because of the earlier safety issue, we need to verify the safe return method, the return label and designated carrier before confirming where you can take it.",
+ 'zh':"请先暂缓装箱、搬运或到店投递。考虑到设备此前出现的安全问题，我们需要先人工核实安全退运方式、预付面单及指定承运商，再确认是否可以到店投递。",
+ 'de':"Bitte warten Sie mit dem Verpacken, Bewegen oder Abgeben des Geräts. Wegen des früheren Sicherheitsproblems müssen wir zuerst den sicheren Rückgabeweg, das Rücksendeetikett und den zuständigen Versanddienst prüfen.",
+ 'fr':"Merci de patienter avant d’emballer, de déplacer ou de déposer l’appareil. À la suite du problème de sécurité signalé, nous devons vérifier les conditions de retour, l’étiquette prépayée et le transporteur avant de confirmer le lieu de dépôt.",
+ 'es':"Por favor, espere antes de embalar, mover o entregar el equipo. Debido al problema de seguridad anterior, debemos verificar el método de devolución, la etiqueta prepagada y el transportista antes de confirmar el punto de entrega.",
+ 'it':"La preghiamo di attendere prima di imballare, spostare o consegnare il dispositivo. A causa del problema di sicurezza segnalato dobbiamo verificare la modalità di reso, l’etichetta prepagata e il corriere prima di confermare il punto di consegna.",
+ 'pt':"Aguarde antes de embalar, mover ou entregar o aparelho. Devido ao problema de segurança relatado, precisamos verificar o método de devolução, a etiqueta pré-paga e a transportadora antes de confirmar o local de entrega.",
+ 'nl':"Wacht alstublieft met het inpakken, verplaatsen of afgeven van het apparaat. Vanwege het eerdere veiligheidsprobleem moeten we eerst de veilige retourmethode, het retourlabel en de vervoerder controleren voordat we het afgiftepunt kunnen bevestigen.",
+ 'ja':"梱包や移動、店舗への持ち込みはお待ちください。以前に安全上の問題が報告されているため、安全な返送方法と返送ラベル、指定の配送業者を確認してから持ち込み先をご案内します。",
+ 'ko':"제품을 포장하거나 이동하거나 접수처에 가져가기 전에 기다려 주세요. 이전에 보고된 안전 문제로 인해 안전한 반송 방법과 반송 라벨 및 지정 운송업체를 먼저 확인해야 합니다.",
+}

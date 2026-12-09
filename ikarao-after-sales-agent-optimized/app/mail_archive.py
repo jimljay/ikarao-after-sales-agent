@@ -197,6 +197,10 @@ class MailArchive:
             version=int((raw or {}).get('historyId') or 0)
             old_summary=json.loads(old['summary']) if old else {}
             previous=int(old_summary.get('gmail_history_id') or 0)
+            # Only transport an explicit override for the identical inbound turn.
+            summary.pop('priority_override',None)
+            if mid and (old_summary.get('priority_override') or {}).get('message_id')==mid:
+                summary['priority_override']=old_summary['priority_override']
             if old and ((version and previous and version<previous)
                         or (latest<old['latest_ms'] and not (version and previous and version>previous))):
                 return False
@@ -215,13 +219,17 @@ class MailArchive:
             db.executemany('INSERT OR IGNORE INTO mail_people VALUES (?,?,?)',
                           [(self.mailbox,p.lower(),view['thread_id']) for p in set(people)])
         return True
-    def backfill_priorities(self, limit=16):
+    def backfill_priorities(self, limit=16, thread_id=None):
         """Rate bounded legacy mirror rows outside the write lock, never read Gmail."""
-        from app.mail_priority import projection
+        from app.mail_priority import projection, VERSION
+        where="mailbox=? AND state='pending' AND recent=1 AND coalesce(json_extract(summary,'$.priority_version'),0)<?"
+        params=[self.mailbox,VERSION]
+        if thread_id is not None:
+            where+=" AND id=?"
+            params.append(thread_id)
         with self.connection() as db:
-            rows=db.execute("""SELECT id,summary,updated FROM mail_threads
-                WHERE mailbox=? AND json_extract(summary,'$.priority_version') IS NULL
-                ORDER BY recent DESC,latest_ms DESC LIMIT ?""",(self.mailbox,limit)).fetchall()
+            rows=db.execute("SELECT id,summary,updated FROM mail_threads WHERE "+where+
+                            " ORDER BY latest_ms DESC LIMIT ?",[*params,limit]).fetchall()
         count=0
         for tid,raw,updated in rows:
             # Load only one body at a time. A concurrent sync or disposition must win.
@@ -233,13 +241,43 @@ class MailArchive:
             try:
                 values=projection(json.loads(zlib.decompress(row[0])),summary,self.mailbox)
             except (ValueError,TypeError,zlib.error):
-                values={'priority_version':1,'business_priority':None}
+                values={'priority_version':VERSION,'priority_code':None,'business_priority':None}
             with self.connection() as db:
                 db.execute('BEGIN IMMEDIATE')
                 self._guard(db)
                 count+=db.execute("UPDATE mail_threads SET summary=? WHERE mailbox=? AND id=? AND updated=? AND summary=?",
                                   (json.dumps({**summary,**values},ensure_ascii=False),self.mailbox,tid,updated,raw)).rowcount
         return count
+
+    def turn_rating(self,tid,mid,*,edit=None):
+        from app.mail_priority import fields
+        from fastapi import HTTPException
+        import uuid
+        self.backfill_priorities(limit=1,thread_id=tid)
+        with self.connection() as db:
+            if edit is not None:
+                db.execute('BEGIN IMMEDIATE')
+                from app.mailboxes import recheck
+                recheck()
+            row=db.execute('SELECT summary FROM mail_threads WHERE mailbox=? AND id=?',(self.mailbox,tid)).fetchone()
+            if not row:raise HTTPException(404,'当前邮箱没有此会话。')
+            summary=json.loads(row[0])
+            if not mid or mid!=summary.get('latest_customer_message_id'):
+                raise HTTPException(409,'客户来信已更新，请刷新后核对。')
+            if edit is not None:
+                revision,priority,reason,actor=edit
+                if summary.get('reply_state')!='pending' or fields(summary,mid)['priority_revision']!=revision:
+                    raise HTTPException(409,'待办状态或人工评分已变化，请刷新。')
+                override=dict(message_id=mid,priority=priority,reason=reason,revision=uuid.uuid4().hex)
+                summary['priority_override']=override
+                db.execute('UPDATE mail_threads SET summary=? WHERE mailbox=? AND id=?',
+                           (json.dumps(summary,ensure_ascii=False),self.mailbox,tid))
+                db.execute("""CREATE TABLE IF NOT EXISTS mail_priority_audit
+                    (mailbox TEXT,thread_id TEXT,message_id TEXT,revision TEXT PRIMARY KEY,
+                    priority INTEGER,reason TEXT,actor TEXT,created REAL)""")
+                db.execute('INSERT INTO mail_priority_audit VALUES (?,?,?,?,?,?,?,?)',
+                           (self.mailbox,tid,mid,override['revision'],priority,reason,actor,time.time()))
+            return {'message_id':mid,**fields(summary,mid)}
 
     def remove(self, tid):
         with self.connection() as db:

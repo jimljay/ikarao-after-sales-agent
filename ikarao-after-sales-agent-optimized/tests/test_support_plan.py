@@ -137,7 +137,7 @@ class SupportPlanTest(unittest.TestCase):
         p = plan("I still have not received the parcel. I want my money back.")
         self.assertEqual((p["intent"], p["also_address"]), ("refund", ["delivery"]))
         self.assertGreaterEqual(p["priority"], 2)
-        self.assertEqual(plan("What is your refund policy?")["priority"], 1)
+        self.assertEqual(plan("What is your refund policy?")["priority"], 2)
         self.assertEqual(plan("I have not received my order.")["intent"], "delivery")
 
     def test_timing_is_contextual(self):
