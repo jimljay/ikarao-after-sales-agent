@@ -61,6 +61,8 @@ class GmailServiceClient:
         import httplib2
         from google_auth_httplib2 import AuthorizedHttp
         import copy
+        self._sync_credentials=copy.copy(creds)
+        self._sync_reader=None
         self._document_credentials=copy.copy(creds)
         self._document_reader=None
         self.service = build("gmail", "v1", http=AuthorizedHttp(creds, http=httplib2.Http(timeout=30)), cache_discovery=False)
@@ -258,6 +260,7 @@ class GmailServiceClient:
                 {
                     "id": msg["id"],
                     "role": role,
+                    "to":msg_headers.get("to",""),
                     "from": msg_headers.get("from", ""),
                     "reply_to":msg_headers.get("reply-to",""),
                     "subject": msg_headers.get("subject", ""),
@@ -292,7 +295,8 @@ class GmailServiceClient:
                 manual_reason = "website_form_missing_customer_email"
                 reply_to_email = ""
 
-        return {
+        from app.stability_scope import scope_context
+        return scope_context({
             "skip": False,
             "thread_id": thread_id,
             "latest_message_id": latest_msg["id"],
@@ -307,7 +311,7 @@ class GmailServiceClient:
             "external_media_links": external_media_links,
             "turns": turns,
             "attachments": attachments,
-        }
+        },self.support_email)
 
     def _parse_parts(
         self, message_id: str, payload: Dict[str, Any], collect_media: bool
@@ -520,6 +524,22 @@ class GmailServiceClient:
     def read_archived_thread(self, thread_id):
         from app.mail_sync import fetch_thread
         return fetch_thread(self, thread_id)
+
+    def sync_reader(self):
+        if self._sync_reader is None:
+            import copy
+            import httplib2
+            from google_auth_httplib2 import AuthorizedHttp
+            from googleapiclient.discovery import build
+            reader=copy.copy(self)
+            http=AuthorizedHttp(self._sync_credentials,http=httplib2.Http(timeout=30))
+            reader.service=build('gmail','v1',http=http,cache_discovery=False)
+            self._sync_reader=reader
+        return self._sync_reader
+
+    def archive_retry_one(self,tid):
+        from app.mail_sync import retry_one
+        return retry_one(self,tid)
 
     def archive_sync_page(self, query, token=''):
         from app.mail_sync import sync_page

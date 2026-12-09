@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from app.config import Settings
+from app.stability import guarded
 
 ToolExecutor = Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]]
 
@@ -172,6 +173,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
 
         return {"role": "user", "content": final_prompt}, uninspected
 
+    @guarded
     async def generate_with_tools(
         self,
         system_instruction: str,
@@ -369,6 +371,7 @@ class GeminiProvider(BaseLLMProvider):
 
         return parts, uploaded_names, uninspected
 
+    @guarded
     async def generate_with_tools(
         self,
         system_instruction: str,

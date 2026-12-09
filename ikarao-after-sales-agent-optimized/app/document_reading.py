@@ -13,6 +13,7 @@ import tempfile
 import threading
 import zipfile
 from pathlib import Path
+from app import document_worker as worker
 from xml.etree import ElementTree as ET
 
 MAX_PAGES=80
@@ -163,8 +164,7 @@ def ocr_image(data):
         if result.returncode:raise DocumentError('OCR 引擎读取失败，请核查语言包和图片。')
         return _tesseract_result(result.stdout,png,tesseract)
     if platform.system()!='Darwin':raise DocumentError('未配置 OCR 引擎；请安装 Tesseract 和语言包。')
-    from app.mail_sync import store
-    folder=Path(store().path).parent/'ocr-runtime';folder.mkdir(parents=True,exist_ok=True);folder.chmod(0o700)
+    folder=Path(tempfile.gettempdir())/'ocr-runtime';folder.mkdir(parents=True,exist_ok=True);folder.chmod(0o700)
     executable=folder/'vision-ocr-v1'
     with _compile_lock:
         if not executable.exists():
@@ -275,7 +275,28 @@ def _zip_safe(data):
         archive.close();raise DocumentError('文档解压后过大，请人工核查。')
     return archive
 
+_native_ocr=ocr_image
+_native_runner=subprocess.run
+
+class WorkerBusy(DocumentError, TimeoutError):pass
+
+
+def _decode(data,filename,mime,preview=False,page=None):
+    # Only the built-in OCR adapter can be serialized into the child. Explicit
+    # in-process substitutes are used by the offline adapter tests.
+    if ocr_image is not _native_ocr or subprocess.run is not _native_runner:
+        return _preview_local(data,filename,mime,page) if preview else _read_local(data,filename,mime)
+    try:
+        return worker.decode(data,filename,mime,preview,page)
+    except (OSError,TimeoutError):
+        raise WorkerBusy('附件处理繁忙或超时，请稍后重试。') from None
+
+
 def read_document(data,filename,mime):
+    return _decode(data,filename,mime)
+
+
+def _read_local(data,filename,mime):
     ext=Path(filename).suffix.lower()
     if mime.startswith('image/') or ext in {'.jpg','.jpeg','.png','.webp','.tif','.tiff','.gif','.bmp'}:
         from PIL import Image,ImageSequence
@@ -340,7 +361,7 @@ def read_document(data,filename,mime):
             images=[n for n in archive.namelist() if n.startswith('word/media/')]
             if len(images)>20:raise DocumentError('文档内嵌图片超过处理上限。')
             for name in images:
-                result=read_document(archive.read(name),name,'image/'+Path(name).suffix.lstrip('.'))
+                result=_read_local(archive.read(name),name,'image/'+Path(name).suffix.lstrip('.'))
                 rows.append('[Embedded image '+name+']\n'+result['text'])
         return {'kind':'text','unit':'file','embedded_images_read':len(images),'text':_bounded('\n'.join(rows)),'pages':1,'pages_read':1,'status':'read','engine':'docx-text',
                 'limitations':'文字和内嵌图片 OCR 均已处理，版式以原文件为准。'}
@@ -350,17 +371,18 @@ def read_document(data,filename,mime):
         with _zip_safe(data) as archive:
             images=[n for n in archive.namelist() if n.startswith('xl/media/')]
             if len(images)>20:raise DocumentError('表格内嵌图片超过处理上限。')
-            for name in images:image_text.append(read_document(archive.read(name),name,'image/'+Path(name).suffix.lstrip('.'))['text'])
+            for name in images:image_text.append(_read_local(archive.read(name),name,'image/'+Path(name).suffix.lstrip('.'))['text'])
         book=load_workbook(io.BytesIO(data),read_only=True,data_only=False,keep_links=False)
         try:
-            lines=list(image_text);cells=0
+            lines=list(image_text);cells=0;chars=sum(map(len,lines))
             for sheet in book:
                 lines.append('['+sheet.title+']')
                 for row in sheet.iter_rows(values_only=True):
                     cells+=len(row)
                     if cells>50000:raise DocumentError('表格超过 50000 个单元格，需人工核查。')
                     lines.append('\t'.join('' if c is None else str(c) for c in row))
-                    _bounded('\n'.join(lines))
+                    chars+=len(lines[-1])+1
+                    if chars>MAX_CHARS+1:raise DocumentError('表格文字量超限。')
             return {'kind':'text','unit':'sheet','embedded_images_read':len(images),'text':_bounded('\n'.join(lines)),'pages':len(book.sheetnames),
                     'pages_read':len(book.sheetnames),'status':'read','engine':'xlsx-text','limitations':'公式按原式读取，不执行公式。'}
         finally:book.close()
@@ -456,6 +478,15 @@ def inspect_files(context,files):
 
 
 async def enrich(context):
+    if not worker.BATCHES.acquire(blocking=False):
+        return await asyncio.to_thread(available_for_draft,context,None,True)
+    try:
+        return await _enrich(context)
+    finally:
+        worker.BATCHES.release()
+
+
+async def _enrich(context):
     if not context.get('attachments'):return {**context,'attachment_readings':[],'attachment_text':''}
     from app import main
     try:
@@ -528,7 +559,10 @@ def _local_photos(archive,view,latest,readings):
                     raw=db.execute('SELECT value FROM mail_raw WHERE mailbox=? AND id=?',(archive.mailbox,tid)).fetchone()
                 parts=[]
                 if raw:
-                    thread=json.loads(zlib.decompress(raw[0]))
+                    decoder=zlib.decompressobj()
+                    decoded=decoder.decompress(raw[0],64*1024*1024)
+                    if not decoder.eof:return files
+                    thread=json.loads(decoded)
                     message=next((m for m in thread.get('messages',[]) if m.get('id')==mid and m.get('threadId',tid)==tid),{})
                     parts=file_parts(message.get('payload',{}))
             if index>=len(parts) or parts[index].get('filename')!=name:continue
@@ -555,8 +589,15 @@ async def profile_readings(archive,view,latest):
         return rows,True
     task=_photo_repairs.get(key)
     if not task:
-        files=await asyncio.to_thread(_local_photos,archive,view,latest,rows)
-        if not files:return rows,False
+        if not worker.BATCHES.acquire(blocking=False):return rows,True
+        try:
+            files=await asyncio.to_thread(_local_photos,archive,view,latest,rows)
+        except BaseException:
+            worker.BATCHES.release()
+            raise
+        if not files:
+            worker.BATCHES.release()
+            return rows,False
         task=_photo_repairs.get(key)
         if not task:
             def repair():
@@ -570,9 +611,12 @@ async def profile_readings(archive,view,latest):
             task=asyncio.create_task(asyncio.to_thread(repair))
             _photo_repairs[key]=task
             def done(finished):
+                worker.BATCHES.release()
                 _photo_repairs.pop(key,None)
                 if not finished.cancelled():finished.exception()
             task.add_done_callback(done)
+        else:
+            worker.BATCHES.release()
     finished,_=await asyncio.wait({task},timeout=.35)
     return (await read(),False) if finished else (rows,True)
 
@@ -680,6 +724,7 @@ async def enrich_for_draft(context):
         (f.get('message_id'),f.get('index'),f.get('filename')) for f in files))
     task=_draft_readings.get(key)
     if task is None:
+        if len(_draft_readings)>=worker.CAPACITY:return await asyncio.to_thread(available_for_draft,context,None,True)
         task=asyncio.create_task(finish_draft_readings(context))
         _draft_readings[key]=task
         def finished(done):
@@ -697,6 +742,10 @@ async def enrich_for_draft(context):
 
 
 def preview(data,filename,mime,page=None):
+    return _decode(data,filename,mime,True,page)
+
+
+def _preview_local(data,filename,mime,page=None):
     if mime=='application/pdf' or Path(filename).suffix.lower()=='.pdf':
         import pymupdf
         with pymupdf.open(stream=data,filetype='pdf') as doc:
@@ -710,5 +759,5 @@ def preview(data,filename,mime,page=None):
         if page is not None:return _image_png(data)
         from app.review_attachments import IMAGE_TYPES
         return {'kind':'image' if mime in IMAGE_TYPES else 'raster','filename':filename}
-    result=read_document(data,filename,mime)
+    result=_read_local(data,filename,mime)
     return {**result,'filename':filename}

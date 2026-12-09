@@ -1,10 +1,9 @@
-"""On-demand private attachment reads; no background binary prefetch or disk cache."""
+"""On-demand private attachment reads; no background binary prefetch of file bodies."""
 from __future__ import annotations
 import base64
 import hashlib
-import json
 import os
-import tempfile
+from app import storage_budget
 from pathlib import Path
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -41,11 +40,7 @@ def cached_attachment(mailbox, thread_id, message_id, index):
     key=hashlib.sha256((mailbox+'\0'+thread_id+'\0'+message_id+'\0'+str(index)).encode()).hexdigest()
     cache=Path(directory)/key
     try:
-        data=cache.with_suffix('.bin')
-        if data.stat().st_size>MAX_BYTES:
-            return None
-        meta=json.loads(cache.with_suffix('.json').read_text())
-        return {'filename':meta['filename'],'mime_type':meta['mime_type'],'data':data.read_bytes()}
+        return storage_budget.load(cache, MAX_BYTES)
     except (OSError,ValueError,KeyError,TypeError):
         return None
 
@@ -53,7 +48,7 @@ def cached_attachment(mailbox, thread_id, message_id, index):
 def read_attachment(client, thread_id: str, message_id: str, index: int):
     cache=None
     if os.getenv('MAIL_ATTACHMENT_CACHE_DIR'):
-        folder=Path(os.environ['MAIL_ATTACHMENT_CACHE_DIR']);folder.mkdir(parents=True,exist_ok=True);folder.chmod(0o700)
+        folder=Path(os.environ['MAIL_ATTACHMENT_CACHE_DIR'])
         key=hashlib.sha256((client.support_email+'\0'+thread_id+'\0'+message_id+'\0'+str(index)).encode()).hexdigest()
         cache=folder/key
         cached=cached_attachment(client.support_email,thread_id,message_id,index)
@@ -82,13 +77,9 @@ def read_attachment(client, thread_id: str, message_id: str, index: int):
         raise AttachmentError('附件超过 20 MB，请在 Gmail 中下载。', 413)
     meta={'filename':part['filename'],'mime_type':part.get('mimeType','')}
     if cache:
-        for suffix,value in [('.bin',content),('.json',json.dumps(meta).encode())]:
-            with tempfile.NamedTemporaryFile(dir=folder,delete=False) as out:
-                temporary=Path(out.name)
-                try:
-                    out.write(value)
-                    out.flush()
-                    temporary.replace(cache.with_suffix(suffix))
-                finally:
-                    temporary.unlink(missing_ok=True)
+        try:
+            storage_budget.save(cache,content,meta)
+        except OSError:
+            # A disposable cache must never make a successful Gmail read fail.
+            pass
     return {'data':content,**meta}

@@ -343,11 +343,13 @@ async def profile_tick():
 
 
 async def loop():
+    from app.stability import beat,alert
     while True:
+        beat('profiles')
         try:
             from app.mailboxes import each
             await each(profile_tick)
-        except Exception:pass  # Mirror sync continues; profiles also update on each new thread.
+        except Exception:alert("profile_failed")  # Mirror sync continues; profiles also update on each new thread.
         await asyncio.sleep(2)
 
 

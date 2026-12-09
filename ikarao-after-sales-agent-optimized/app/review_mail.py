@@ -37,8 +37,40 @@ def _revision(draft: dict) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def checked_message(raw):
+    message=BytesParser(policy=policy.default).parsebytes(_decode(raw))
+    if any(k.lower().startswith('resent-') for k in message.keys()):
+        raise ReviewConflict('转寄收件人不明确，请在 Gmail 核对。')
+    for key in ('To','Cc','Bcc','From','Subject','Sender','Reply-To','In-Reply-To'):
+        fields=message.get_all(key,[])
+        if len(fields)>1:
+            raise ReviewConflict('邮件有重复地址或主题栏，请在 Gmail 核对。')
+        if fields and key in ('To','Cc','Bcc','From','Sender'):
+            field=fields[0]
+            if field.defects or (str(field).strip() and not field.addresses) or any(
+                    not a.username or not a.domain for a in field.addresses):
+                raise ReviewConflict('邮件地址存在歧义，请在 Gmail 核对。')
+    return message
+
+
 def _parse(draft: dict):
-    return BytesParser(policy=policy.default).parsebytes(_decode(draft['message']['raw']))
+    return checked_message(draft['message']['raw'])
+
+
+def confirmed_rejection(exc):
+    # Limit recovery to structured validation/policy rejections from drafts.send.
+    from googleapiclient.errors import HttpError
+    import json
+    if not isinstance(exc,HttpError) or exc.resp.status not in (400,403):return False
+    try:
+        error=json.loads(exc.content)['error']
+        if error.get('code')!=exc.resp.status:return False
+        reasons={e.get('reason') for e in error.get('errors',[])}
+        if exc.resp.status==400:
+            return error.get('status')=='INVALID_ARGUMENT' or reasons=={'invalidArgument'}
+        return bool(reasons) and reasons<={'insufficientPermissions','domainPolicy'}
+    except (KeyError,TypeError,ValueError,AttributeError):
+        return False
 
 
 def set_plain_body(part, body):
@@ -374,7 +406,12 @@ def send_snapshot(client,draft_id,revision,thread_revision,raw):
     view=read_draft(client,draft_id)
     if view['revision']!=revision or view['thread_revision']!=thread_revision or view['stale']:
         raise ReviewConflict('邮件或草稿已变化，已停止发送，请重新审核。')
-    message=BytesParser(policy=policy.default).parsebytes(_decode(raw))
+    message=checked_message(raw)
+    if boundary and 'approved_view' in boundary:
+        approved=boundary['approved_view']
+        if (any(str(message.get(k,''))!=approved.get(k.lower(),'') for k in ('To','Cc','Bcc','Subject'))
+            or _text(message).replace('\r\n','\n')!=approved['body'].replace('\r\n','\n')):
+            raise ReviewConflict('最终邮件与人工预览不一致，请重新审核。')
     from app.mailboxes import current, sender, recheck
     expected=sender(client) if current.get() else view.get('from_address','')
     if str(message.get('From',''))!=expected or len(message.get_all('From',[]))>1:
@@ -403,7 +440,12 @@ def send_snapshot(client,draft_id,revision,thread_revision,raw):
         if not boundary['dispatch'](view['thread_id'],marker):
             raise ReviewConflict('预览已到期，请重新审核。')
         boundary['phase']='dispatch'
-    result=request.execute()
+    try:
+        result=request.execute()
+    except Exception as exc:
+        if boundary is not None and confirmed_rejection(exc):
+            boundary['phase']='rejected'
+        raise
     return {'message_id':result['id'],'thread_id':result.get('threadId','')}
 
 

@@ -35,7 +35,19 @@ _selected_jobs = set()
 def start_selected_job(job_id):
     key=(asyncio.get_running_loop(),services().get_settings().support_email,job_id)
     if key in _job_runners:return
-    task=asyncio.create_task(services().run_one_job(job_id))
+    # Jobs are durable. If local admissions are saturated, the priority worker
+    # claims them without allocating one unbounded waiting coroutine per click.
+    if len(_selected_jobs)>=24:
+        services()._wake_worker.set()
+        return
+    async def run():
+        try:
+            await services().run_one_job(job_id)
+        except Exception:
+            from app.stability import alert
+            alert('selected_job_deferred')
+            services()._wake_worker.set()
+    task=asyncio.create_task(run())
     _job_runners[key]=task
     task.add_done_callback(lambda _: _job_runners.pop(key,None))
     _selected_jobs.add(task)
@@ -77,7 +89,7 @@ def same_origin(request: Request, required: bool = False):
 
 
 async def access(request: Request, response: Response):
-    actor = await asyncio.to_thread(users().session, request.cookies.get(COOKIE, ''))
+    actor = await asyncio.to_thread(lambda:users().session(request.cookies.get(COOKIE, '')))
     if not actor:
         await services().require_secret(request.headers.get('x-cron-secret'))
         actor = {'id': 'operator', 'username': 'operator', 'name': '服务运维', 'role': 'admin', 'active': True}
@@ -103,7 +115,9 @@ async def access(request: Request, response: Response):
     request.state.no_mailbox=bound is None
     ctx=mailboxes.current.set(bound)
     try:
-        archive()
+        if not account and request.method not in ('GET','HEAD'):
+            from app.stability import require_history
+            await require_history()
         yield
     finally:
         mailboxes.current.reset(ctx)
@@ -741,7 +755,9 @@ async def send_status(draft_id: str, request: Request):
             try:
                 receipt=await gmail('check_sent_marker',row['thread_id'],row['delivery_id'])
                 if isinstance(receipt,dict) and receipt.get('message_id') and receipt.get('thread_id')==row['thread_id']:
-                    return {'state':'sent','receipt':receipt,'verified_readonly':True}
+                    if await asyncio.to_thread(ops.reconcile_human_send,mailbox,draft_id,row['delivery_id'],receipt):
+                        return {'state':'sent','receipt':receipt,'verified_readonly':True}
+                    return await asyncio.to_thread(ops.human_send_status,mailbox,draft_id,request.state.actor['id'])
             except HTTPException:
                 pass
     return state
@@ -842,9 +858,9 @@ async def send(draft_id: str, payload: Confirm, request: Request):
             main.verify_leases()
             if not ops.dispatch_human_send(mailbox,draft_id,payload.token,thread_id,marker):
                 return False
-            feature_store().activate_selection(draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
+            boundary['activation']=feature_store().activate_selection(draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
             return True
-        boundary={'phase':'checking','dispatch':dispatch}
+        boundary={'phase':'checking','dispatch':dispatch,'approved_view':view}
         if view.get('new_mail'):
             boundary['approved_envelope']={k:view.get(k,'') for k in ('to','cc','subject')}
         handle=send_boundary.set(boundary)
@@ -856,12 +872,17 @@ async def send(draft_id: str, payload: Confirm, request: Request):
                 # adapter resets this before its own final read and MIME checks.
                 receipt=await main.gmail_call('send_review_snapshot',draft_id,source_revision,approval['thread_revision'],intent['raw'])
         except BaseException as exc:
+            if boundary['phase']=='rejected' and boundary.get('activation'):
+                await asyncio.to_thread(feature_store().deactivate_selection,draft_id,intent['upload_ids'],
+                                        bool(view.get('tracking_enabled')),boundary['activation'])
             dispatched=boundary['phase']=='dispatch' or (boundary['phase']=='adapter' and not isinstance(exc,ReviewConflict))
             await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'unknown' if dispatched else 'blocked')
             if isinstance(exc,asyncio.CancelledError):raise
             if not dispatched:
                 detail=exc.detail if isinstance(exc,HTTPException) else str(exc) if isinstance(exc,ReviewConflict) else None
                 raise send_error('blocked',detail) from None
+            from app.stability import alert
+            alert('send_unknown')
             raise send_error('unknown',status=502) from None
         finally:
             send_boundary.reset(handle)

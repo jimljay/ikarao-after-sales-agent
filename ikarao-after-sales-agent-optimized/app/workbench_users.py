@@ -53,6 +53,12 @@ def password_matches(password: str, stored: str) -> bool:
 class UserStore:
     def __init__(self, path: str):
         self.path = path
+        self._schema(path)
+
+    from app.stability_schema import once
+
+    @once
+    def _schema(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
             db.executescript('''

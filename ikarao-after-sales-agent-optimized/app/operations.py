@@ -230,13 +230,14 @@ class OperationsStore:
             for status, deadline in (("queued", "available_at"), ("running", "lease_until")):
                 query = self._collection.where("status", "==", status).where(deadline, "<=", now)
                 records.extend(doc.to_dict() for doc in query.order_by(deadline).limit(limit).stream())
-            return sorted(records, key=lambda row: row["created_at"])[:limit]
+            return sorted(records, key=lambda row: (row.get("type")!="workbench_prepare",row["created_at"]))[:limit]
         with self._lock:
             return [json.loads(row[0]) for row in self._conn.execute(
                 """SELECT data FROM operations WHERE kind='job' AND (
                 (json_extract(data,'$.status')='queued' AND json_extract(data,'$.available_at')<=?) OR
                 (json_extract(data,'$.status')='running' AND json_extract(data,'$.lease_until')<=?))
-                ORDER BY json_extract(data,'$.created_at') LIMIT ?""", (now, now, limit))]
+                ORDER BY CASE WHEN json_extract(data,'$.type')='workbench_prepare' THEN 0 ELSE 1 END,
+                         json_extract(data,'$.created_at') LIMIT ?""", (now, now, limit))]
 
     def has_due_jobs(self) -> bool:
         """Read-only preflight: idle workers never acquire/write a mailbox lease."""
@@ -391,6 +392,17 @@ class OperationsStore:
             else:old.get('approvals',{}).pop(old.get('actor',''),None)
             return old,None
         self._atomic(self._send_key(mailbox,draft_id),update)
+
+    def reconcile_human_send(self,mailbox,draft_id,marker,receipt):
+        def update(row):
+            if (not row or self._send_state(row)!='unknown' or not marker
+                or row.get('delivery_id')!=marker or not receipt.get('message_id')
+                or not row.get('thread_id') or receipt.get('thread_id')!=row['thread_id']):
+                return None,False
+            row.update(state='sent',receipt=receipt,updated_at=time.time(),verified_readonly=True)
+            row.pop('approvals',None)
+            return row,True
+        return self._atomic(self._send_key(mailbox,draft_id),update)
 
     def create_review_login(self) -> str:
         token = uuid.uuid4().hex + uuid.uuid4().hex

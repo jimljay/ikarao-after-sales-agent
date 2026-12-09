@@ -36,6 +36,12 @@ class ReviewArchive:
     def __init__(self, path: str,mailbox=''):
         self.mailbox=mailbox.lower().strip()
         self.path = path
+        self._schema(path)
+
+    from app.stability_schema import once
+
+    @once
+    def _schema(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
             db.executescript('''

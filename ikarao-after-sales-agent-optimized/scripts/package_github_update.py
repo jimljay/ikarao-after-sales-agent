@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BLOCKED = {'.git', '.data', '.qa', '__pycache__', '.pytest_cache', 'node_modules', 'venv'}
 PRIVATE_DOCUMENTS = {'emotion_factor_calibration_audit_v2.md', 'emotion_factor_supplement_v2.csv', 'emotion_factor_analysis_1000_v3.md',
                      'emotion_factor_dataset_1000_v3.csv', 'emotion_factor_solutions_scoring_1000_v3.csv'}
-SUFFIXES = {'.py', '.md', '.json', '.txt', '.sh', '.command', '.html', '.css', '.js', '.cjs', '.csv', '.yml', '.yaml', '.swift'}
+SUFFIXES = {'.py', '.md', '.json', '.txt', '.sh', '.command', '.html', '.css', '.js', '.cjs', '.csv', '.yml', '.yaml', '.swift', '.service', '.timer'}
 NAMED = {'Dockerfile', '.gitignore', '.dockerignore', '.gcloudignore', '.env.example'}
 
 
@@ -30,7 +30,7 @@ def included(path: Path):
 
 def build(output: Path):
     manifest = []
-    prefix = 'GitHub更新文件-v1.7.8/'
+    prefix = 'GitHub更新文件-v1.8.0/'
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         for directory, dirs, files in os.walk(ROOT):
             dirs[:] = sorted(d for d in dirs if d not in BLOCKED and not d.startswith('.venv')
@@ -54,5 +54,5 @@ def build(output: Path):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--output', type=Path, default=ROOT.parent/'ikarao-github-update-v1.7.8.zip')
+    parser.add_argument('--output', type=Path, default=ROOT.parent/'ikarao-github-update-v1.8.0.zip')
     build(parser.parse_args().output)

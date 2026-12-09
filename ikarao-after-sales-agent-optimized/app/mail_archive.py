@@ -55,6 +55,13 @@ _CUSTOMER_MS = """coalesce(json_extract(t.summary,'$.latest_customer_ms'),
 class MailArchive:
     def __init__(self, path, mailbox):
         self.path=str(path);self.mailbox=mailbox.lower()
+        self._schema(path)
+        self._migrate_notices()
+
+    from app.stability_schema import once
+
+    @once
+    def _schema(self, path):
         Path(path).parent.mkdir(parents=True,exist_ok=True)
         with _schema_lock,self.connection() as db:
             db.executescript('''PRAGMA journal_mode=WAL;
@@ -65,6 +72,10 @@ class MailArchive:
             CREATE INDEX IF NOT EXISTS mail_pending_page ON mail_threads(mailbox,state,latest_ms DESC,id);
             CREATE TABLE IF NOT EXISTS mail_people(mailbox TEXT,email TEXT,thread_id TEXT,
               PRIMARY KEY(mailbox,email,thread_id));
+            CREATE TABLE IF NOT EXISTS mail_repair(
+              mailbox TEXT, thread_id TEXT, stage TEXT, attempts INTEGER, status TEXT,
+              error TEXT, next_retry REAL, PRIMARY KEY(mailbox,thread_id));
+            CREATE INDEX IF NOT EXISTS mail_due ON mail_repair(mailbox,status,next_retry);
             CREATE TABLE IF NOT EXISTS mail_sync(mailbox TEXT PRIMARY KEY,state TEXT);
             CREATE TABLE IF NOT EXISTS message_file_readings(mailbox TEXT,thread_id TEXT,message_id TEXT,part_index INTEGER,
               filename TEXT,engine TEXT,status TEXT,value BLOB,PRIMARY KEY(mailbox,thread_id,message_id,part_index,filename,engine));
@@ -73,6 +84,11 @@ class MailArchive:
             CREATE TABLE IF NOT EXISTS mail_raw(mailbox TEXT,id TEXT,value BLOB,PRIMARY KEY(mailbox,id));''')
             db.executescript(mail_disposition.SCHEMA)
             db.execute('CREATE TABLE IF NOT EXISTS mail_migrations(mailbox TEXT,name TEXT,PRIMARY KEY(mailbox,name))')
+        os.chmod(self.path,0o600)
+
+    def _migrate_notices(self):
+        # A restored legacy archive can have the same inode but no migration marker.
+        with self.connection() as db:
             migration='classify_shopify_payout_v1'
             if db.execute('SELECT 1 FROM mail_migrations WHERE mailbox=? AND name=?',(self.mailbox,migration)).fetchone() is None:
                 from app.email_parser import shopify_notice
@@ -83,7 +99,7 @@ class MailArchive:
                         summary.update(reply_state='notice',notice_reason='shopify_payout',has_agent_draft=False)
                         db.execute('UPDATE mail_threads SET state=?,summary=? WHERE mailbox=? AND id=?',('notice',json.dumps(summary,ensure_ascii=False),self.mailbox,tid))
                 db.execute('INSERT OR IGNORE INTO mail_migrations VALUES (?,?)',(self.mailbox,migration))
-        os.chmod(self.path,0o600)
+
     @contextmanager
     def connection(self):
         db=sqlite3.connect(self.path,timeout=30);db.row_factory=sqlite3.Row
@@ -103,8 +119,40 @@ class MailArchive:
     def state(self):
         with self.connection() as db:row=db.execute('SELECT state FROM mail_sync WHERE mailbox=?',(self.mailbox,)).fetchone()
         return json.loads(row[0]) if row else {'phase':'recent','token':'','history_id':'','pages':0,'synced_threads':0}
+    def _guard(self, db):
+        from app.mail_sync import fence
+        guard=fence.get()
+        if guard:
+            guard()
+
+    def failures(self, due=False, limit=100,offset=0):
+        with self.connection() as db:
+            query='SELECT thread_id,stage,attempts,status,error,next_retry FROM mail_repair WHERE mailbox=?'
+            args=[self.mailbox]
+            if due:
+                query+=" AND status='retry' AND next_retry<=?"
+                args.append(time.time())
+            return [dict(r) for r in db.execute(query+' ORDER BY next_retry,thread_id LIMIT ? OFFSET ?',(*args,limit,offset))]
+
+    def repair(self, tid, stage='', error='', retry=False):
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self._guard(db)
+            if not error:
+                db.execute('DELETE FROM mail_repair WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
+                return
+            old=db.execute('SELECT attempts FROM mail_repair WHERE mailbox=? AND thread_id=?',(self.mailbox,tid)).fetchone()
+            if old and not retry:
+                return
+            attempts=(old[0] if old else 0)+int(retry)
+            db.execute('INSERT OR REPLACE INTO mail_repair VALUES (?,?,?,?,?,?,?)',
+                       (self.mailbox,tid,stage,attempts,'failed' if attempts>=3 else 'retry',error,
+                        0 if attempts>=3 else time.time()+60*2**attempts))
+
     def update_state(self, **values):
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._guard(db)
             row=db.execute('SELECT state FROM mail_sync WHERE mailbox=?',(self.mailbox,)).fetchone()
             state=json.loads(row[0]) if row else self.state()
             state.update(values,updated_at=time.time())
@@ -118,6 +166,7 @@ class MailArchive:
         summary={**summary,'id':view['thread_id'],'thread_id':view['thread_id'],'received_ms':latest}
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
+            self._guard(db)
             mid=summary.get('latest_customer_message_id') or (turns[-1].get('id') if turns else '')
             if mid:summary.setdefault('latest_customer_message_id',mid)
             summary['latest_customer_ms'] = _customer_ms(turns, summary.get('latest_customer_message_id')) or _customer_ms(turns,None)
@@ -151,6 +200,8 @@ class MailArchive:
         return True
     def remove(self, tid):
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._guard(db)
             db.execute('DELETE FROM mail_threads WHERE mailbox=? AND id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_raw WHERE mailbox=? AND id=?',(self.mailbox,tid))

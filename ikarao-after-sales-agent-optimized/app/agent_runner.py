@@ -482,6 +482,10 @@ class AfterSalesAgentRunner:
 
     async def process_ticket(self, thread_ctx: Dict[str, Any]) -> Dict[str, Any]:
         """Run tool-calling + reasoning via active LLM provider and apply deterministic guardrails."""
+        from app.stability_scope import scope_context,fingerprints
+        thread_ctx=scope_context(thread_ctx,self.settings.support_email)
+        if thread_ctx.get('manual_review_reason')=='ambiguous_reply_audience':
+            return dict(processing_error=True,status_label='AI-Escalation',draft_reply='',reason='ambiguous_reply_audience')
         from app.email_parser import thread_notice
         if reason:=thread_notice(thread_ctx):
             return {'processing_error':True,'detected_category':'system-notice','draft_reply':'','reason':reason}
@@ -1036,4 +1040,7 @@ class AfterSalesAgentRunner:
         guarded['inquiry_devices']=inquiry.get('models',[])
         if inquiry.get('sn_conflict'):
             guarded['internal_summary']+=' 序列号与设备资料有差异，请人工核对。'
+        if thread_ctx.get('_audience_changed') and (fingerprints(guarded.get('draft_reply','')) & set(thread_ctx.get('_excluded_ids',[]))):
+            guarded.update(processing_error=True,draft_reply='',status_label='AI-Escalation',
+                           internal_summary='回复含其他参与人的资料，请人工核查。')
         return guarded

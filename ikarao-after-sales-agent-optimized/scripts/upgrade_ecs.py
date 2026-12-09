@@ -65,19 +65,142 @@ def protected_https(domain,secret):
     print('Verified public source and unauthenticated access restrictions without provisioning production accounts.', flush=True)
 
 
+LABEL='ikarao.upgrade'
+CURRENT=Path('/opt/ikarao-workbench-current.json')
+
+
+def atomic_json(path,value):
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as out:
+        temporary=Path(out.name)
+        out.write(json.dumps(value).encode())
+        out.flush()
+        os.fsync(out.fileno())
+    temporary.replace(path)
+    fd=os.open(path.parent,os.O_RDONLY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+
+def containers(all_states=False):
+    ids=docker('ps','-aq' if all_states else '-q','--no-trunc').stdout.split()
+    return json.loads(docker('inspect',*ids).stdout) if ids else []
+
+
+def writers(root,expected=None):
+    root=root.resolve()
+    actual=set()
+    for container in containers():
+        for mount in container['Mounts']:
+            if not mount.get('RW') or not mount.get('Source'):continue
+            source=Path(mount['Source']).resolve()
+            if source==root or source in root.parents or root in source.parents:
+                actual.add(container['Id'])
+    if actual!=({expected} if expected else set()):
+        raise RuntimeError('Unexpected data volume writer, refusing switch')
+
+
+def policy(old):
+    p=old['HostConfig']['RestartPolicy']
+    name=p['Name'] or 'no'
+    if name=='on-failure' and p.get('MaximumRetryCount'):
+        name+=':'+str(p['MaximumRetryCount'])
+    return name
+
+
+def probe(route):
+    with urllib.request.urlopen('http://127.0.0.1:8081/'+route,timeout=3) as response:
+        if response.status!=200:raise RuntimeError('probe error')
+        return json.load(response)
+
+
+def business_ready(version):
+    status=probe('healthz')
+    if status.get('version')!=version or status.get('status')!='ok':return False
+    if version=='1.7.11':return True  # No /ready on the original rollback image.
+    result=probe('ready')
+    return result.get('status')=='ready' and all(result.get('checks',{}).get(key) is True
+               for key in ('databases','worker','sync','queue','disk'))
+
+
+def verify_idle(root):
+    for path in root.rglob('*.db'):
+        if path.is_symlink():raise RuntimeError('Unexpected database link')
+        from contextlib import closing
+        with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operations'").fetchone():continue
+            if db.execute("""SELECT 1 FROM operations WHERE kind='human_send' AND
+                  json_extract(data,'$.state')='sending' AND json_extract(data,'$.updated_at')>? LIMIT 1""",
+                  (time.time()-900,)).fetchone():
+                raise RuntimeError('In-flight human send, retry upgrade later')
+
+
+def restore(backup):
+    state=json.loads((backup/'upgrade.json').read_text())
+    root=Path(state['root'])
+    name=state['name']
+    old=inspect(state['original'])
+    if old['Id']!=state['original'] or old['Name'].lstrip('/') not in (name,state['previous']):
+        raise RuntimeError('Original identity changed; manual inspection required')
+    candidate=next((c for c in containers(True) if c['Name'].lstrip('/')==name),None)
+    if candidate and candidate['Id']!=old['Id']:
+        if (candidate['Config'].get('Labels') or {}).get(LABEL)!=state['release']:
+            raise RuntimeError('Refusing to replace an unrelated container')
+        if candidate['State']['Running']:
+            verify_idle(root)
+            docker('stop','--time','90',candidate['Id'],timeout=110)
+        if inspect(candidate['Id'])['State']['Running']:raise RuntimeError('New writer still running')
+        docker('rm',candidate['Id'])
+    old=inspect(state['original'])
+    writers(root,old['Id'] if old['State']['Running'] else None)
+    if old['Name'].lstrip('/')!=name:docker('rename',old['Id'],name)
+    if policy(old)!=state['policy']:docker('update','--restart='+state['policy'],old['Id'])
+    if not old['State']['Running']:docker('start',old['Id'])
+    current=inspect(name)
+    if current['Id']!=old['Id'] or not current['State']['Running']:
+        raise RuntimeError('Rollback not verified')
+    writers(root,old['Id'])
+    for _ in range(40):
+        try:
+            if business_ready(state['original_version']):break
+        except Exception:pass
+        time.sleep(1)
+    else:raise RuntimeError('Original writer running but rollback health not verified')
+    if CURRENT.exists() and json.loads(CURRENT.read_text()).get('backup')==str(backup):
+        if state.get('last') is not None:atomic_json(CURRENT,state['last'])
+        else:CURRENT.unlink()
+    atomic_json(backup/'upgrade.json',{**state,'phase':'rolled_back'})
+    print('Rollback confirmed: original container is the sole running writer.',flush=True)
+
+
 def main():
+    import fcntl
+    import signal
+    def interrupt(*_):raise InterruptedError('upgrade terminated')
+    signal.signal(signal.SIGTERM,interrupt)
+    os.umask(0o077)
+    with Path('/run/lock/ikarao-maintenance.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        upgrade()
+
+
+def upgrade():
     parser=argparse.ArgumentParser()
     parser.add_argument('--container',default='ikarao-agent')
-    parser.add_argument('--image',required=True)
-    parser.add_argument('--domain',required=True)
+    parser.add_argument('--image')
+    parser.add_argument('--domain')
     parser.add_argument('--backup-dir',type=Path,required=True)
-    parser.add_argument('--version',default='1.7.8')
+    parser.add_argument('--version',default='1.8.0')
     parser.add_argument('--product-source',type=Path)
     parser.add_argument('--product-sha256')
     parser.add_argument('--repair-customer-records',action='store_true')
     parser.add_argument('--expected-auto-drafting',choices=('paused','enabled'),default='paused',
                         help='Validate the operator-confirmed existing setting without changing it.')
+    parser.add_argument('--recover',action='store_true')
     args=parser.parse_args()
+    args.backup_dir=args.backup_dir.resolve()
+    if args.recover:return restore(args.backup_dir)
+    if not args.image or not args.domain:parser.error('--image and --domain are required')
     expected_auto_enabled=args.expected_auto_drafting=='enabled'
     os.umask(0o077)
     if args.product_source:
@@ -90,31 +213,41 @@ def main():
     if not data_mount or data_mount['Type'] not in ('volume','bind'):raise RuntimeError('Persistent data mount is required')
     root=Path(data_mount['Source'])
     if shutil.disk_usage(root).free<8*1024**3:raise RuntimeError('Less than 8 GiB free before backup/build')
-    for container in json.loads(docker('inspect',*docker('ps','-q').stdout.split()).stdout):
-        if container['Id']==old['Id']:continue
-        if any(m['Source']==str(root) and m.get('RW') for m in container['Mounts']):
-            raise RuntimeError('Another running container writes this data volume')
+    if root.resolve() in (args.backup_dir,*args.backup_dir.parents):raise RuntimeError('Backup must be outside the live volume')
+    writers(root,old['Id'])
+    verify_idle(root)
     env=dict(x.split('=',1) for x in old['Config']['Env'] if '=' in x)
     if not env.get('CRON_SHARED_SECRET'):raise RuntimeError('Existing private API credential is missing')
-    env.update(MAIL_SYNC_ENABLED='true',MAIL_ARCHIVE_OLDER='true',ARCHIVE_STORAGE_CONFIRMED='server-volume',
-               MAIL_ARCHIVE_DB_PATH='/app/.data/mail-archive.db',MAIL_ATTACHMENT_CACHE_DIR='/app/.data/mail-files',
-               MAIL_ARCHIVE_MIN_FREE_BYTES=str(2*1024**3),OCR_LANGUAGES='eng+chi_sim',
-               MAIL_SYNC_BATCH_SIZE='5',MAIL_SYNC_OLDER_INTERVAL='30')
+    # Preserve existing sync, archive, and OCR settings verbatim.
     backup=args.backup_dir;backup.mkdir(parents=True,exist_ok=False);backup.chmod(0o700)
+    required=sum(p.stat().st_size for p in root.rglob('*') if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0]!='mail-files')
+    if shutil.disk_usage(backup).free < required*1.05+2*1024**3:raise RuntimeError('Insufficient protected backup space')
     (backup/'old-container.json').write_text(json.dumps(old))
     env_file=backup/'runtime.env'
     if any('\n' in k+v or '\r' in k+v for k,v in env.items()):raise RuntimeError('Unsupported multiline environment value')
     env_file.write_text(''.join(k+'='+v+'\n' for k,v in env.items()))
     env_file.chmod(0o600)
     old_name=args.container+'-before-'+time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())
-    old_stopped=False;old_renamed=False;new_created=False
+    import uuid
+    original_version=probe('healthz')['version']
+    if not business_ready(original_version):raise RuntimeError('Original service is not ready')
+    state=dict(original_version=original_version,name=args.container,original=old['Id'],previous=old_name,root=str(root),policy=policy(old),
+               release=uuid.uuid4().hex,last=json.loads(CURRENT.read_text()) if CURRENT.exists() else None)
+    def phase(value):atomic_json(backup/'upgrade.json',{**state,'phase':value})
+    phase('prepared')
     try:
         print('Stopping original service for a consistent private-data backup.',flush=True)
-        docker('stop','--time','90',args.container,timeout=100);old_stopped=True
+        docker('stop','--time','90',old['Id'],timeout=110)
+        writers(root)
+        verify_idle(root)
+        phase('stopped')
         signature=account_signature(root)
         archive=backup/'private-data.tar.gz'
-        subprocess.run(['tar','-czf',str(archive),'-C',str(root),'.'],check=True,timeout=180)
+        subprocess.run(['tar','-czf',str(archive),'--exclude=./mail-files','-C',str(root),'.'],check=True,timeout=900)
         if not archive.exists() or archive.stat().st_size==0:raise RuntimeError('Private data backup failed')
+        subprocess.run(['tar','-tzf',str(archive)],stdout=subprocess.DEVNULL,check=True,timeout=900)
+        phase('backed_up')
+        writers(root)
         if args.product_source:
             # Use the final image parser with the existing private volume;
             # neither a local database nor the original XLSX enters the image.
@@ -186,7 +319,9 @@ print(json.dumps({'complete':True,'customers_preserved':len(after),'manual_facts
                 raise RuntimeError('Customer record repair failed; see private customer-migration-error.log')
             (backup/'customer-migration-verification.json').write_text(check.stdout)
             print('Existing customer records repaired offline; customers and manual facts preserved.',flush=True)
-        docker('rename',args.container,old_name);old_renamed=True
+        writers(root)
+        docker('rename',old['Id'],old_name)
+        phase('renamed')
         docker('update','--restart=no',old_name)
         # The old writer is stopped and no other container shares the volume.
         # Recover only abandoned running jobs before starting the new worker.
@@ -201,14 +336,15 @@ for row in ops.jobs():
 print('Recovered interrupted jobs:',count)
 ops.close()
 """
-        command=['run','--rm','--env-file',str(env_file),'-i']
+        writers(root)
+        command=['run','--rm','--network','none','--env-file',str(env_file),'-i']
         for m in mounts:
             name=m.get('Name') if m['Type']=='volume' else m['Source']
             command+=['--mount',f"type={m['Type']},source={name},target={m['Destination']}"+('' if m.get('RW') else ',readonly')]
         result=subprocess.run(['docker',*command,args.image,'python','-'],input=recovery,text=True,capture_output=True,timeout=60)
         if result.returncode:raise RuntimeError('Queue recovery failed; original data backup retained')
         print(result.stdout.strip(),flush=True)
-        command=['create','--name',args.container,'--env-file',str(env_file),'--restart',old['HostConfig']['RestartPolicy']['Name'] or 'unless-stopped',
+        command=['create','--name',args.container,'--env-file',str(env_file),'--restart',policy(old),'--label',LABEL+'='+state['release'],
                  '--log-opt','max-size=10m','--log-opt','max-file=3']
         network=old['HostConfig']['NetworkMode']
         if network not in ('default','bridge'):command+=['--network',network]
@@ -221,12 +357,17 @@ ops.close()
             name=m.get('Name') if m['Type']=='volume' else m['Source']
             command+=['--mount',f"type={m['Type']},source={name},target={m['Destination']}"+('' if m.get('RW') else ',readonly')]
         command+=[args.image,*old['Config']['Cmd']]
-        docker(*command);new_created=True;docker('start',args.container)
+        writers(root)
+        new_id=docker(*command).stdout.strip()
+        phase('created')
+        writers(root)
+        docker('start',new_id)
+        writers(root,new_id)
+        phase('started')
         ready=False
         for _ in range(40):
             try:
-                with urllib.request.urlopen('http://127.0.0.1:8081/healthz',timeout=3) as response:value=json.load(response)
-                if value.get('version')==args.version:ready=True;break
+                if args.version!='1.7.11' and business_ready(args.version):ready=True;break
             except Exception:pass
             time.sleep(1)
         if not ready:raise RuntimeError('New version did not become healthy')
@@ -236,19 +377,15 @@ ops.close()
                 'backup':str(backup),'data_volume':data_mount.get('Name') or str(root),
                 'public_url':'https://'+args.domain+'/workbench','verified_at':time.time(),
                 'account_count':signature[1] if signature else 0}
-        (backup/'deployment-result.json').write_text(json.dumps(record))
-        Path('/opt/ikarao-workbench-current.json').write_text(json.dumps(record))
+        writers(root,new_id)
+        atomic_json(backup/'deployment-result.json',record)
+        atomic_json(CURRENT,record)
+        phase('verified')
         print('UPGRADE VERIFIED:',json.dumps({k:v for k,v in record.items() if k!='account_count'}),flush=True)
         print('Existing account rows preserved:',record['account_count'],flush=True)
     except BaseException:
         print('Upgrade validation failed; restoring the previous container with the same data volume.',flush=True)
-        if new_created:
-            subprocess.run(['docker','stop','--time','60',args.container],capture_output=True,timeout=75)
-            subprocess.run(['docker','rm',args.container],capture_output=True,timeout=30)
-        if old_renamed:docker('rename',old_name,args.container)
-        if old_stopped:
-            docker('update','--restart',old['HostConfig']['RestartPolicy']['Name'] or 'unless-stopped',args.container)
-            docker('start',args.container)
+        restore(backup)
         raise
 
 if __name__=='__main__':main()

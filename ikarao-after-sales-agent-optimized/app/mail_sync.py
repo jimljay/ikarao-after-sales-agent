@@ -1,6 +1,10 @@
 """Bounded Gmail synchronization. No LLM calls, labels, drafts or sends."""
 from __future__ import annotations
 import asyncio
+from contextvars import ContextVar
+from contextlib import suppress
+from app.stability import alert, beat
+
 import os
 import shutil
 import time
@@ -14,6 +18,14 @@ from app.mailbox_workflow import classify_thread
 from app.email_parser import extract_email_address, is_website_support_form, parse_website_form_submission,extract_order_id_hints
 
 
+fence=ContextVar('sync_fence',default=None)
+stage=ContextVar('sync_stage',default='recent')
+
+
+class LostLease(RuntimeError):
+    pass
+
+
 def store():
     from app import main
     s=main.get_settings()
@@ -21,7 +33,7 @@ def store():
     return MailArchive(path,s.support_email)
 
 
-def save_raw(client,raw):
+def parse_raw(client,raw):
     from app.review_mail import conversation_from_raw
     view=conversation_from_raw(client,raw,truncate=False)
     from app.email_parser import should_skip_message
@@ -52,9 +64,22 @@ def save_raw(client,raw):
             if email:
                 people.append(email)
                 if msg['id']==summary.get('latest_customer_message_id'):summary['customer']=email
+    return view,summary,people
+
+
+def save_raw(client,raw,*,isolate=False,retry=False):
     archive=store()
+    try:
+        view,summary,people=parse_raw(client,raw)
+    except (ValueError,KeyError,TypeError,IndexError,RecursionError,OverflowError,AttributeError) as exc:
+        if not isolate or not raw.get('id'):
+            raise
+        archive.repair(raw['id'],stage.get(),type(exc).__name__,retry)
+        alert('mail_parse_failed')
+        return None
     if not archive.save(view,summary,people,raw):
         return with_display_fields(archive.get(raw['id']) or view)
+    if isolate:archive.repair(raw['id'])
     if summary.get('reply_state')!='notice':
         try:
             from app.customer_profiles import ingest
@@ -83,8 +108,13 @@ def sync_page(client,query,token='',changed=None):
     read_many(client,response.get('threads',[]),
               lambda item:client.service.users().threads().get(userId='me',id=item['id'],format='full'),received)
     if errors:raise errors[0]
-    for raw in rows:save_raw(client,raw)
-    for tid in removed:store().remove(tid)
+    expected={t['id'] for t in response.get('threads',[])}
+    if expected!={r['id'] for r in rows}.union(removed):
+        raise RuntimeError('incomplete_gmail_batch')
+    for raw in rows:save_raw(client,raw,isolate=True)
+    for tid in removed:
+        store().remove(tid)
+        store().repair(tid)
     return {'count':len(rows),'next_page_token':response.get('nextPageToken','')}
 
 
@@ -101,63 +131,148 @@ def changes(client,history_id,token=''):
     return {'history_id':response.get('historyId',history_id),'token':response.get('nextPageToken','')}
 
 
-_sync_lock=asyncio.Lock()
+def retry_one(client,tid):
+    try:
+        row=client.service.users().threads().get(userId='me',id=tid,format='full').execute()
+    except Exception as exc:
+        if getattr(getattr(exc,'resp',None),'status',None)!=404:
+            raise
+        store().remove(tid)
+        store().repair(tid)
+        return
+    if row.get('id')!=tid:
+        raise RuntimeError('repair_thread_mismatch')
+    save_raw(client,row,isolate=True,retry=True)
+
+
+def recovery(state,phase,exc):
+    code=getattr(getattr(exc,'resp',None),'status',None)
+    content=getattr(exc,'content',b'')
+    try:
+        err=json.loads(content).get('error',{})
+        reasons=[e.get('reason') for e in err.get('errors',[])]
+        detail=json.dumps(err).lower().replace(' ','')
+    except (AttributeError,ValueError,TypeError):
+        reasons,detail=[],''
+    bad_token=code==400 and ('pagetoken' in detail or 'invalidPageToken' in reasons)
+    if phase=='incremental' and code==404:
+        return dict(phase='recent',token='',initial_history='',next_sync=time.time()+30,
+                    error='history_expired',recovery_required=True)
+    if phase=='older':
+        count=state.get('older_failures',0)+1
+        result=dict(older_error=type(exc).__name__,older_failures=count,
+                    older_next=time.time()+min(3600,30*2**min(count,7)))
+        if (bad_token or code==404) and state.get('older_token') and not state.get('older_reset'):
+            result.update(older_token='',older_reset=True)
+        return result
+    count=state.get('failure_count',0)+1
+    delay=min(900,30*2**min(count,5))
+    try:delay=max(delay,min(3600,int(exc.resp.get('retry-after',0))))
+    except (AttributeError,TypeError,ValueError):pass
+    limited=code==429 or (code==403 and any(r in ('rateLimitExceeded','userRateLimitExceeded','quotaExceeded') for r in reasons))
+    result=dict(error='gmail_rate_limited' if limited else type(exc).__name__,
+                failure_count=count,next_sync=time.time()+delay)
+    if (bad_token or (code==404 and phase=='recent')) and state.get('token') and not state.get('token_reset'):
+        result.update(token='',token_reset=True)
+    return result
+
+
 async def tick(force=False):
     from app import main
     s=main.get_settings()
     if s.state_backend!='sqlite' or not all([s.gmail_client_id,s.gmail_client_secret,s.gmail_refresh_token]):return
-    archive=store();state=await asyncio.to_thread(archive.state)
-    previous_failures=state.get('failure_count',0)
-    if not force and time.time()<state.get('next_sync',0):return
-    if _sync_lock.locked():return
-    async with _sync_lock:
-        owner=uuid.uuid4().hex;ops=main.get_operations()
-        if not await asyncio.to_thread(ops.acquire,'mail-archive-sync',owner,120):return
-        try:
-            free=shutil.disk_usage(Path(archive.path).parent).free
-            if free < int(os.getenv('MAIL_ARCHIVE_MIN_FREE_BYTES',str(2*1024**3))):
-                await asyncio.to_thread(archive.update_state,error='storage_low',next_sync=time.time()+60)
+    archive=await asyncio.to_thread(store)
+    if not force and time.time()<(await asyncio.to_thread(archive.state)).get('next_sync',0):return
+    owner=uuid.uuid4().hex
+    ops=await asyncio.to_thread(main.get_operations)
+    key='mail-archive-sync'
+    if not await asyncio.to_thread(ops.acquire,key,owner,120):return
+
+    def check():
+        row=ops.get('lease:'+key) or {}
+        if row.get('owner')!=owner or row.get('until',0)<=time.time():
+            raise LostLease()
+    async def renew():
+        while True:
+            await asyncio.sleep(30)
+            if not await asyncio.to_thread(ops.renew_lease,key,owner,120):
                 return
-            profile=await main.verify_mailbox()
-            if state.get('phase','recent')=='recent':
-                if not state.get('initial_history'):
-                    state=await asyncio.to_thread(archive.update_state,initial_history=profile['historyId'])
-                result=await main.gmail_call('archive_sync_page',f'after:{CUTOFF_MS//1000-1} -in:trash -in:spam',state.get('token',''))
-                await asyncio.to_thread(archive.update_state,token=result['next_page_token'],error=None,failure_count=0,
-                    pages=state.get('pages',0)+1,synced_threads=state.get('synced_threads',0)+result['count'],
-                    phase='recent' if result['next_page_token'] else 'incremental',next_sync=0,
-                    history_id=state.get('initial_history',''))
-            else:
-                result=await main.gmail_call('archive_history_changes',state['history_id'],state.get('token',''))
-                await asyncio.to_thread(archive.update_state,token=result['token'],error=None,failure_count=0,
-                    history_id=state['history_id'] if result['token'] else result['history_id'],
-                    next_sync=0 if result['token'] else time.time()+30)
-            state=await asyncio.to_thread(archive.state)
-            if state.get('phase')=='incremental' and os.getenv('MAIL_ARCHIVE_OLDER','').lower()=='true' and not state.get('older_complete'):
+    async def commit(**values):
+        return await asyncio.to_thread(archive.update_state,**values)
+    heartbeat=asyncio.create_task(renew())
+    token=fence.set(check)
+    mark=stage.set('profile')
+    state={}
+    try:
+        state=await asyncio.to_thread(archive.state)
+        if not force and time.time()<state.get('next_sync',0):return
+        free=(await asyncio.to_thread(shutil.disk_usage,Path(archive.path).parent)).free
+        if free < int(os.getenv('MAIL_ARCHIVE_MIN_FREE_BYTES',str(2*1024**3))):
+            await commit(error='storage_low',next_sync=time.time()+60)
+            alert('storage_low')
+            return
+        profile=await main.verify_mailbox(background=True)
+        phase=state.get('phase','recent')
+        stage.set(phase)
+        if phase=='recent':
+            if not state.get('initial_history'):
+                state=await commit(initial_history=profile['historyId'])
+            result=await main.gmail_call('archive_sync_page',f'after:{CUTOFF_MS//1000-1} -in:trash -in:spam',state.get('token',''))
+            more=result['next_page_token']
+            state=await commit(token=more,error=None,failure_count=0,last_success=time.time(),
+                 pages=state.get('pages',0)+1,synced_threads=state.get('synced_threads',0)+result['count'],
+                 phase='recent' if more else 'incremental',next_sync=0,
+                 token_reset=bool(more and state.get('token_reset')),history_id=state['initial_history'])
+        else:
+            result=await main.gmail_call('archive_history_changes',state['history_id'],state.get('token',''))
+            more=result['token']
+            if not more and int(result['history_id'])<int(state['history_id']):
+                raise RuntimeError('history_regression')
+            state=await commit(token=more,error=None,failure_count=0,last_success=time.time(),
+                history_id=state['history_id'] if more else result['history_id'],
+                token_reset=bool(more and state.get('token_reset')),next_sync=0 if more else time.time()+30)
+        if (state.get('phase')=='incremental' and os.getenv('MAIL_ARCHIVE_OLDER','').lower()=='true'
+            and not state.get('older_complete') and time.time()>=state.get('older_next',0)):
+            stage.set('older')
+            try:
                 result=await main.gmail_call('archive_sync_page',f'before:{CUTOFF_MS//1000} -in:trash -in:spam',state.get('older_token',''))
-                await asyncio.to_thread(archive.update_state,older_token=result['next_page_token'],older_pages=state.get('older_pages',0)+1,
-                                        older_complete=not bool(result['next_page_token']),next_sync=time.time()+max(15,int(os.getenv('MAIL_SYNC_OLDER_INTERVAL','30'))))
-        except Exception as exc:
-            code=getattr(getattr(exc,'resp',None),'status',None)
-            if code==404:
-                await asyncio.to_thread(archive.update_state,phase='recent',token='',initial_history='',next_sync=0,error=None)
-            else:
-                try:reasons=[e.get('reason') for e in json.loads(getattr(exc,'content',b'{}')).get('error',{}).get('errors',[])]
-                except Exception:reasons=[]
-                limited=code==429 or (code==403 and any(r in ('rateLimitExceeded','userRateLimitExceeded','quotaExceeded') for r in reasons))
-                failures=previous_failures+1
-                delay=min(900,30*(2**min(failures,5)))
-                try:delay=max(delay,min(3600,int(exc.resp.get('retry-after',0))))
-                except (AttributeError,TypeError,ValueError):pass
-                await asyncio.to_thread(archive.update_state,error='gmail_rate_limited' if limited else type(exc).__name__,
-                                        failure_count=failures,next_sync=time.time()+delay)
-        finally:await asyncio.to_thread(ops.release,'mail-archive-sync',owner)
+                await commit(older_token=result['next_page_token'],older_pages=state.get('older_pages',0)+1,
+                            older_complete=not bool(result['next_page_token']),older_error=None,older_failures=0,
+                            older_next=time.time()+max(15,int(os.getenv('MAIL_SYNC_OLDER_INTERVAL','30'))))
+            except LostLease:raise
+            except Exception as exc:
+                alert('older_sync_failed')
+                await commit(**recovery(state,'older',exc))
+        stage.set('repair')
+        for item in await asyncio.to_thread(archive.failures,True,3):
+            try:
+                await main.gmail_call('archive_retry_one',item['thread_id'])
+            except LostLease:raise
+            except Exception:
+                # Transport failures never count as attempts to decode the message.
+                alert('repair_unavailable')
+                break
+    except LostLease:
+        alert('sync_lease_lost')
+    except Exception as exc:
+        alert('sync_failed')
+        try:
+            await commit(**recovery(state,stage.get(),exc))
+        except LostLease:
+            alert('sync_lease_lost')
+    finally:
+        stage.reset(mark)
+        fence.reset(token)
+        heartbeat.cancel()
+        with suppress(asyncio.CancelledError,Exception):await heartbeat
+        await asyncio.to_thread(ops.release,key,owner)
 
 
 async def loop():
     while True:
+        beat('sync')
         if os.getenv('MAIL_SYNC_ENABLED','').lower()=='true':
             from app.mailboxes import each
             try:await each(tick)
-            except Exception:pass  # Status records safe exception class, never customer contents.
+            except Exception:alert('sync_unavailable')
         await asyncio.sleep(2)

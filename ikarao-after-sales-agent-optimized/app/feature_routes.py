@@ -2,11 +2,12 @@
 from __future__ import annotations
 import asyncio
 import base64
+import errno
 import mimetypes
 import os
 import re
 import secrets
-import shutil
+from app.storage_budget import disk_state, setting
 import time
 import uuid
 from pathlib import Path
@@ -260,6 +261,23 @@ async def composer(draft_id:str,request:Request):
             'tracking_status':s.tracking_status(draft_id)}
 
 
+async def sweep_staged(s=None,limit=100):
+    s=s or await asyncio.to_thread(store)
+    removed=0
+    for row in await asyncio.to_thread(s.stale_uploads,limit):
+        try:
+            async with review.services().draft_create_lock(row['draft_id'],phase='uploads',wait_seconds=0):
+                removed+=int(await asyncio.to_thread(s.expire_upload,row))
+        except HTTPException as exc:
+            if exc.status_code!=409:raise
+    return removed
+
+
+def check_upload_space(folder,incoming=0):
+    if not disk_state(folder,incoming)['upload_allowed']:
+        raise HTTPException(507,detail='服务器存储不足，暂不能上传。')
+
+
 @router.post('/drafts/{draft_id}/uploads')
 async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,max_length=180)):
     if len(draft_id)>128:raise HTTPException(422,detail='无效草稿。')
@@ -269,21 +287,12 @@ async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,ma
     ext=Path(name).suffix.lower()
     allowed={'.jpg','.jpeg','.png','.webp','.gif','.pdf','.xlsx','.xls','.csv','.txt','.mp4','.mov','.webm','.exe','.msi','.dmg','.apk','.zip'}
     if ext not in allowed:raise HTTPException(422,detail='暂不支持这种文件格式。')
-    # Expire abandoned staging files. Sent links retain their full retention period.
-    with s.db() as db:
-        stale=list(db.execute('SELECT id,draft_id,actor FROM uploads WHERE mailbox=? AND attached=0 AND active=0 AND created<? LIMIT 20',
-                              (s.mailbox,time.time()-86400)))
-    for row in stale:
-        try:
-            async with review.services().draft_create_lock(row['draft_id'],phase='uploads',wait_seconds=0):
-                await asyncio.to_thread(delete_private_file,s,row)
-        except HTTPException as exc:
-            if exc.status_code!=409:raise
+    await sweep_staged(s,limit=10)
     with s.db() as db:
         usage=db.execute('SELECT COALESCE(SUM(size),0),COUNT(*) FROM uploads WHERE mailbox=? AND draft_id=? AND (attached=1 OR actor=?)',
                          (s.mailbox,draft_id,uid)).fetchone()
     if usage[1]>=20:raise HTTPException(413,detail='每封最多 20 个附件。')
-    if shutil.disk_usage(s.folder).free<512*1024**2:raise HTTPException(507,detail='服务器存储不足，暂不能上传。')
+    check_upload_space(s.folder)
     identifier=uuid.uuid4().hex;path=s.folder/identifier;size=0
     try:
         with path.open('xb') as file:
@@ -291,6 +300,7 @@ async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,ma
             async for chunk in request.stream():
                 size+=len(chunk)
                 if size+usage[0]>MAX_UPLOAD:raise HTTPException(413,detail='每封上传文件合计最多 50 MB。')
+                check_upload_space(s.folder,len(chunk))
                 file.write(chunk)
         if not size:raise HTTPException(422,detail='文件为空。')
         mime=mimetypes.guess_type(name)[0] or 'application/octet-stream'
@@ -302,10 +312,16 @@ async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,ma
             usage=db.execute('SELECT COALESCE(SUM(size),0),COUNT(*) FROM uploads WHERE mailbox=? AND draft_id=? AND (attached=1 OR actor=?)',
                              (s.mailbox,draft_id,uid)).fetchone()
             if usage[0]+size>MAX_UPLOAD or usage[1]>=20:raise HTTPException(413,detail='附件合计超过 50 MB 或 20 个。')
+            check_upload_space(s.folder)
+            if db.execute('SELECT COALESCE(SUM(size),0) FROM uploads').fetchone()[0]+size > setting('MAIL_UPLOAD_MAX_BYTES',10*1024**3):
+                raise HTTPException(507,detail='附件存储配额已满，请联系管理员。')
             db.execute('INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                        (identifier,s.mailbox,draft_id,uid,name,mime,size,secrets.token_urlsafe(32),time.time(),0,0,time.time()+LINK_SECONDS))
-    except BaseException:
-        path.unlink(missing_ok=True);raise
+    except BaseException as exc:
+        path.unlink(missing_ok=True)
+        if isinstance(exc,OSError) and exc.errno in (errno.ENOSPC,errno.EDQUOT):
+            raise HTTPException(507,detail='服务器存储不足，暂不能上传。') from None
+        raise
     return {'id':identifier,'filename':name,'mime':mime,'size':size,'attached':False}
 
 

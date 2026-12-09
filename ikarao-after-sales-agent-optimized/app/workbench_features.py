@@ -136,16 +136,64 @@ class FeatureStore:
         return row[0] if row else None
 
     def activate_selection(self,draft_id,identifiers,tracking):
+        # Use the exact validity window as a compare-and-swap fence. Already
+        # active links belong to an earlier attempt and must never be revoked.
+        stamp=time.time()
+        receipt={'mailbox':self.mailbox,'draft':draft_id,'links':[],
+                 'until':stamp+LINK_SECONDS,'pixel_until':stamp+90*86400,'pixel':False}
         with self.db() as db:
-            if identifiers is None:
-                db.execute('UPDATE uploads SET active=1,expires=? WHERE mailbox=? AND draft_id=? AND attached=1',
-                           (time.time()+LINK_SECONDS,self.mailbox,draft_id))
-            else:
-                for identifier in identifiers:
-                    db.execute('UPDATE uploads SET active=1,expires=? WHERE mailbox=? AND draft_id=? AND id=?',
-                               (time.time()+LINK_SECONDS,self.mailbox,draft_id,identifier))
-            db.execute('UPDATE tracking SET active=?,expires=? WHERE mailbox=? AND draft_id=?',
-                       (int(tracking),time.time()+90*86400,self.mailbox,draft_id))
+            db.execute('BEGIN IMMEDIATE')
+            selected=None if identifiers is None else set(identifiers)
+            rows=db.execute('SELECT id,attached,active FROM uploads WHERE mailbox=? AND draft_id=?',
+                            (self.mailbox,draft_id)).fetchall()
+            for row in rows:
+                if not (row['attached'] if selected is None else row['id'] in selected):continue
+                if not row['active']:receipt['links'].append(row['id'])
+                db.execute('UPDATE uploads SET active=1,expires=? WHERE mailbox=? AND draft_id=? AND id=?',
+                           (receipt['until'],self.mailbox,draft_id,row['id']))
+            if tracking:
+                row=db.execute('SELECT active FROM tracking WHERE mailbox=? AND draft_id=?',(self.mailbox,draft_id)).fetchone()
+                receipt['pixel']=bool(row and not row['active'])
+                db.execute('UPDATE tracking SET active=1,expires=? WHERE mailbox=? AND draft_id=?',
+                           (receipt['pixel_until'],self.mailbox,draft_id))
+        return receipt
+
+    def deactivate_selection(self,draft_id,identifiers,tracking,receipt=None):
+        if not receipt or (receipt['mailbox'],receipt['draft'])!=(self.mailbox,draft_id):return 0
+        changed=0
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for identifier in receipt['links']:
+                if identifiers is not None and identifier not in identifiers:continue
+                changed+=db.execute('UPDATE uploads SET active=0 WHERE mailbox=? AND draft_id=? AND id=? AND active=1 AND expires=?',
+                                    (self.mailbox,draft_id,identifier,receipt['until'])).rowcount
+            if tracking and receipt['pixel']:
+                changed+=db.execute("UPDATE tracking SET active=0 WHERE mailbox=? AND draft_id=? AND active=1 AND expires=? AND COALESCE(message_id,'')=''",
+                                    (self.mailbox,draft_id,receipt['pixel_until'])).rowcount
+        return changed
+
+    def stale_uploads(self,limit=100):
+        with self.db() as db:
+            return list(db.execute("""SELECT id,draft_id,actor FROM uploads WHERE mailbox=? AND attached=0
+                AND active=0 AND created<? ORDER BY created LIMIT ?""",(self.mailbox,time.time()-48*3600,limit)))
+
+    def expire_upload(self,row):
+        identifier=row['id']
+        if not re.fullmatch('[a-f0-9]{32}',identifier):return False
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            now=time.time()
+            for preview in db.execute('SELECT metadata FROM send_previews WHERE mailbox=? AND draft_id=? AND expires>?',
+                                      (self.mailbox,row['draft_id'],now)):
+                try:
+                    ids=json.loads(preview[0]).get('upload_ids')
+                    if ids is None or not isinstance(ids,list) or identifier in ids:return False
+                except (ValueError,TypeError,AttributeError):return False
+            deleted=db.execute("""DELETE FROM uploads WHERE mailbox=? AND draft_id=? AND id=? AND actor=?
+                                  AND attached=0 AND active=0 AND created<?""",
+                               (self.mailbox,row['draft_id'],identifier,row['actor'],now-48*3600)).rowcount
+        if deleted:(self.folder/identifier).unlink(missing_ok=True)
+        return bool(deleted)
 
     def settings(self, uid):
         with self.db() as db:

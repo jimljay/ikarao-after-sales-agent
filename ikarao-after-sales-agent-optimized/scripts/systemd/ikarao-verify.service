@@ -1,0 +1,17 @@
+[Unit]
+Description=Ikarao isolated SQLite restore drill
+After=local-fs.target docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment=OFFSITE_ARGS=
+EnvironmentFile=/etc/ikarao-backup/paths.conf
+ExecStart=/usr/bin/flock -w 1800 /run/lock/ikarao-maintenance.lock /opt/ikarao-backup/venv/bin/python -B /opt/ikarao-backup/secure_backup.py verify --key /etc/ikarao-backup/key --output ${OUTPUT}
+TimeoutStartSec=3h
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full

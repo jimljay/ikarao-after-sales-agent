@@ -25,7 +25,7 @@ from app.operations import OperationsStore
 from app.simulation import EXAMPLES, SimulateTicketRequest, build_context
 from app.state_store import build_state_store
 from app.version import VERSION
-from app import mailboxes
+from app import mailboxes, stability
 from functools import lru_cache
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -36,8 +36,12 @@ _state_store = None
 _agent_runner = None
 _operations = None
 _mailbox_operations = None
-_gmail_lock = asyncio.Lock()
-_document_lock = asyncio.Lock()
+def transport_lock(lane):
+    loop=asyncio.get_running_loop()
+    if not hasattr(loop,'_gmail_locks'):
+        loop._gmail_locks={}
+    s=get_settings()
+    return loop._gmail_locks.setdefault((s.operations_db_path,s.support_email,lane),asyncio.Lock())
 _wake_worker = asyncio.Event()
 _last_checks: dict = {}
 
@@ -189,28 +193,45 @@ async def generation_slot(kind,target):
     async with draft_create_lock(target,phase=kind,wait_seconds=650,ttl=90):
         async with resource_lease(['generation-slot:'+get_settings().support_email+':'+str(i)
                                   for i in range(3)],wait_seconds=650,ttl=90):
-            yield
+            from app.stability_scope import followup
+            token=followup.set(kind=='followup')
+            try:
+                yield
+            finally:
+                followup.reset(token)
 
 
 async def gmail_call(method: str, *args, **kwargs):
     # The discovery client/httplib2 connection is not thread-safe. Serialize it and
     # finish an in-flight write before releasing the worker lease on shutdown.
-    async with (_document_lock if method=='prepare_document_files' else _gmail_lock):
+    mirror=method in {'archive_sync_page','archive_history_changes','archive_retry_one','archive_profile'}
+    lane='mirror' if mirror else 'document' if method=='prepare_document_files' else 'interactive'
+    async with transport_lock(lane):
         if method in {'create_thread_draft_and_label','label_thread_for_review','update_review_draft','send_review_snapshot',
                       'prepare_manual_supplement','prepare_manual_reply','create_workbench_mail'}:
             await asyncio.to_thread(verify_leases)
         def invoke():
             mailboxes.recheck()
-            fn=getattr(get_gmail_client(),method)
+            client=get_gmail_client()
+            if mirror and isinstance(client,GmailServiceClient) and '_sync_credentials' in vars(client):
+                client=client.sync_reader()
+            fn=getattr(client,'get_profile' if method=='archive_profile' else method)
             if method=='send_review_snapshot':
                 from app.review_mail import send_boundary
                 boundary=send_boundary.get()
                 if boundary is not None:boundary['phase']='adapter'
             try:
-                return fn(*args,**kwargs)
+                value=fn(*args,**kwargs)
+                if method=='read_review_thread':
+                    from app.stability_scope import followup,scope_context
+                    if followup.get():
+                        value=scope_context(value,get_settings().support_email)
+                        if value.get('manual_review_reason'):
+                            raise HTTPException(409,'会话参与人已变更，请先核对收件人。')
+                return value
             except Exception as exc:
                 if getattr(getattr(exc,'resp',None),'status',None)==401 or (type(exc).__name__=='RefreshError' and 'invalid_grant' in str(exc)):
-                    mailboxes.invalidate()
+                    mailboxes.invalidate('revoked' if type(exc).__name__=='RefreshError' else 'temporary')
                     raise HTTPException(503,detail='邮箱授权已失效，请管理员重新授权。',headers={'X-Mailbox-State':'unavailable'}) from None
                 raise
         call = asyncio.create_task(asyncio.to_thread(invoke))
@@ -241,10 +262,10 @@ def require_llm() -> None:
         raise HTTPException(503, detail={"code": "llm_not_configured", "message": "填写 LLM_API_KEY，或使用 mock 模式。"})
 
 
-async def verify_mailbox() -> dict:
-    profile = await gmail_call("get_profile")
+async def verify_mailbox(background=False) -> dict:
+    profile = await gmail_call("archive_profile" if background else "get_profile")
     if str(profile.get("emailAddress", "")).lower() != get_settings().support_email:
-        mailboxes.invalidate()
+        await asyncio.to_thread(mailboxes.invalidate,"mismatch")
         if mailboxes.current.get():
             raise HTTPException(502,detail='实际授权邮箱不匹配，请重新授权。',headers={'X-Mailbox-State':'unavailable'})
         raise RuntimeError("mailbox_mismatch")
@@ -325,7 +346,11 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
         return {'thread_id':thread_id,'action':'needs_manual','reason':'附件未完整读取，请在处理详情核查文件格式、大小和 OCR 配置。'}
     if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
         return ignored
-    result = await get_agent_runner().process_ticket({**ctx, 'reply_language': reply_language, 'requested_language':requested})
+    # Share the rewrite/follow-up capacity across workers. Leave one slot for staff.
+    capacity=2 if stability.background.get() and not workbench_prepare else 3
+    async with resource_lease(['generation-slot:'+get_settings().support_email+':'+str(i)
+                               for i in range(capacity)],wait_seconds=120,ttl=90):
+        result = await get_agent_runner().process_ticket({**ctx, 'reply_language': reply_language, 'requested_language':requested})
     if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
         return ignored
     if result.get('suggested_no_reply'):
@@ -419,10 +444,12 @@ async def scan_unprocessed_inbox(payload: dict | None = None) -> dict:
     results = []
     for thread_id in dict.fromkeys(thread_ids):
         try:
+            if _worker_job.get():stability.beat("worker")
             results.append(await handle_thread(thread_id, dry_run=payload.get("dry_run", True),
                                                auto_payload=payload if automatic else None))
         except Exception as exc:
             # Log exception class only; provider bodies can contain credentials/PII.
+            stability.alert("generation_failed")
             logger.warning("Thread processing failed (%s)", type(exc).__name__)
             results.append({"thread_id": thread_id, "action": "error", **safe_error(exc)})
     failed_ids = [row["thread_id"] for row in results if row["action"] == "error"]
@@ -486,6 +513,7 @@ async def execute_job(job: dict) -> dict:
         payload = job['payload']
         mailboxes.verify_job(payload)
         with mailboxes.job_owner(payload):
+            stability.background.set(False)
             await verify_mailbox()
             row = await handle_thread(payload['thread_id'], workbench_prepare=True,
                                       expected_message_id=payload['message_id'],requested_language=payload.get('reply_language','auto'))
@@ -498,6 +526,16 @@ async def execute_job(job: dict) -> dict:
 
 
 async def run_one_job(selected_id: str='') -> bool:
+    low=not bool(selected_id)
+    token=stability.background.set(low)
+    try:
+        async with stability.pool('jobs',6).slot(low):
+            return await _run_one_job(selected_id)
+    finally:
+        stability.background.reset(token)
+
+
+async def _run_one_job(selected_id: str='') -> bool:
     ops = get_operations()
     if not selected_id and not await asyncio.to_thread(ops.has_due_jobs):
         return False
@@ -566,6 +604,7 @@ async def run_one_job(selected_id: str='') -> bool:
         cancelled = True
         raise
     except Exception as exc:
+        stability.alert("job_failed")
         logger.warning("Job processing failed (%s)", type(exc).__name__)
         if job:
             await asyncio.to_thread(ops.fail, job["id"], owner, safe_error(exc), get_settings().job_max_attempts)
@@ -585,12 +624,14 @@ async def run_one_job(selected_id: str='') -> bool:
 async def worker_loop():
     idle_delay = 3
     while True:
+        stability.beat('worker')
         _wake_worker.clear()
         try:
             if await mailboxes.each(run_one_job):
                 idle_delay = 3
                 continue
         except Exception as exc:
+            stability.alert("queue_unavailable")
             logger.warning("Queue unavailable (%s)", type(exc).__name__)
         try:
             await asyncio.wait_for(_wake_worker.wait(), timeout=idle_delay)
@@ -638,6 +679,7 @@ async def automatic_scan_tick() -> dict | None:
 
 async def automatic_scan_loop():
     while True:
+        stability.beat('scheduler')
         try:
             await mailboxes.each(automatic_scan_tick)
         except Exception as exc:
@@ -652,13 +694,22 @@ async def lifespan(app):
         raise RuntimeError("STATE_BACKEND must be sqlite or firestore")
     if os.getenv("K_SERVICE") and s.state_backend != "firestore":
         raise RuntimeError("Cloud Run requires Firestore for durable jobs; use requirements-cloud.txt")
+    try:
+        await asyncio.wait_for(asyncio.to_thread(stability.warm),15)
+    except Exception:
+        stability.alert('startup_schema_failed')
     worker = asyncio.create_task(worker_loop()) if s.worker_enabled else None
     scheduler = asyncio.create_task(automatic_scan_loop()) if s.worker_enabled else None
     from app.mail_sync import loop as archive_loop
     mirror = asyncio.create_task(archive_loop()) if s.worker_enabled else None
     from app.customer_profiles import loop as profile_loop
     profiles=asyncio.create_task(profile_loop()) if s.worker_enabled else None
+    maintenance=asyncio.create_task(stability.maintenance()) if s.worker_enabled and s.state_backend=='sqlite' else None
+    stability.watch(worker=worker,scheduler=scheduler,sync=mirror,profiles=profiles,maintenance=maintenance)
     yield
+    if maintenance:
+        maintenance.cancel()
+        with contextlib.suppress(asyncio.CancelledError):await maintenance
     from app.feature_routes import tasks as feature_tasks
     for task in list(feature_tasks):task.cancel()
     if feature_tasks:await asyncio.gather(*list(feature_tasks),return_exceptions=True)
@@ -770,6 +821,13 @@ class HealthResponse(BaseModel):
 @app.get("/", include_in_schema=False)
 async def home():
     return RedirectResponse("/workbench")
+
+
+@app.get('/ready',include_in_schema=False)
+async def ready():
+    result=await stability.readiness()
+    return JSONResponse(result,status_code=200 if result['status']=='ready' else 503,
+                        headers={'Cache-Control':'no-store'})
 
 
 @app.get("/healthz", tags=["1 · 服务状态"], response_model=HealthResponse, summary="检查服务和配置（不调用外部服务）")

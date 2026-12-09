@@ -52,6 +52,15 @@ def base():
 
 def init():
     users = review.users()
+    _initialize(users)
+    return users
+
+
+from app.stability_schema import once
+
+
+@once
+def _initialize(users):
     with users.connection() as db:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS mailboxes(
@@ -88,7 +97,7 @@ def all_boxes():
 
 
 def save(db, b, actor, action):
-    fields = ('channel','sender_name','default_signature','enabled','member_ids','timer_commit','timer_snapshot')
+    fields = ('channel','sender_name','default_signature','enabled','member_ids','timer_commit','timer_snapshot','auth_state')
     b['revision'] += 1
     db.execute("""INSERT INTO mailboxes VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         config=excluded.config,revision=excluded.revision,grant_enc=excluded.grant_enc,invalid=excluded.invalid""",
@@ -211,14 +220,16 @@ def recheck():
                 raise HTTPException(403,'起草人已失去该邮箱权限。')
 
 
-def invalidate():
+def invalidate(reason="revoked"):
     c=current.get()
     if c:
         with init().connection() as db:
             db.execute('BEGIN IMMEDIATE')
             b=load(db,c.box['id'])
             if b['revision']==c.box['revision']:
-                b['invalid']=True
+                from app.stability import alert
+                alert('auth_'+reason)
+                b.update(invalid=True,auth_state=reason)
                 save(db,b,{'id':'system','username':'system'},'mailbox_auth_failed')
 
 
@@ -235,7 +246,7 @@ def public(b,admin):
     except HTTPException:
         status='reauth_required' if b['enabled'] else 'disabled'
     timer=recover_timer(b)
-    return dict(**data,is_default=b['id']=='default',status=status,available=status=='connected',
+    return dict(**data,auth_state=b.get('auth_state','unverified') if b['invalid'] else status,is_default=b['id']=='default',status=status,available=status=='connected',
                 auto_draft=bool(timer['enabled']),reply_language=timer.get('reply_language','auto'))
 
 
@@ -478,7 +489,7 @@ async def finish(payload:Callback,request:Request):
                 original['member_ids']=[r[0] for r in db.execute("SELECT id FROM users WHERE active=1 AND role='staff'")]
                 save(db,original,a,'mailbox_legacy_members')
             b=dict(legacy(),id=uuid.uuid4().hex,email=email,channel='Gmail',member_ids=[])
-        b.update(grant_enc=crypt(b,token),invalid=False)
+        b.update(grant_enc=crypt(b,token),invalid=False,auth_state='connected')
         save(db,b,a,'mailbox_reauthorize' if row['box'] else 'mailbox_add')
     return {'ok':True}
 
@@ -488,18 +499,34 @@ async def each(operation):
     if base().state_backend!='sqlite':
         return await operation()
     rows=await asyncio.to_thread(all_boxes)
-    worked=False
-    for b in rows:
+    def prepare(b):
+        if not b['enabled'] or b['invalid']:return None
+        check(b,None,'','admin')
+        recover_timer(b)
+        return bind(b)
+
+    async def one(binding):
+        from app.stability import alert
+        if binding is None:return False
+        if isinstance(binding,Exception):
+            alert('mailbox_setup_failed')
+            return False
+        token=current.set(binding)
         try:
-            check(b,None,'','admin')
-            await asyncio.to_thread(recover_timer,b)
-            token=current.set(bind(b))
-            try:
-                worked=bool(await operation()) or worked
-            finally:
-                current.reset(token)
+            return bool(await operation())
         except Exception as error:
+            alert('mailbox_worker_failed')
             review.logger.warning('Mailbox background operation failed (%s)',type(error).__name__)
+            return False
+        finally:
+            current.reset(token)
+
+    worked=False
+    for i in range(0,len(rows),4):
+        # Launch in directory order after parallel local setup, without waiting
+        # for one inbox's network calls or generation before starting the next.
+        bindings=await asyncio.gather(*(asyncio.to_thread(prepare,b) for b in rows[i:i+4]),return_exceptions=True)
+        worked=any(await asyncio.gather(*(one(b) for b in bindings))) or worked
     return worked
 
 
@@ -551,3 +578,61 @@ def job_owner(payload):
         yield
     finally:
         current.reset(token)
+
+
+class HealthCheck(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    revision:int=Field(ge=0)
+
+
+@router.post('/{key}/recheck',dependencies=[Depends(review.access)])
+async def recheck_identity(key:str,payload:HealthCheck,request:Request):
+    actor,sid=administrator(request)
+    from app import main,stability
+    def read(db):
+        check_actor(db,actor['id'],sid,admin=True)
+        b=load(db,key)
+        if b['revision']!=payload.revision or not b['enabled'] or not b['invalid']:
+            raise HTTPException(409,'邮箱状态已改变，请重新加载。')
+        if key=='default' and b['email']!=base().support_email.lower():
+            raise HTTPException(409,'原邮箱与服务器配置不匹配。')
+        return b
+    def verify():
+        with init().connection() as db:
+            b=read(db)
+        client=main.build_gmail(bind(b).settings)
+        return str(client.get_profile().get('emailAddress','')).lower()==b['email'].lower()
+    try:
+        valid=await asyncio.wait_for(asyncio.to_thread(verify),15)
+    except HTTPException:raise
+    except Exception:
+        stability.alert('auth_recheck_failed')
+        raise HTTPException(503,'暂时不能核实原邮箱，原状态不变。') from None
+    if not valid:
+        raise HTTPException(409,'实际授权邮箱不匹配，未恢复。')
+    def finish():
+        with init().connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            b=read(db)
+            b.update(invalid=False,auth_state='connected')
+            save(db,b,actor,'mailbox_identity_recovered')
+        if key=='default':main._gmail_client=None
+        return dict(ok=True,revision=b['revision'])
+    return await asyncio.to_thread(finish)
+
+
+@router.get('/stability/status',dependencies=[Depends(review.access)])
+async def diagnostics(request:Request,offset:int=0):
+    administrator(request)
+    from app import stability,mail_sync
+    from app.mail_archive import MailArchive
+    def collect():
+        rows=[]
+        path=mail_sync.store().path
+        for box in all_boxes():
+            mirror=MailArchive(path,box['email'])
+            state=mirror.state()
+            rows.append(dict(id=box['id'],failures=mirror.failures(offset=max(0,offset)),
+                sync={k:state.get(k) for k in ('last_success','error','older_error','recovery_required','failure_count')}))
+        return dict(alerts=stability.alerts(),mailboxes=rows)
+    return await asyncio.to_thread(collect)

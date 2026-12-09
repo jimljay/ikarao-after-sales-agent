@@ -29,11 +29,11 @@ def included(path: Path) -> bool:
         return True
     if name in ("Dockerfile", ".gitignore", ".dockerignore", ".gcloudignore"):
         return True
-    return path.suffix in {".py", ".md", ".json", ".txt", ".sh", ".command", ".html", ".css", ".js", ".cjs", ".csv", ".yml", ".yaml", ".swift"}
+    return path.suffix in {".py", ".md", ".json", ".txt", ".sh", ".command", ".html", ".css", ".js", ".cjs", ".csv", ".yml", ".yaml", ".swift", ".service", ".timer"}
 
 
 def build(output: Path | None = None) -> Path:
-    output = output or ROOT.parent / "ikarao-after-sales-agent-v1.7.8-optimized.zip"
+    output = output or ROOT.parent / "ikarao-after-sales-agent-v1.8.0-optimized.zip"
     files = sorted(path for path in ROOT.rglob("*") if included(path))
     manifest = []
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
