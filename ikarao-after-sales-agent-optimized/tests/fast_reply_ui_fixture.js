@@ -72,7 +72,10 @@ function bootFastInbox(){
       if(entry.rewrite&&(entry.rewrite.body===body.body||body.reviewed_preview_id==='a'.repeat(32)))entry.flags={...entry.flags,support_plan:entry.rewrite.support_plan};
       entry.body=body.body;result=draft(entry);
     }
-    else if(route==='/review/threads/'+tid)result=entry.thread;
+    else if(route==='/review/threads/'+tid){
+      const mid=url.searchParams.get('message_id');
+      result=mid?{...entry.thread,selected_message_id:mid,selected_message:entry.thread.turns.find(t=>t.id===mid),reply_state:entry.state||'pending'}:entry.thread;
+    }
     else throw Error('Unexpected synthetic route '+route);
     fx.calls.push({path:route,method,body});const key=method+' '+route;
     if(fx.holds.has(key))await new Promise(resolve=>fx.waiters.set(key,resolve));

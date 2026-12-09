@@ -53,6 +53,13 @@ def intercept(route):
         ordered=rows[::-1] if q.get('sort') in ('oldest','waiting') else rows
         result=dict(threads=ordered[start:start+100],total=len(rows),next_page_token='' if start else '900:case100',
                     sync=dict(phase='incremental',older_archive='in_progress'))
+    elif path.startswith('/review/threads/') and 'message_id' in parse_qs(u.query):
+        tid=path.split('/')[3]
+        r=next(row for row in rows if row['id']==tid)
+        mid=r['latest_customer_message_id']
+        assert parse_qs(u.query)['message_id']==[mid]
+        turn=dict(id=mid,sender=r['customer'],body=r['subject'])
+        result=dict(**r,mailbox_id='default',selected_message_id=mid,selected_message=turn,turns=[turn])
     elif path.endswith('/prepare-reply'):
         tid=path.split('/')[3]
         opened.append(tid)

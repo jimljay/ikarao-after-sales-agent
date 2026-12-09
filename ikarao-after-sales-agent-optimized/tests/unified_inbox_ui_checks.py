@@ -45,6 +45,11 @@ with ExitStack() as stack:
     traffic=[]
     hold_priority=False
     held_priority=[]
+    original_mode=None
+    held_original=[]
+    decision_error=None
+    check_reminder=False
+    decisions=[]
     held_order=[]
     delay_oldest=False
     visible_mid='incoming'
@@ -97,9 +102,29 @@ with ExitStack() as stack:
             value=dict(channels=[dict(id='official',mailbox=box['email'],available=True,can_compose=True,can_send=True)])
         elif path=='/review/automation':
             value=dict(enabled=False,ready=True)
+        elif path.startswith('/review/threads/') and url.query and 'message_id' in parse_qs(url.query):
+            assert parse_qs(url.query)['message_id']==['incoming']
+            reply=pool.submit(actor.get,path+'?'+url.query,headers=fixture.h(box)).result(timeout=5)
+            if original_mode=='hold' and key==primary['id']:
+                held_original.append((route,reply))
+                return
+            if original_mode=='error' and key==primary['id']:
+                return route.fulfill(status=503,json={'detail':'模拟读取失败'})
+            return route.fulfill(status=reply.status_code,json=reply.json())
+        elif path.endswith('/disposition'):
+            decisions.append((key,path,req.post_data_json['action']))
+            if decision_error:
+                return route.fulfill(status=409,headers={'X-Reply-State':decision_error},json={'detail':'当前状态已变更'})
+            reply=pool.submit(actor.put,path,headers=fixture.h(box),json=req.post_data_json).result(timeout=5)
+            return route.fulfill(status=reply.status_code,json=reply.json())
         elif path.endswith('/prepare-reply'):
+            assert req.post_data_json.get('message_id')=='incoming'
             prepare_languages.append(req.post_data_json.get('reply_language'))
             tid=path.split('/')[-2]
+            if check_reminder and tid=='next':
+                reply=pool.submit(actor.post,path,headers=fixture.h(box),json=req.post_data_json).result(timeout=5)
+                assert reply.json()['reason']=='trailing_notification' and reply.json()['job_id'] is None
+                return route.fulfill(status=reply.status_code,json=reply.json())
             who=name.lower()+'@example.test'
             value=dict(status='ready',draft=dict(id='same-draft',thread_id=tid,revision='r1',thread_revision='t1',
                 customer_language='nl' if box['id']==second['id'] else 'en',target_reply_language='en',
@@ -291,6 +316,75 @@ with ExitStack() as stack:
     row(0).click()
     until("document.querySelector('#editor').value==='Hello Jamie'")
     print('PASS Late reply to priority detail cannot overwrite another mailbox with identical thread and message IDs')
+    # A cached or freshly verified draft cannot authorize a disposition before the original is read.
+    skip=page.locator('#skip-reply')
+    original=page.locator('#thread-messages > article .email-body')
+    original_mode='hold'
+    row(1).click()
+    until("document.querySelector('#editor').value==='Hello Alex'")
+    assert skip.is_disabled() and '正在读取原邮件' in page.inner_text('#thread-messages')
+    page.evaluate("document.getElementById('skip-reply').onclick()")
+    assert not decisions and not page.is_visible('#cancel-skip')
+    row(0).click()
+    until("document.querySelector('#editor').value==='Hello Jamie'&&!document.querySelector('#skip-reply').disabled")
+    assert original.inner_text()=='Thank you, the issue is resolved.'
+    assert len(held_original)==1
+    delayed,detail=held_original.pop()
+    delayed.fulfill(status=detail.status_code,json=detail.json())
+    page.wait_for_timeout(60)
+    assert original.inner_text()=='Thank you, the issue is resolved.' and not decisions
+    original_mode='error'
+    row(1).click()
+    until("document.querySelector('#editor').value==='Hello Alex'&&!!document.querySelector('#retry-original')")
+    assert skip.is_disabled()
+    page.fill('#editor','Retain manual review')
+    page.set_input_files('#upload-input',dict(name='mock.txt',mimeType='text/plain',buffer=b'test'))
+    attachment.wait_for()
+    original_mode=None
+    starts=len(prepare_languages)
+    page.click('#retry-original')
+    until("!document.querySelector('#skip-reply').disabled")
+    assert original.inner_text()=='The adapter is smoking.' and len(prepare_languages)==starts
+    assert page.input_value('#editor')=='Retain manual review' and attachment.is_visible()
+    page.click('[data-upload-remove="local-attachment"]')
+    attachment.wait_for(state='detached')
+    page.fill('#editor','Hello Alex')
+    for state,label in [('newer_customer_message','新的客户来信'),('already_replied','客服已回复')]:
+        decision_error=state
+        skip.click()
+        page.get_by_role('button',name='确认不回复',exact=True).click()
+        until("document.getElementById('skip-reply').disabled && document.getElementById('thread-messages').textContent.includes("+repr(label)+")")
+        assert decisions[-1]==(primary['id'],'/review/threads/collision/messages/incoming/disposition','no_reply')
+        assert original.inner_text()=='The adapter is smoking.' and page.input_value('#editor')=='Hello Alex'
+        decision_error=None
+        row(0).click()
+        until("document.querySelector('#editor').value==='Hello Jamie'")
+        if state=='newer_customer_message':
+            row(1).click()
+            until("document.querySelector('#editor').value==='Hello Alex'&&!document.querySelector('#skip-reply').disabled")
+    assert len(decisions)==2
+    print('PASS Exact original GET, held/failed original blocks disposition, same-target retry preserves text and upload, distinct newer/replied conflicts')
+    archive,mixed=fixture.seed(primary,'next',CUTOFF_MS)
+    mixed['turns'][0]['body']='Synthetic customer asks about a microphone cable.'
+    mixed['turns'].append(dict(id='reminder',sender='reminders@mailsuite.com',body='Automatic tracking reminder.',received_ms=CUTOFF_MS+1))
+    archive.save(mixed,dict(latest_customer_message_id='incoming',reply_state='pending',customer='customer@example.test'),[])
+    check_reminder=True
+    page.locator('#draft-list [data-id=next]').click()
+    until("selected?.thread_id==='next'&&!selected.fromList&&!document.querySelector('#skip-reply').disabled")
+    assert original.inner_text()=='Synthetic customer asks about a microphone cable.'
+    assert 'Automatic tracking reminder.' in page.locator('.history-messages').text_content()
+    skip.click()
+    page.get_by_role('button',name='确认不回复',exact=True).click()
+    until("!document.querySelector('#draft-list [data-id=next]')&&!!document.querySelector('.undo-disposition')")
+    assert decisions[-1]==(primary['id'],'/review/threads/next/messages/incoming/disposition','no_reply')
+    assert archive.search('no_reply')['total']==1
+    page.locator('.undo-disposition').click()
+    until("!!document.querySelector('#draft-list [data-id=next]')&&!paging")
+    assert archive.search('no_reply')['total']==0 and decisions[-1][-1]=='undo'
+    row(0).click()
+    until("document.getElementById('editor').value==='Hello Jamie'")
+    check_reminder=False
+    print('PASS Actual scoped GET, paused prepare and disposition/undo bind the customer original preceding a tracking reminder')
     hold=True
     row(1).click()
     until("document.querySelector('#reply-from').textContent.includes("+repr(primary['email'])+")")

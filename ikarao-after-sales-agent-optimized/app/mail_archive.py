@@ -286,11 +286,15 @@ class MailArchive:
             db.execute('DELETE FROM mail_threads WHERE mailbox=? AND id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_raw WHERE mailbox=? AND id=?',(self.mailbox,tid))
-    def get(self, tid):
+    def get(self, tid, *, include_state=False):
         with self.connection() as db:
             row=db.execute('SELECT snapshot,summary,state FROM mail_threads WHERE mailbox=? AND id=?',(self.mailbox,tid)).fetchone()
         if not row:return None
         value=json.loads(zlib.decompress(row['snapshot']))
+        if include_state:
+            summary=json.loads(row['summary'])
+            value.update(reply_state=row['state'], latest_customer_message_id=summary.get('latest_customer_message_id'),
+                         last_reply_message_id=summary.get('last_reply_message_id'))
         if row['state']=='no_reply':
             value.update(reply_state='no_reply',disposition=json.loads(row['summary'])['disposition'])
         return value

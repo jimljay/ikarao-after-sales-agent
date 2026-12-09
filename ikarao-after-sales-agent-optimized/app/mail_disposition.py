@@ -30,21 +30,24 @@ def set_status(archive,view,mid,active,user,expected=None):
     tid=view['thread_id'];box=archive.mailbox
     with archive.connection() as db:
         db.execute('BEGIN IMMEDIATE')
+        from app.mailboxes import recheck
+        recheck()
         old=current(db,box,tid,mid)
         stored=db.execute('SELECT summary FROM mail_threads WHERE mailbox=? AND id=?',(box,tid)).fetchone()
         summary=json.loads(stored[0]) if stored else {}
         if active and not stored:
             # A search result can be selected before its first mirror sync.
             # Write the decision now; the next normal sync projects the row.
-            latest=(view.get('turns') or [{}])[-1]
+            latest=view.get('selected_message') or (view.get('turns') or [{}])[-1]
             summary={'subject':view.get('subject',''),'sender':latest.get('sender') or latest.get('from',''),
                      'customer':latest.get('sender') or latest.get('from',''),'latest_customer_message_id':latest.get('id'),
                      'received_ms':latest.get('received_ms',0)}
         selected=summary.get('latest_customer_message_id') or (view.get('turns') or [{}])[-1].get('id')
+        if active:
+            from app.selected_inbound import require_pending
+            require_pending({'latest_customer_message_id':selected,'reply_state':summary.get('reply_state','pending')},mid)
         if old and old['active']==active:
             return old
-        if active and (selected!=mid or summary.get('reply_state','pending') not in {'pending','no_reply'}):
-            raise ValueError('来信已有变化，请核对当前邮件。')
         rev=old['revision'] if old else 0
         if expected is not None and expected!=rev:
             raise ValueError('邮件处置已变化，请刷新后重新选择。')

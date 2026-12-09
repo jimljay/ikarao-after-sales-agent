@@ -106,6 +106,10 @@ function cancelSkip(){
 $('cancel-skip').onclick=cancelSkip;
 const needsVerification=()=>!!(selected?.verifying||selected?.localReply&&selected.savedSnapshot&&!savedAlternative);
 const editorLocked=()=>busy||needsVerification()||uploading||removing||!!savePromise||!!dispositionBusy||deliveryLocked()||!!selected?.stale;
+function originalReady(target){
+  return currentOriginal(target)&&!!target.detail&&!target.conflict&&
+    selected?.thread_id===target.thread_id&&latestMessageId(selected)===target.message_id&&!selected.stale;
+}
 updateSend=()=>{
   originalUpdateSend();renderDelivery();renderPersonalTail();
   $('editor').readOnly=busy||!!selected?.verifying;
@@ -127,7 +131,7 @@ updateSend=()=>{
   $('supplement-reply').disabled=busy||waiting;
   const canSkip=!demo&&!!selected&&selected.thread_id===pendingThreadId&&!!latestMessageId(selected)&&!selected.manual_supplement;
   $('skip-reply').classList.toggle('hidden',!canSkip);
-  $('skip-reply').disabled=!canSkip||editorLocked()||bindingDraft;
+  $('skip-reply').disabled=!canSkip||!originalReady(pendingOriginal)||editorLocked()||bindingDraft;
   for(const button of document.querySelectorAll('[data-restore-reply],.undo-disposition'))button.disabled=dispositionBusy;
 };
 cleanToLeave=async(waitForSave=true)=>{
@@ -172,6 +176,7 @@ async function changeDisposition(target,action){
   if(isUnified()&&!liveBox(box))return notify('原邮箱不可用，请刷新后核对。');
   if(!thread||!message)return;
   const epoch=opening,originalTab=tab,mark=action==='no_reply';
+  if(mark&&!originalReady(target))return;
   const mutation={};dispositionBusy=mutation;updateSend();
   try{
     const payload={action};if(Number.isInteger(target.revision))payload.revision=target.revision;
@@ -208,15 +213,18 @@ async function changeDisposition(target,action){
     if(!selected&&opening===emptyEpoch&&tab===originalTab&&tab==='drafts'){
       const first=visibleRows()[0];if(first)void openRow(first.thread_id||first.id,first);
     }
-  }catch(e){notify((mark?'标记失败：':'恢复失败：')+e.message)}
+  }catch(e){
+    if(mark&&blockOriginal(target,e.replyState)){
+      cancelSkip();paintThreadMessages(selected);notify(originalConflictText[e.replyState]);
+      void load(false,false,true);
+    }else notify((mark?'标记失败：':'恢复失败：')+e.message);
+  }
   finally{if(dispositionBusy===mutation)dispositionBusy=false;updateSend()}
 }
 $('skip-reply').onclick=()=>{
-  if(!selected||selected.thread_id!==pendingThreadId||editorLocked())return;
-  const thread=selected.thread_id,message=latestMessageId(selected);
-  if(!message)return;
-  if(skipTarget?.thread_id!==thread||skipTarget?.message_id!==message){
-    cancelSkip();skipTarget={thread_id:thread,message_id:message};
+  if(!originalReady(pendingOriginal)||editorLocked()||bindingDraft)return;
+  if(skipTarget!==pendingOriginal){
+    cancelSkip();skipTarget=pendingOriginal;
     $('skip-reply').textContent='确认不回复';$('cancel-skip').classList.remove('hidden');
     skipTimer=setTimeout(cancelSkip,10000);return;
   }
@@ -2156,6 +2164,7 @@ syncVisibleRows=async()=>{
     const changed=latestMessageId(view)&&current.latest_customer_message_id&&latestMessageId(view)!==current.latest_customer_message_id;
     const ignored=current.disposition?.active||current.reply_state==='no_reply';
     if(ignored||changed||current.reply_state==='notice'||(current.reply_state==='replied'&&!view.manual_supplement)){
+      if(currentOriginal(pendingOriginal)&&blockOriginal(pendingOriginal,changed?'newer_customer_message':current.reply_state==='replied'?'already_replied':'not_replyable'))paintThreadMessages(view);
       if(view.localReply&&!view.stale){++opening;$('drafting-indicator').classList.add('hidden')}
       view.stale=true;view.noReplyConflict=!!ignored;view.listConflict=!ignored;
       detailCache.delete('drafts:'+view.thread_id);detailCache.delete('saved-snapshot:'+view.thread_id);
@@ -2222,7 +2231,10 @@ applyUnifiedFilters=async()=>{
 };
 openRow=async function(id,rowHint=null,afterMissing=false){
   if(busy||navigating||uploading||removing||savePromise||dispositionBusy)return;
-  const target=rowHint||rows.find(row=>(row.thread_id||row.id)===id);
+  const listed=rowHint||rows.find(row=>(row.thread_id||row.id)===id);
+  // Visible-row synchronization may update the backing list during the mailbox check.
+  const target=listed?{...listed}:null;
+  rowHint=target;
   if(isUnified()){
     const ticket=++selectionVersion;
     if(!target||target.thread_id!==id||!await bindReplyMailbox(target,ticket)||ticket!==selectionVersion)return;

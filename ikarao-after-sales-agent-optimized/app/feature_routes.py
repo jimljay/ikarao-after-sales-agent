@@ -123,11 +123,11 @@ async def change_disposition(thread_id:str,message_id:str,payload:MessageDisposi
     async with main.draft_create_lock(thread_id):
         view={'thread_id':thread_id}
         if active:
-            view=await asyncio.to_thread(archive.get,thread_id) or await review.gmail('read_review_thread',thread_id)
-            last=(view.get('turns') or [{}])[-1]
-            if (view.get('thread_id')!=thread_id or last.get('id')!=message_id
-                    or not _customer_email(last,main.get_settings().support_email)):
-                raise HTTPException(409,detail='请选择当前可回复的客户来信。')
+            from app.selected_inbound import pending_selection, conflict
+            view=await asyncio.to_thread(archive.get,thread_id,include_state=True) or await review.gmail('read_review_thread',thread_id)
+            view=pending_selection(view,archive.mailbox,thread_id,message_id)
+            if not _customer_email(view['selected_message'],archive.mailbox):
+                raise conflict('not_replyable')
         try:
             result=await asyncio.to_thread(mail_disposition.set_status,archive,view,message_id,active,request.state.actor,payload.revision)
         except ValueError as ex:

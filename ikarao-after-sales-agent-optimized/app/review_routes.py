@@ -1257,8 +1257,12 @@ async def visible_threads(payload:VisibleThreads):
     return await asyncio.to_thread(store().visible,list(dict.fromkeys(payload.thread_ids)))
 
 
+class PrepareSelected(AutoDraftConsent):
+    message_id:str|None=Field(default=None,min_length=1,max_length=128)
+
+
 @api.post('/threads/{thread_id}/prepare-reply')
-async def prepare_reply(thread_id: str, payload: AutoDraftConsent):
+async def prepare_reply(thread_id: str, payload: PrepareSelected):
     if not thread_id.strip() or len(thread_id) > 128:
         raise HTTPException(422, detail='无效邮件线程。')
     main = services()
@@ -1266,14 +1270,45 @@ async def prepare_reply(thread_id: str, payload: AutoDraftConsent):
     from app.quick_reply import first_reply
     from app.customer_profiles import _customer_email
     local=mirror()
-    view = await asyncio.to_thread(local.get,thread_id)
+    selected_id=getattr(payload,'message_id',None)
+    def local_view():
+        return local.get(thread_id,include_state=True) if selected_id else local.get(thread_id)
+    view = await asyncio.to_thread(local_view)
     cold=view is None
     if cold:
         view=await gmail('read_review_thread',thread_id)
     def ignored(snapshot):
         return {'status':'no_reply','thread':snapshot,'disposition':snapshot['disposition'],'job_id':None}
+    def check_selection(snapshot):
+        from app.selected_inbound import pending_selection
+        from app.mailboxes import recheck
+        selected=pending_selection(snapshot,main.get_settings().support_email,thread_id,selected_id)
+        recheck()
+        decision=selected.get('disposition')
+        if cold and not decision:
+            from app.mail_disposition import current
+            with local.connection() as db:
+                decision=current(db,local.mailbox,thread_id,selected_id)
+        trailing=selected['turns'][-1].get('id')!=selected_id
+        if trailing:
+            # Only this read-only presentation is shortened. The full archived
+            # timeline and Gmail thread revision retain the notification.
+            index=next(i for i,t in enumerate(selected['turns']) if t.get('id')==selected_id)
+            selected={**selected,'turns':selected['turns'][:index+1],
+                      'subject':selected['selected_message'].get('subject') or selected.get('subject',''),
+                      'latest_rfc_id':'','latest_message_id':selected_id}
+        if decision and decision['active']:
+            return ignored({**selected,'reply_state':'no_reply','disposition':decision})
+        if trailing:
+            return {'status':'paused','reason':'trailing_notification','thread':selected,'job_id':None}
+    if selected_id:
+        limited=await asyncio.to_thread(check_selection,view)
+        if limited:
+            return limited
     def current_disposition():
-        newest=local.get(thread_id)
+        newest=local_view()
+        if selected_id and newest and (limited:=check_selection(newest)):
+            return limited
         if newest and ((newest.get('turns') or [{}])[-1].get('id')!=(view.get('turns') or [{}])[-1].get('id')):
             raise HTTPException(409,detail='该线程已收到新来信，请刷新后再处理。')
         if newest and newest.get('reply_state')=='no_reply':
@@ -1370,9 +1405,20 @@ async def change_thread_priority(thread_id:str,payload:PriorityEdit,request:Requ
 
 
 @api.get('/threads/{thread_id}')
-async def thread(thread_id: str):
+async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=1,max_length=128)]=None):
     from app.mail_sync import store
     mirror=store()
+    if message_id is not None:
+        from app.selected_inbound import select
+        from app.mailboxes import current, recheck
+        from app.workbench_channels import attributes
+        value=await asyncio.to_thread(mirror.get,thread_id,include_state=True)
+        if value is None:
+            value=await gmail('read_review_thread',thread_id)
+        selected=select(with_display_fields(value),mirror.mailbox,thread_id,message_id)
+        binding=current.get()
+        await asyncio.to_thread(recheck)
+        return {**selected,**attributes(selected),'mailbox_id':binding.box['id'] if binding else 'default'}
     value=await asyncio.to_thread(mirror.get,thread_id)
     if not value:
         fetched=await gmail('read_archived_thread',thread_id)

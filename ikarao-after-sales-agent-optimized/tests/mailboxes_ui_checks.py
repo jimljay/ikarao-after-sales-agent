@@ -85,6 +85,10 @@ def intercept(route):
     elif path == '/review/mailbox':
         result = dict(threads=[dict(id='same', thread_id='same',latest_customer_message_id='m',subject='产品使用咨询 · '+key,
                                     customer='customer@example.test',reply_state='pending',has_agent_draft=True)],total=1,next_page_token='')
+    elif path == '/review/threads/same':
+        turn=dict(id='m',sender='customer@example.test',body='Can I use two microphones together?')
+        result=dict(mailbox_id=key,thread_id='same',selected_message_id='m',selected_message=turn,turns=[turn],
+                    latest_customer_message_id='m',reply_state='pending')
     elif path.endswith('/prepare-reply'):
         result = dict(status='ready',draft=dict(id='draft',thread_id='same',revision='r1',thread_revision='v1',latest_customer_message_id='m',
                       to='customer@example.test',subject='产品使用咨询 · '+key,body='Reply from '+key,

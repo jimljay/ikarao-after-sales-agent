@@ -71,6 +71,10 @@ def intercept(route):
     elif path=='/review/mailbox':
         result=dict(threads=[dict(id='a',thread_id='a',latest_customer_message_id='m',subject='Connecting a second microphone',
              customer='customer@example.test',reply_state='pending',has_agent_draft=True)],total=1,next_page_token='')
+    elif path=='/review/threads/a':
+        turn=dict(id='m',sender='customer@example.test',body='Can I use two microphones together on my Break X1?')
+        result=dict(mailbox_id=req.headers.get('x-mailbox-id'),thread_id='a',latest_customer_message_id='m',
+                    selected_message_id='m',selected_message=turn,turns=[turn],reply_state='pending')
     elif path.endswith('/prepare-reply'):
         result=dict(status='ready',draft=dict(id='d',thread_id='a',revision='1',thread_revision='r',latest_customer_message_id='m',
             to='customer@example.test',subject='Connecting a second microphone',body='Thank you for your message.',

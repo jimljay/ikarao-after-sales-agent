@@ -677,12 +677,76 @@ function renderList(){
   document.querySelectorAll('#draft-list [data-id]').forEach(b=>b.onclick=()=>{const row=visible.find(item=>rowKey(item)===b.dataset.key);if(row)return openRow(b.dataset.id,row)});
   $('draft-count').textContent=visible.length;updatePager();
 }
+let pendingOriginal=null;
+function currentOriginal(target){
+  return !!target&&target===pendingOriginal&&target.tab===tab&&target.inboxEpoch===inboxEpoch&&
+    target.thread_id===pendingThreadId&&target.thread_id===selected?.thread_id&&
+    (target.originalBox===inbox||boxEqual(target.originalBox,inbox));
+}
+const originalConflictText={
+  newer_customer_message:'该会话已有新的客户来信，请从列表打开新来信。',
+  already_replied:'客服已回复这封来信，可在已回复中核对。',
+  not_replyable:'所选来信已不在待回复队列，请刷新列表核对。'
+};
+function blockOriginal(target,reason){
+  if(!currentOriginal(target)||!Object.hasOwn(originalConflictText,reason))return false;
+  target.conflict=reason;
+  if(selected?.thread_id===target.thread_id){selected.stale=true;selected.listConflict=true}
+  return true;
+}
+async function readOriginal(target){
+  if(!currentOriginal(target)||target.loading)return;
+  target.loading=true;target.error='';
+  paintThreadMessages(selected);updateSend();
+  try{
+    const detail=await api('/review/threads/'+encodeURIComponent(target.thread_id)+'?message_id='+encodeURIComponent(target.message_id),'GET',undefined,target.originalBox);
+    if(!currentOriginal(target))return;
+    const turn=detail.selected_message;
+    if((target.originalBox&&detail.mailbox_id!==target.originalBox.id)||detail.thread_id!==target.thread_id||detail.selected_message_id!==target.message_id||turn?.id!==target.message_id||
+        turn.is_support||turn.role==='support'||turn.is_draft||turn.role==='draft')
+      throw Error('返回的原文与所选来信不一致。');
+    target.detail=detail;
+    if(detail.latest_customer_message_id!==target.message_id)blockOriginal(target,'newer_customer_message');
+    else if(detail.reply_state!=='pending')blockOriginal(target,detail.reply_state==='replied'?'already_replied':'not_replyable');
+  }catch(e){
+    if(currentOriginal(target)){target.error=e.message;blockOriginal(target,e.replyState)}
+  }finally{
+    target.loading=false;
+    if(currentOriginal(target)&&selected){
+      paintThreadMessages(selected);updateIncomingReadings(selected);updateSend();
+    }
+  }
+}
 function showThread(view){
   const notice=view.reply_state==='notice';
   $('conversation-label').textContent=notice?'系统通知':'客户对话';
   $('customer-profile-panel').classList.toggle('hidden',notice||!!view.historical);
   $('show-details').classList.toggle('hidden',notice);
-  $('thread-subject').textContent=view.subject||'邮件对话';const turns=view.turns||[];const latestIndex=turns.findLastIndex(t=>!t.is_support&&t.role!=='support');const currentIndex=latestIndex<0?turns.length-1:latestIndex;const message=t=>`<article class="message"><div class="sender"><span class="avatar ${t.is_support||t.role==='support'?'warm':''}">${t.is_support||t.role==='support'?'IK':notice?'通':'客'}</span><div><div class="name">${esc(t.sender||t.from||(t.role==='support'?'Ikarao Team':notice?'系统通知':'客户'))}</div><div class="email-sub">${esc(t.date||'')}</div></div></div><div class="email-body">${esc(t.display_body??t.body??'（此邮件无文本正文）')}</div>${t.quoted_body?`<details class="mail-quote"><summary>查看这封邮件引用的历史内容</summary><pre>${esc(t.quoted_body)}</pre></details>`:''}${t.attachments?.length?`<div class="mail-files">${t.attachments.map((a,i)=>`<span class="inbound-file"><button class="button attachment" data-message="${esc(t.id)}" data-file="${i}" title="预览附件；可在预览中下载原文件">${esc(a.filename)}</button><span class="inbound-reading" role="status">尚无读取结果</span><span class="preview-feedback" role="status"></span></span>`).join('')}</div>`:''}${t.truncated?'<p class="muted">正文较长，请在 Gmail 核查完整内容。</p>':''}</article>`;$('thread-messages').innerHTML=turns.length?message(turns[currentIndex])+(turns.length>1?`<details class="history-messages"><summary>之前的对话 · ${turns.length-1} 封</summary>${turns.filter((t,i)=>i!==currentIndex).map(message).join('')}</details>`:''):'<div class="empty-state">暂时没有对话正文</div>';$('note-box').classList.add('hidden');$('details-history').textContent='';if(!notice)addCustomerHistory(view);document.querySelectorAll('[data-file]').forEach(b=>b.onclick=()=>openAttachment(view.thread_id||selected?.thread_id,b.dataset.message,Number(b.dataset.file),b));}
+  $('thread-subject').textContent=view.subject||'邮件对话';paintThreadMessages(view);
+  $('note-box').classList.add('hidden');$('details-history').textContent='';
+}
+function paintThreadMessages(view){
+  const target=currentOriginal(pendingOriginal)&&pendingOriginal.thread_id===view?.thread_id?pendingOriginal:null;
+  const panel=$('thread-messages');
+  const warning=target&&originalConflictText[target.conflict];
+  if(target&&!target.detail&&(target.message_id||isUnified()||view.fromList)){
+    panel.textContent=[warning,target.error?'原邮件读取失败。'+target.error:target.message_id?'正在读取原邮件…':'无法核对所选来信，请刷新列表。'].filter(Boolean).join(' ');
+    if(target.error&&!target.loading){
+      const retry=document.createElement('button');retry.type='button';retry.className='button subtle';retry.id='retry-original';
+      retry.textContent='重试读取原邮件';retry.onclick=()=>readOriginal(target);panel.append(' ',retry);
+    }
+    return;
+  }
+  if(!view)return;
+  const detail=target?.detail||view,notice=view.reply_state==='notice',turns=detail.turns||[];
+  if(detail.selected_message?.subject)$('thread-subject').textContent=detail.selected_message.subject;
+  const current=detail.selected_message||turns.findLast(t=>!t.is_support&&t.role!=='support')||turns.at(-1);
+  const history=current?turns.filter(t=>t!==current&&(!current.id||t.id!==current.id)):[];
+  const message=t=>`<article class="message"><div class="sender"><span class="avatar ${t.is_support||t.role==='support'?'warm':''}">${t.is_support||t.role==='support'?'IK':notice?'通':'客'}</span><div><div class="name">${esc(t.sender||t.from||(t.role==='support'?'Ikarao Team':notice?'系统通知':'客户'))}</div><div class="email-sub">${esc(t.date||'')}</div></div></div><div class="email-body">${esc(t.display_body??t.body??'（此邮件无文本正文）')}</div>${t.quoted_body?`<details class="mail-quote"><summary>查看这封邮件引用的历史内容</summary><pre>${esc(t.quoted_body)}</pre></details>`:''}${t.attachments?.length?`<div class="mail-files">${t.attachments.map((a,i)=>`<span class="inbound-file"><button class="button attachment" data-message="${esc(t.id)}" data-file="${i}" title="预览附件；可在预览中下载原文件">${esc(a.filename)}</button><span class="inbound-reading" role="status">尚无读取结果</span><span class="preview-feedback" role="status"></span></span>`).join('')}</div>`:''}${t.truncated?'<p class="muted">正文较长，请在 Gmail 核查完整内容。</p>':''}</article>`;
+  const historyLabel=current===turns.at(-1)||(current?.id&&current.id===turns.at(-1)?.id)?'之前的对话':'其他往来';
+  panel.innerHTML=current?message(current)+(history.length?'<details class="history-messages"><summary>'+historyLabel+' · '+history.length+' 封</summary>'+history.map(message).join('')+'</details>':''):'<div class="empty-state">暂时没有对话正文</div>';
+  if(warning){const note=document.createElement('p');note.className='muted';note.setAttribute('role','status');note.textContent=warning;panel.prepend(note)}
+  if(!notice)addCustomerHistory(view);document.querySelectorAll('[data-file]').forEach(b=>b.onclick=()=>openAttachment(view.thread_id||selected?.thread_id,b.dataset.message,Number(b.dataset.file),b));}
 let manualRewriteLanguage=null,mailToolsStart=null,personalMode=false;
 function draftText(view){return view.editor_body??view.reply_body??view.body??''}
 function replyLanguageChoice(view){
@@ -747,7 +811,7 @@ function displayOpeningReply(view){
     savedAlternative=view;$('compare-existing').classList.remove('hidden');
     $('save-state').textContent='已有草稿可比较 · 当前编辑已保留';
     if(selected.fromList){selected={...selected,fromList:false,turns:view.turns,subject:view.subject,to:view.to,
-      latest_customer_message_id:view.turns?.findLast(t=>!t.is_support&&t.role!=='support')?.id};showThread(selected)}
+      latest_customer_message_id:latestMessageId(view)};showThread(selected)}
     updateIncomingReadings(view);return;
   }
   const keep=selected?.localReply&&selected.thread_id===view.thread_id&&
@@ -764,7 +828,7 @@ function displayOpeningReply(view){
 function showOpeningEditor(thread,id,fromList=false,provisional=null,verifying=false,requestLanguage='auto'){
   const saved=(provisional?.source==='last_saved'||verifying&&provisional?.source==='generated')&&!!provisional.body?.trim();
   const body=saved?provisional.editor_body??provisional.body:'';
-  const latest=(thread.turns||[]).findLast(t=>!t.is_support&&t.role!=='support');
+  const latest=thread.selected_message||(thread.turns||[]).find(t=>t.id===thread.latest_customer_message_id)||(thread.turns||[]).findLast(t=>!t.is_support&&t.role!=='support');
   displayOpeningReply({...thread,id,thread_id:id,revision:null,localReply:true,fromList,savedSnapshot:saved,verifying,editor_body:undefined,
     customer_language:fromList?undefined:provisional?.customer_language||thread.customer_language||(requestLanguage==='auto'?provisional?.language:undefined),
     target_reply_language:fromList?undefined:provisional?.target_reply_language||thread.target_reply_language,
@@ -773,7 +837,7 @@ function showOpeningEditor(thread,id,fromList=false,provisional=null,verifying=f
     latest_customer_message_id:provisional?.message_id||thread.latest_customer_message_id||latest?.id,
     thread_revision:provisional?.thread_revision||thread.thread_revision,body,reply_body:undefined,quoted_body:'',attachments:[]});
   if(!selected.localEdited)$('save-state').textContent=saved?'已保存草稿 · 待核对版本':body?'尚未保存':'';
-  if(fromList)$('thread-messages').textContent='正在读取原邮件…';
+  if(fromList&&!currentOriginal(pendingOriginal))$('thread-messages').textContent='正在读取原邮件…';
 }
 function showStoredReply(view){
   if(view.thread_id!==pendingThreadId)throw Error('草稿与选中的邮件不一致');
@@ -801,6 +865,8 @@ async function openRow(id,rowHint=null,afterMissing=false){
   const row=rowHint||rows.find(r=>(r.thread_id||r.id)===id)||{};
   const pending=!row.disposition?.active&&(row.reply_state==='pending'||(!row.reply_state&&wantedTab==='drafts'));
   pendingThreadId=pending?id:'';
+  const target=pending&&!demo?{thread_id:id,message_id:row.latest_customer_message_id||'',originalBox:inbox,inboxEpoch,tab:wantedTab}:null;
+  pendingOriginal=target;
   const priorFirst=detailCache.get('saved-snapshot:'+id);
   const localFirst=priorFirst?.message_id&&priorFirst.message_id===row.latest_customer_message_id?priorFirst:null;
   try{
@@ -809,8 +875,13 @@ async function openRow(id,rowHint=null,afterMissing=false){
       showDraft({id:d.id,thread_id:d.id,subject:'Re: '+d.subject,to:d.email,body:localBodies.get(id)||d.body,revision:'demo',thread_revision:'demo',draft_source:'agent',turns:d.messages.map(m=>({sender:m.name,date:m.time,body:m.body,is_support:m.support})),attachments:[]});return;
     }
     if(!pending){
-      const view=await api('/review/threads/'+encodeURIComponent(id));
+      const mid=row.disposition?.message_id||row.latest_customer_message_id;
+      const scoped=mid&&row.reply_state!=='notice';
+      const box=inbox;
+      const view=await api('/review/threads/'+encodeURIComponent(id)+(scoped?'?message_id='+encodeURIComponent(mid):''),'GET',undefined,box);
       if(isCurrent()){
+        if(view.thread_id!==id||(scoped&&(view.selected_message_id!==mid||view.selected_message?.id!==mid||
+            (box&&view.mailbox_id!==box.id))))throw Error('返回的原文与所选来信不一致。');
         if(row.disposition?.active)showNoReply(view,row.disposition,row.subject);
         else if(view.reply_state==='no_reply'&&view.disposition?.active)showNoReply(view,view.disposition);
         else if(row.reply_state==='notice'||view.reply_state==='notice')showSystemNotice(view);
@@ -830,15 +901,18 @@ async function openRow(id,rowHint=null,afterMissing=false){
       $('drafting-indicator').classList.toggle('hidden',!!selected.body);
     }
     const requestLanguage=replyLanguageChoice(selected);
-    const prepared=await api('/review/threads/'+encodeURIComponent(id)+'/prepare-reply','POST',{confirmed:true,reply_language:requestLanguage});
+    if(target.message_id)void readOriginal(target);
+    else if(isUnified())throw Error('缺少列表来信标识，请刷新列表。');
+    const prepared=await api('/review/threads/'+encodeURIComponent(id)+'/prepare-reply','POST',
+      {confirmed:true,reply_language:requestLanguage,...(target.message_id?{message_id:target.message_id}:{})},target.originalBox);
     async function verifySnapshot(){
       const current=selected,mid=prepared.provisional.message_id;
-      if(!isCurrent()||!current?.verifying||current.verificationBusy)return;
+      if(!isCurrent()||target.conflict||!current?.verifying||current.verificationBusy)return;
       current.verificationError=false;current.verificationBusy=true;updateSend();
       $('save-state').textContent='正在核验云端草稿…';
       try{
         const result=await api('/review/threads/'+encodeURIComponent(id)+'/verified-draft?message_id='+encodeURIComponent(mid));
-        if(!isCurrent()||selected!==current)return;
+        if(!isCurrent()||selected!==current||target.conflict)return;
         if(result.status==='no_reply'){
           current.noReplyConflict=true;current.stale=true;detailCache.delete('drafts:'+id);$('save-state').textContent='已标记不回复';return;
         }
@@ -867,7 +941,7 @@ async function openRow(id,rowHint=null,afterMissing=false){
         if(isCurrent())updateSend();
       }
     }
-    if(!isCurrent())return;
+    if(!isCurrent()||(target.conflict&&!['notice','no_reply'].includes(prepared.status)))return;
     const incoming=prepared.draft||prepared.thread;
     if(incoming?.thread_id!==id||(prepared.status!=='notice'&&row.latest_customer_message_id&&latestMessageId(incoming)&&row.latest_customer_message_id!==latestMessageId(incoming)))
       throw Error('来信已更新，请重新打开核对');
@@ -921,14 +995,18 @@ async function openRow(id,rowHint=null,afterMissing=false){
     const result=job?.result?.results?.[0],made=job?.result?.results?.find(r=>['draft_created','draft_available'].includes(r.action));
     if(!made)throw Error(result?.reason||'暂未生成新的回复');
     const view=await api('/review/drafts/'+encodeURIComponent(made.draft_id));
-    if(isCurrent())showStoredReply(view);
+    if(isCurrent()&&!target.conflict)showStoredReply(view);
   }catch(e){
     if(!isCurrent())return;
     if(pending){
       if(!selected)showOpeningEditor(row,id,true,localFirst);
-      if(selected.fromList)$('thread-messages').textContent='原邮件暂未载入，请重新打开核对。';
+      if(blockOriginal(target,e.replyState))paintThreadMessages(selected);
       $('save-state').textContent=(selected.localEdited?'当前编辑已保留。':selected.verifying||selected.savedSnapshot?'云端草稿尚未核实。':'可直接输入回复。')+e.message;
-    }else $('record-panel').textContent=e.message;
+    }else {
+      $('record-panel').textContent=e.message;
+      const retry=document.createElement('button');retry.type='button';retry.className='button subtle';retry.textContent='重试读取原邮件';
+      retry.onclick=()=>{if(isCurrent())void openRow(id,row)};$('record-panel').append(' ',retry);
+    }
   }finally{
     if(isCurrent()){$('drafting-indicator').classList.add('hidden');showListProgress(mailboxTotal);updateSend()}
   }
@@ -1475,7 +1553,7 @@ $('learning-form').onsubmit=async e=>{e.preventDefault();if(learningSaving||!$('
 $('learning-form').addEventListener('input',e=>{if(e.target?.id!=='case-confirmed')$('case-confirmed').checked=false});
 window.addEventListener('beforeunload',e=>{if($('learning-dialog').open&&(learningDirty()||learningSaving)){e.preventDefault();e.returnValue=''}});
 
-function showReplied(view){$('compose-title').textContent='已回复';selected={...view,id:view.thread_id};showThread(view);document.querySelector('.compose').classList.add('reply-empty');$('draft-info').classList.add('hidden');$('record-panel').classList.remove('hidden');const replies=(view.turns||[]).filter(t=>t.is_support||t.role==='support');const reply=replies.at(-1);$('record-panel').innerHTML='<h3>已回复内容</h3>'+(reply?'<p class="muted">'+esc(reply.sender||reply.from||'客服')+' · '+esc(reply.date||'')+'</p><pre>'+esc(reply.display_body??reply.body??'')+'</pre>':'<p>暂无可显示的客服回复。</p>');renderList();api('/review/history/'+encodeURIComponent(view.thread_id)).then(record=>{if(tab==='mail'&&!busy&&!selected?.revision&&selected?.thread_id===view.thread_id&&(record.events||[]).some(e=>e.action==='sent'))showRecord({...record,turns:view.turns})}).catch(()=>{})}
+function showReplied(view){const request=opening,box=inbox;$('compose-title').textContent='已回复';selected={...view,id:view.thread_id};showThread(view);document.querySelector('.compose').classList.add('reply-empty');$('draft-info').classList.add('hidden');$('record-panel').classList.remove('hidden');const replies=(view.turns||[]).filter(t=>t.is_support||t.role==='support');const reply=replies.at(-1);$('record-panel').innerHTML='<h3>已回复内容</h3>'+(reply?'<p class="muted">'+esc(reply.sender||reply.from||'客服')+' · '+esc(reply.date||'')+'</p><pre>'+esc(reply.display_body??reply.body??'')+'</pre>':'<p>暂无可显示的客服回复。</p>');renderList();api('/review/history/'+encodeURIComponent(view.thread_id)).then(record=>{if(request===opening&&box===inbox&&tab==='mail'&&!busy&&!selected?.revision&&selected?.thread_id===view.thread_id&&(record.events||[]).some(e=>e.action==='sent'))showRecord({...record,turns:view.turns,selected_message:view.selected_message,selected_message_id:view.selected_message_id})}).catch(()=>{})}
 window.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();if($('write-dialog').open){if(!$('settings-dialog').open)$('write-save').click()}else if(!document.querySelector('dialog[open]'))save()}});
 
 let attachmentUrl=null,previewVersion=0,pdfPreview=null;

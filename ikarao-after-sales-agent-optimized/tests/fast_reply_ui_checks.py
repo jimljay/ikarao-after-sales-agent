@@ -83,7 +83,9 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     assert 'Previously saved reply for case20' in page.locator('#opening-saved').inner_text()
     page.locator('#opening-use-edited').click()
     page.wait_for_function("fixture.inbox[19].body==='Current local choice for case20.\\n\\nBest regards,\\nIkarao Team'")
-    checks.append('Late saved reply is explicitly compared before adopting an edit and saving')
+    page.wait_for_function("!document.getElementById('skip-reply').disabled")
+    assert page.locator('#thread-messages > article .email-body').inner_text()=='I have a question about my speaker.'
+    checks.append('Adopting and saving a manual edit retains its verified original and disposition binding')
     # Cached saved text remains first choice if the live lookup only returns an acknowledgement.
     click('case03');ready('case03');page.evaluate("fixture.provisionalOnly='case02'")
     click('case02');ready('case02');page.wait_for_function("selected.localReply && !selected.fromList")
