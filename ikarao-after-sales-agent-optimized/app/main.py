@@ -1115,6 +1115,7 @@ async def gmail_pubsub_webhook(payload: PubSubEnvelope):
 # Human review endpoints are separate from all automatic model tools/jobs.
 from app.review_routes import router as review_router
 app.include_router(review_router)
+from app import unified_inbox  # register aggregate read route before including the router
 app.include_router(mailboxes.router)
 from app.feature_routes import router as feature_router, public as public_mail_router
 app.include_router(feature_router)

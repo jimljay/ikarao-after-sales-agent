@@ -53,8 +53,10 @@ _CUSTOMER_MS = """coalesce(json_extract(t.summary,'$.latest_customer_ms'),
 
 
 class MailArchive:
-    def __init__(self, path, mailbox):
+    def __init__(self, path, mailbox, *, read_only=False):
         self.path=str(path);self.mailbox=mailbox.lower()
+        self.read_only=read_only
+        if read_only:return
         self._schema(path)
         self._migrate_notices()
 
@@ -102,7 +104,16 @@ class MailArchive:
 
     @contextmanager
     def connection(self):
-        db=sqlite3.connect(self.path,timeout=30);db.row_factory=sqlite3.Row
+        db=(sqlite3.connect(Path(self.path).resolve().as_uri()+'?mode=ro',uri=True,timeout=3)
+            if self.read_only else sqlite3.connect(self.path,timeout=30))
+        db.row_factory=sqlite3.Row
+        self.install_read_functions(db)
+        try:
+            with db:yield db
+        finally:db.close()
+
+    @staticmethod
+    def install_read_functions(db):
         # Old mirrors have a message ID but no inbound timestamp. Decode only indexed
         # recent candidates, once per read transaction. Keep no bodies in the cache.
         times = {}
@@ -111,11 +122,14 @@ class MailArchive:
                 turns=json.loads(zlib.decompress(snapshot)).get('turns',[])
                 times[tid] = _customer_ms(turns,mid) or _customer_ms(turns,None)
             return times[tid]
+        def exact_customer_ms(tid,snapshot,mid):
+            key=(tid,mid)
+            if key not in times:
+                times[key]=_customer_ms(json.loads(zlib.decompress(snapshot)).get('turns',[]),mid) if mid else 0
+            return times[key]
+        db.create_function('exact_customer_ms',3,exact_customer_ms)
         db.create_function('legacy_customer_ms',3,legacy_customer_ms)
         db.create_function('seel_statement',2,seel_statement)
-        try:
-            with db:yield db
-        finally:db.close()
     def state(self):
         with self.connection() as db:row=db.execute('SELECT state FROM mail_sync WHERE mailbox=?',(self.mailbox,)).fetchone()
         return json.loads(row[0]) if row else {'phase':'recent','token':'','history_id':'','pages':0,'synced_threads':0}

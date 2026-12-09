@@ -26,11 +26,15 @@ class LostLease(RuntimeError):
     pass
 
 
-def store():
+def archive_path():
     from app import main
     s=main.get_settings()
-    path=os.getenv('MAIL_ARCHIVE_DB_PATH') or str(Path(s.operations_db_path).parent/'mail-archive.db')
-    return MailArchive(path,s.support_email)
+    return os.getenv('MAIL_ARCHIVE_DB_PATH') or str(Path(s.operations_db_path).parent/'mail-archive.db')
+
+
+def store():
+    from app import main
+    return MailArchive(archive_path(),main.get_settings().support_email)
 
 
 def parse_raw(client,raw):

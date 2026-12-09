@@ -8,6 +8,7 @@ let rewriteResult=null,rewriteSnapshot=null,rewritePending=false,customerEditing
 const editable=()=>tab==='drafts'||tab==='mail'||selected?.thread_id===pendingThreadId;
 const fingerprint=()=>JSON.stringify(composerState?{ids:composerState.uploads.map(r=>r.id),tracking:composerState.tracking}:null);
 const featureDirty=()=>!!composerState&&fingerprint()!==composerBaseline;
+let replyBinding=null,selectionVersion=0;
 const originalDirty=dirty, originalUpdateSend=updateSend, originalShowDraft=showDraft;
 const originalClean=cleanToLeave, originalOpenRow=openRow, originalLoad=load;
 const originalSave=save, originalModal=modal, originalShowRecord=showRecord;
@@ -42,7 +43,7 @@ $('verify-send').onclick=async()=>{
   }catch(e){notify(e.message)}finally{setBusy(false)}
 };
 function samePreview(context){
-  return currentBox()&&context.boxRevision===inbox?.revision&&selected===context.view&&draftKey(selected)===context.key&&context.revision===selected.revision&&
+  return (!isUnified()||boxEqual(context.box,replyBinding)&&boxEqual(replyBinding,inbox))&&currentBox()&&context.boxRevision===inbox?.revision&&selected===context.view&&draftKey(selected)===context.key&&context.revision===selected.revision&&
     context.threadRevision===selected.thread_revision&&context.body===$('editor').value&&context.files===fingerprint();
 }
 confirmReviewedSend=async()=>{
@@ -78,7 +79,7 @@ function stopPresence(){
   const old=presence;presence=null;$('colleague').classList.add('hidden');
   if(!old)return;
   clearTimeout(old.timer);
-  void api(old.path,'PUT',{release:true}).catch(()=>{});
+  void api(old.path,'PUT',{release:true},old.box).catch(()=>{});
 }
 function watchPresence(view){
   const mid=latestMessageId(view);
@@ -86,12 +87,12 @@ function watchPresence(view){
   const path='/review/threads/'+encodeURIComponent(view.thread_id)+'/messages/'+encodeURIComponent(mid)+'/presence';
   if(presence?.path===path)return;
   stopPresence();
-  const record=presence={path};
+  const record=presence={path,box:inbox};
   async function renew(){
     if(presence!==record)return;
     try{
       if(!document.hidden){
-        const value=await api(path,'PUT',{release:false});
+        const value=await api(path,'PUT',{release:false},record.box);
         if(presence===record)$('colleague').classList.toggle('hidden',!value.busy);
       }
     }catch{if(presence===record)$('colleague').classList.add('hidden')}
@@ -166,25 +167,28 @@ function dispositionConfirmation(decision){
 async function changeDisposition(target,action){
   if(dispositionBusy||busy||uploading||removing||savePromise||bindingDraft)return;
   const {thread_id:thread,message_id:message}=target;
+  const box=target.originalBox||inbox;
+  if(isUnified()&&!liveBox(box))return notify('原邮箱不可用，请刷新后核对。');
   if(!thread||!message)return;
   const epoch=opening,originalTab=tab,mark=action==='no_reply';
   const mutation={};dispositionBusy=mutation;updateSend();
   try{
     const payload={action};if(Number.isInteger(target.revision))payload.revision=target.revision;
     const url='/review/threads/'+encodeURIComponent(thread)+'/messages/'+encodeURIComponent(message)+'/disposition';
-    const {disposition}=await api(url,'PUT',payload);
+    const {disposition}=await api(url,'PUT',payload,box);
     if(disposition?.thread_id!==thread||disposition.message_id!==message||!!disposition.active!==mark)throw Error('来信处置状态未能核实，请刷新列表');
     ++listVersion;
-    const sameView=opening===epoch&&selected?.thread_id===thread&&latestMessageId(selected)===message;
-    const before=visibleRows(),at=before.findIndex(row=>(row.thread_id||row.id)===thread&&row.latest_customer_message_id===message);
+    const sameView=(!isUnified()||boxEqual(box,inbox))&&opening===epoch&&selected?.thread_id===thread&&latestMessageId(selected)===message;
+    const affected=row=>!isUnified()||row.mailbox_id===box.id;
+    const before=visibleRows(),at=before.findIndex(row=>affected(row)&&(row.thread_id||row.id)===thread&&row.latest_customer_message_id===message);
     const remove=(mark&&tab==='drafts')||(!mark&&tab==='archive'&&archiveFilter==='no_reply');
     if(remove){
       const oldLength=rows.length;
-      rows=rows.filter(row=>(row.thread_id||row.id)!==thread||row.latest_customer_message_id!==message);
+      rows=rows.filter(row=>!affected(row)||(row.thread_id||row.id)!==thread||row.latest_customer_message_id!==message);
       mailboxTotal=Math.max(0,mailboxTotal-(oldLength-rows.length));
     }else{
       for(const row of rows){
-        if((row.thread_id||row.id)===thread&&row.latest_customer_message_id===message)row.disposition=disposition;
+        if(affected(row)&&(row.thread_id||row.id)===thread&&row.latest_customer_message_id===message)row.disposition=disposition;
       }
     }
     detailCache.delete('drafts:'+thread);detailCache.delete('saved-snapshot:'+thread);
@@ -197,7 +201,7 @@ async function changeDisposition(target,action){
       emptyQueueSelection();if(adjacent)void openRow(adjacent.thread_id||adjacent.id,adjacent);
     }
     updateSend();
-    renderList();showListProgress(mailboxTotal);dispositionConfirmation(disposition);
+    renderList();showListProgress(mailboxTotal);dispositionConfirmation({...disposition,originalBox:box});
     const emptyEpoch=opening;
     await load(false,false,true);
     if(!selected&&opening===emptyEpoch&&tab===originalTab&&tab==='drafts'){
@@ -321,7 +325,7 @@ prepareSend=async function(){
   const current=selected;
   const snapshot={...signatureRevision(),revision:current.revision,reviewed_preview_id:current.reviewed_preview_id,thread_revision:current.thread_revision,body:$('editor').value,body_mode:'reply'};
   if(composerState)Object.assign(snapshot,{upload_ids:composerState.uploads.map(r=>r.id),tracking:composerState.tracking});
-  const context={view:current,boxRevision:inbox?.revision,key:draftKey(current),revision:current.revision,threadRevision:current.thread_revision,body:snapshot.body,files:fingerprint()};
+  const context={view:current,box:inbox,boxRevision:inbox?.revision,key:draftKey(current),revision:current.revision,threadRevision:current.thread_revision,body:snapshot.body,files:fingerprint()};
   approval=null;setBusy(true);
   try{
     const value=demo?{draft:{...current,body:snapshot.body}}:await api('/review/drafts/'+encodeURIComponent(current.id)+'/prepare-send','POST',snapshot);
@@ -456,14 +460,18 @@ function renderPersonalTail(){
     const scroll=editor.scrollTop;
     editor.style.height='auto';editor.style.height=editor.scrollHeight+'px';editor.scrollTop=scroll;
   }
+  const bound=isUnified()&&selected&&boxEqual(replyBinding,inbox)&&currentBox();
+  $('reply-from-row').classList.toggle('hidden',!bound);
+  $('reply-from').textContent=bound?[...new Set([sourceTitle(inbox),inbox.email])].join('　'):'';
   const reason=routeBlock(selected)||(personalMode&&!signatureReady()?'签名设置尚未载入，请打开设置核对。':'');
   $('reply-route').textContent=reason;$('reply-route').classList.toggle('hidden',!reason);
 }
 function currentRow(view){
-  return view&&rows.find(r=>r.thread_id===view.thread_id&&(!r.latest_customer_message_id||!latestMessageId(view)||r.latest_customer_message_id===latestMessageId(view)));
+  return view&&rows.find(r=>sameInboxRow(r)&&r.thread_id===view.thread_id&&(!r.latest_customer_message_id||!latestMessageId(view)||r.latest_customer_message_id===latestMessageId(view)));
 }
 function routeBlock(view){
   if(!view||demo)return '';
+  if(isUnified()&&(!replyBinding||!boxEqual(replyBinding,inbox)))return '请重新核对原收件邮箱。';
   if(!currentBox())return '当前邮箱不可用，请重新核对授权。';
   const row=currentRow(view),source=view.channel||row?.channel;
   if(view.can_send===false||row?.can_send===false||source&&source!=='official')
@@ -474,7 +482,7 @@ function routeBlock(view){
   return '';
 }
 function renderContact(){
-  const row=currentRow(selected),source=selected?.channel_label||row?.channel_label;
+  const row=currentRow(selected),source=row?.mailbox_channel||selected?.channel_label||row?.channel_label;
   const due=customerTime(selected?.deadline_ms||row?.deadline_ms);
   const data=customerThread===selected?.thread_id?customerData:null;
   const hit=selected?.phone_hit===true||row?.phone_hit===true||data?.phone_hit===true;
@@ -658,11 +666,12 @@ mailboxStart=async()=>{
       // Pin even the initial server selection. A reload after revocation must
       // not silently open the next account in the directory.
       const url=new URL(location.href);
-      if(!url.searchParams.has('inbox')){url.searchParams.set('inbox',id);history.replaceState(null,'',url.href)}
+      if(!isUnified()&&!url.searchParams.has('inbox')){url.searchParams.set('inbox',id);history.replaceState(null,'',url.href)}
       return state;
     }
     inbox=null;
   }
+  if(isUnified()&&id)explicitMailboxPick=true;
   const profile=await api('/review/profile','GET',undefined,null);
   return {user:profile.user,mailbox:'',send_enabled:false,mailbox_connected:false};
 };
@@ -678,9 +687,19 @@ mailboxChooser=()=>{
   $('mailbox').textContent=ready?inbox.email:'暂无可用邮箱';
   $('to-mailboxes').classList.toggle('hidden',!mbAdmin());
   $('mailbox-count').textContent=available.length+' 个可用';
-  $('new-mail').disabled=!ready;
+  if(isUnified()){
+    const source=$('mail-source-filter'),previous=source.dataset.initialized?source.value:new URLSearchParams(location.search).get('source')||'all';
+    source.replaceChildren(new Option('全部邮箱','all'));
+    for(const box of available)source.add(new Option(sourceTitle(box),box.id));
+    // A revoked filtered mailbox must not silently expand the list to all mailboxes.
+    if(previous!=='all'&&!available.some(b=>b.id===previous))source.add(new Option('原邮箱不可用',previous));
+    source.value=previous;source.dataset.initialized='1';
+    source.classList.remove('hidden');select.classList.add('hidden');
+    $('mailbox').classList.remove('hidden');$('mailbox').textContent='统一收件箱';
+  }
+  $('new-mail').disabled=isUnified()?!available.length:!ready;
   if(!ready){
-    clearInterval(pollTimer);
+    if(!isUnified())clearInterval(pollTimer);
     $('list-state').textContent=available.length?'请在顶部选择收件箱。':mbAdmin()?'请在设置的邮箱管理中添加或重新授权邮箱。':'暂无可用邮箱，请联系管理员分配。';
   }
   renderOperational();
@@ -702,14 +721,24 @@ async function refreshBoxes(){
   if(ticket!==mbFetch)return false;
   mailboxDirectory=data;
   const fresh=boxList().find(b=>b.id===inbox?.id&&b.email===inbox.email&&boxValid(b));
+  if(isUnified()&&inbox&&!boxEqual(inbox,fresh)){
+    // Never retain a writable draft after a mailbox grant or revision changes.
+    ++selectionVersion;++inboxEpoch;stopPresence();emptyQueueSelection();customerCache.clear();detailCache.clear();
+    if(archiveRange?.box&&!liveBox(archiveRange.box))resetArchiveExport();
+    explicitMailboxPick=true;replyBinding=null;approval=null;
+    if($('confirmation').open)$('confirmation').close();
+    rows=rows.filter(row=>rowMailbox(row));renderList();
+    ++listVersion;paging=false;next='';
+  }
   if(fresh&&(!boxEqual(fresh,inbox)||!settingsData&&!channels&&$('new-mail').disabled)){
     inbox=fresh;settingsData=null;channels=null;detailCache.clear();customerCache.clear();
     if(selected)selectDraftLanguage(selected);
     void mailToolsStart();void refreshAutomation().catch(()=>{});startPolling();
   }
-  if(!fresh&&inbox&&!$('new-mail').disabled){
+  if(!fresh&&inbox&&(isUnified()||!$('new-mail').disabled)){
     ++mailSession;++listVersion;++opening;channels=null;settingsData=null;
     clearTimeout(customerPollTimer);stopPresence();detailCache.clear();customerCache.clear();
+    if(isUnified()){inbox=null;status={...status,mailbox:'',send_enabled:false}}
     $('list-state').textContent='邮箱不可用，请重新核对授权。';
   }
   mailboxChooser();updateSend();
@@ -955,7 +984,7 @@ $('write-language').onchange=()=>{if(write)write.manualLanguage=true};
 
 mailToolsStart=async()=>{
   const epoch=++mailSession;
-  const owner=JSON.stringify([status.user?.id,status.mailbox]);
+  const owner=JSON.stringify([status.user?.id,isUnified()?'unified':status.mailbox]);
   if(mailOwner!==owner){
     write=null;detailCache.clear();settingsData=null;channels=null;++settingsView;
     for(const id of ['write-summary','write-final-body','write-files','write-signature','assist-result','signature-live'])$(id).textContent='';
@@ -1604,7 +1633,10 @@ function renderDeviceFields(models=[],values={}){
   $('consultation-models').classList.remove('hidden');
   $('customer-profile-view').classList.remove('hidden');
   $('consultation-models').innerHTML=models.map(name=>'<span class="consultation-chip">'+esc(name)+'</span>').join('、')||'—';
-  const field=key=>'<div'+(key==='serial_number'?' class="serial-field"':'')+'><dt>'+fieldNames[key]+'</dt><dd class="device-value">'+esc(values[key]||'—')+'</dd></div>';
+  const purchaseLabel=isUnified()?'购买渠道':fieldNames.channel;
+  $('customer-channel-label').textContent=purchaseLabel;
+  $('customer-channel').setAttribute('aria-label',purchaseLabel);
+  const field=key=>'<div'+(key==='serial_number'?' class="serial-field"':'')+'><dt>'+(key==='channel'?purchaseLabel:fieldNames[key])+'</dt><dd class="device-value">'+esc(values[key]||'—')+'</dd></div>';
   $('customer-profile-view').querySelector('.device-identifiers').innerHTML=field('serial_number')+field('channel');
   $('customer-profile-view').querySelector('.device-purchase').innerHTML=field('order_number')+field('phone');
 }
@@ -2084,18 +2116,28 @@ syncVisibleRows=async()=>{
   if(paging||dispositionBusy||bindingDraft||uploading||removing)return;
   const list=$('draft-list'),rect=list.getBoundingClientRect(),view=selected;
   const epoch=opening,version=listVersion,wanted=tab;
-  const ids=new Set(view?.thread_id?[view.thread_id]:[]);
-  for(const button of list.querySelectorAll('[data-id]')){
-    const box=button.getBoundingClientRect();
-    if(box.bottom>rect.top&&box.top<rect.bottom)ids.add(button.dataset.id);
-    if(ids.size>=100)break;
+  const identity=(box,id)=>JSON.stringify([box?.id||'',id]);
+  const groups=new Map(),byRow=new Map(rows.map(row=>[rowKey(row),row]));
+  function add(box,id){
+    if(!id||isUnified()&&!liveBox(box))return;
+    if(!groups.has(box))groups.set(box,new Set());
+    groups.get(box).add(id);
   }
-  if(!ids.size)return;
-  const data=await api('/review/mailbox/visible','POST',{thread_ids:[...ids]});
+  if(view?.thread_id)add(inbox,view.thread_id);
+  for(const button of list.querySelectorAll('[data-id]')){
+    const pos=button.getBoundingClientRect(),row=byRow.get(button.dataset.key);
+    if(pos.bottom>rect.top&&pos.top<rect.bottom)add(isUnified()?rowMailbox(row):inbox,button.dataset.id);
+  }
+  if(!groups.size)return;
+  const fresh=new Map();
+  await Promise.all([...groups.entries()].map(async ([box,ids])=>{
+    const data=await api('/review/mailbox/visible','POST',{thread_ids:[...ids].slice(0,100)},box);
+    for(const item of data.items||[])if(ids.has(item.thread_id))fresh.set(identity(box,item.thread_id),item);
+  }));
   if(version!==listVersion||epoch!==opening||wanted!==tab||busy||savePromise||dispositionBusy)return;
-  const fresh=new Map((data.items||[]).filter(item=>ids.has(item.thread_id)).map(item=>[item.thread_id,item]));
+  const freshRow=row=>fresh.get(identity(isUnified()?rowMailbox(row):inbox,row.thread_id));
   for(const row of rows){
-    const item=fresh.get(row.thread_id);
+    const item=freshRow(row);
     if(!item||row.disposition?.active)continue;
     if(row.gmail_history_id&&item.gmail_history_id&&/^\d+$/.test(row.gmail_history_id)&&/^\d+$/.test(item.gmail_history_id)&&
         BigInt(row.gmail_history_id)>BigInt(item.gmail_history_id))continue;
@@ -2103,9 +2145,9 @@ syncVisibleRows=async()=>{
       if(Object.hasOwn(item,field))row[field]=item[field];
     }
   }
-  const selectedRow=rows.find(row=>rowKey(row)===view?.thread_id);
-  const current=selectedRow||fresh.get(view?.thread_id);
-  if(view&&view===selected&&current&&fresh.has(view.thread_id)&&(view.revision||view.localReply)){
+  const selectedRow=rows.find(row=>sameInboxRow(row)&&row.thread_id===view?.thread_id);
+  const current=selectedRow||fresh.get(identity(inbox,view?.thread_id));
+  if(view&&view===selected&&current&&fresh.has(identity(inbox,view.thread_id))&&(view.revision||view.localReply)){
     const changed=latestMessageId(view)&&current.latest_customer_message_id&&latestMessageId(view)!==current.latest_customer_message_id;
     const ignored=current.disposition?.active||current.reply_state==='no_reply';
     if(ignored||changed||current.reply_state==='notice'||(current.reply_state==='replied'&&!view.manual_supplement)){
@@ -2119,15 +2161,68 @@ syncVisibleRows=async()=>{
   const byKey=new Map(rows.map(row=>[rowKey(row),row]));
   for(const button of list.querySelectorAll('[data-key]')){
     const row=byKey.get(button.dataset.key);
-    if(row&&fresh.has(row.thread_id)){
+    if(row&&freshRow(row)){
       const stamp=button.querySelector('time');if(stamp)stamp.textContent=customerTime(row.customer_received_ms);
       const badges=button.querySelector('.mail-badges');if(badges)badges.outerHTML=mailBadges(row);
     }
   }
 };
+async function bindReplyMailbox(row,ticket){
+  const box=rowMailbox(row);
+  if(!box){
+    explicitMailboxPick=true;stopPresence();emptyQueueSelection();replyBinding=null;
+    notify('此邮件的邮箱授权或版本已变化，请刷新列表。');
+    void refreshBoxes().catch(()=>{});return false;
+  }
+  if(boxEqual(inbox,box)&&status.mailbox?.toLowerCase()===box.email.toLowerCase()){
+    replyBinding=box;return true;
+  }
+  if(protectEditor()||customerEditing||rewritePending||bindingDraft){
+    notify('请先保存当前修改或等待操作完成，再打开另一邮箱的邮件。');return false;
+  }
+  if(write&&boxEqual(write.box,inbox)){write.preferences=settingsData;write.capabilities=channels}
+  stopPresence();++inboxEpoch;emptyQueueSelection();replyBinding=null;approval=null;
+  $('thread-subject').textContent='正在核实原收件邮箱…';
+  const epoch=opening;
+  try{
+    const nextStatus=await api('/review/status','GET',undefined,box);
+    if(ticket!==selectionVersion||opening!==epoch)return false;
+    if(nextStatus.mailbox?.toLowerCase()!==box.email.toLowerCase()||!liveBox(box)||nextStatus.user?.id!==status.user?.id)
+      throw Error('原收件邮箱未能核实，请刷新。');
+    inbox=box;status=nextStatus;replyBinding=box;automation={};healthReadFailed=false;checkedTime=null;healthMessage='';
+    detailCache.clear();customerCache.clear();channels=null;settingsData=null;manualRewriteLanguage=null;
+    mailboxChooser();void mailToolsStart();void refreshAutomation();startPolling();
+    return true;
+  }catch(e){
+    if(ticket===selectionVersion&&opening===epoch){emptyQueueSelection();notify(e.message)}
+    return false;
+  }
+}
+$('mail-source-filter').onchange=async()=>{
+  if(!isUnified())return;
+  const url=new URL(location.href);
+  if(sourceFilter()==='all')url.searchParams.delete('source');else url.searchParams.set('source',sourceFilter());
+  history.replaceState(null,'',url.href);
+  return applyUnifiedFilters();
+};
+applyUnifiedFilters=async()=>{
+  ++selectionVersion;clearTimeout(queryTimer);++listVersion;
+  paging=false;next='';rows=[];pageFailed=false;$('draft-list').scrollTop=0;renderList();
+  if(tab==='archive')resetArchiveExport();
+  const keep=protectEditor()||busy||uploading||removing||bindingDraft||dispositionBusy||rewritePending;
+  if(!keep){stopPresence();emptyQueueSelection();replyBinding=null}
+  const ticket=selectionVersion;
+  await load();
+  if(!explicitMailboxPick&&!keep&&ticket===selectionVersion&&!selected&&rows.length&&tab==='drafts')await openRow(rows[0].thread_id,rows[0]);
+};
 openRow=async function(id,rowHint=null,afterMissing=false){
   if(busy||navigating||uploading||removing||savePromise||dispositionBusy)return;
   const target=rowHint||rows.find(row=>(row.thread_id||row.id)===id);
+  if(isUnified()){
+    const ticket=++selectionVersion;
+    if(!target||target.thread_id!==id||!await bindReplyMailbox(target,ticket)||ticket!==selectionVersion)return;
+    explicitMailboxPick=false;rowHint=target;
+  }
   const sameTurn=!target?.latest_customer_message_id||target.latest_customer_message_id===latestMessageId(selected);
   if(selected?.thread_id===id&&sameTurn&&selected.verifying){if(selected.verificationError)return $('verify-draft').click();return}
   if(selected?.thread_id===id&&(protectEditor()||customerEditing||sameTurn&&rewritePending)){
@@ -2141,7 +2236,7 @@ const originalChangeTab=changeTab;
 changeTab=async function(value){
   if(busy||navigating||uploading||removing||savePromise||dispositionBusy)return;
   if(value===tab&&selected&&(protectEditor()||customerEditing||rewritePending))return load(false,true);
-  clearDraftDetails();resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');return originalChangeTab(value);
+  ++selectionVersion;clearDraftDetails();resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');return originalChangeTab(value);
 };
 const originalRefresh=$('refresh').onclick;
 $('refresh').onclick=async()=>{

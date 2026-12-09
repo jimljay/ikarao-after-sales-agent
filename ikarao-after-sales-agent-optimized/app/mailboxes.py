@@ -321,7 +321,7 @@ async def listing(request:Request):
         rows=[public(b,admin) for b in all_boxes() if allowed(b,a['id'],a['role'])]
         return [r for r in rows if admin or r['available']]
     rows=await asyncio.to_thread(items)
-    return dict(mailboxes=rows,admin=admin,oauth_configured=admin and configured(request),
+    return dict(mailboxes=rows,unified_inbox=True,admin=admin,oauth_configured=admin and configured(request),
                 selected_id=next((r['id'] for r in rows if r['available']),None))
 
 
