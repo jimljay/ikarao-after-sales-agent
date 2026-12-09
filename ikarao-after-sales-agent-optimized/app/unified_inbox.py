@@ -13,6 +13,7 @@ from typing import Literal
 from fastapi import Depends, HTTPException, Query, Request
 
 from app import mailboxes, mail_disposition, mail_sync, review_routes
+from app.mail_priority import accepted_scores
 from app.mail_archive import MailArchive, CUTOFF_MS, _CUSTOMER_MS, _SEEL, _listed_summary
 from app.workbench_users import digest
 
@@ -54,8 +55,11 @@ def cursor_decode(token, signature):
         return None, None
     try:
         data=json.loads(base64.b64decode(token+'='*(-len(token)%4),altchars=b'-_',validate=True))
-        if not isinstance(data,list) or len(data)!=6 or type(data[2])!=int or abs(data[2])>MISSING or not all(
-                isinstance(x,str) for x in (*data[:2],*data[3:])):
+        if isinstance(data,list) and len(data)==6:
+            data.insert(2,0)  # existing time-sort cursor
+        if (not isinstance(data,list) or len(data)!=7 or type(data[2]) is not int
+                or not 0 <= data[2] <= 6 or type(data[3]) is not int or abs(data[3])>MISSING
+                or not all(isinstance(x,str) for x in (*data[:2],*data[4:]))):
             raise ValueError
         if data[0]!=signature:
             raise HTTPException(409, '筛选或邮箱权限已变化，请重新载入第一页。')
@@ -83,7 +87,7 @@ def rows_for_box(db, archive, box, state, scope, q, draft_filter, sort, cursor, 
         if scope=='recent':
             where+=f" AND ({col})>=?"
             params.append(CUTOFF_MS)
-        base=f"""SELECT d.thread_id tid,d.message_id mid,d.summary, {col} ms,
+        base=f"""SELECT d.thread_id tid,d.message_id mid,d.message_id parent,d.summary, {col} ms,
                  json_object('active',1,'thread_id',d.thread_id,'message_id',d.message_id,'revision',d.revision,
                             'actor',d.actor,'actor_id',d.actor_id,'updated_at',d.updated_at) disposition
                  FROM mail_dispositions d LEFT JOIN mail_threads t ON t.mailbox=d.mailbox AND t.id=d.thread_id WHERE {where}"""
@@ -95,25 +99,59 @@ def rows_for_box(db, archive, box, state, scope, q, draft_filter, sort, cursor, 
         col=_CUSTOMER_MS
         if state in ('all','notice'):
             col=f"CASE WHEN t.state='notice' OR (t.state='pending' AND {_SEEL}) THEN notice_received_ms(t.snapshot) ELSE {_CUSTOMER_MS} END"
-        base=f"""SELECT t.id tid,'' mid,t.summary,{col} ms,NULL disposition
+        parent=f"""CASE WHEN t.state!='notice' AND NOT (t.state='pending' AND {_SEEL})
+                    THEN json_extract(t.summary,'$.latest_customer_message_id') END"""
+        base=f"""SELECT t.id tid,'' mid,{parent} parent,t.summary,{col} ms,NULL disposition
                  FROM mail_threads t WHERE {where}"""
-    total=db.execute('SELECT count(*) FROM ('+base+')',params).fetchone()[0]
-    order=("CASE WHEN ms>0 THEN "+('-' if sort=='newest' else '')+f"ms ELSE {MISSING} END")
-    after="WHERE (ord,boxid,tid,mid)>(?,?,?,?)" if cursor else ""
-    page=db.execute(f"""WITH matches AS ({base}), ranked AS (
-                     SELECT *,{order} ord,? boxid FROM matches)
-                     SELECT * FROM ranked {after} ORDER BY ord,boxid,tid,mid LIMIT ?""",
-                    [*params,bid,*(cursor or ()),limit+1])
+    metadata=f"""WITH matches AS ({base}), scored_input AS (
+        SELECT *, CASE WHEN json_extract(summary,'$.priority_message_id')=parent
+                       AND json_type(summary,'$.business_priority')='integer'
+                       AND json_extract(summary,'$.business_priority') BETWEEN 1 AND 5
+                       THEN json_extract(summary,'$.business_priority') END calculated,
+               CASE WHEN json_extract(summary,'$.priority_message_id')=parent
+                       THEN json_extract(summary,'$.priority_waiting_ms') END waiting
+        FROM matches) """
+    history=review_routes.history_path(mailboxes.base().operations_db_path,bid)
+    score_map={}
+    unscored=None
+    rank_revision=None
+    if sort=='priority':
+        targets=list(db.execute(metadata+"SELECT tid,parent,calculated,coalesce(nullif(waiting,0),nullif(ms,0)) FROM scored_input ORDER BY tid,mid",params))
+        score_map=accepted_scores(history,[(row[0],row[1]) for row in targets if row[1]])
+        total=len(targets)
+        unscored=0
+        digestor=hashlib.sha256()
+        for tid,parent,calculated,waiting in targets:
+            score=score_map.get((tid,parent),calculated)
+            unscored+=score is None
+            digestor.update(json.dumps([tid,parent,score,waiting],separators=(',',':')).encode())
+        rank_revision=digestor.hexdigest()
+    else:
+        total=db.execute('SELECT count(*) FROM ('+base+')',params).fetchone()[0]
+    db.create_function('current_priority',3,lambda tid,parent,value:score_map.get((tid,parent),value))
+    order="CASE WHEN ms>0 THEN "+('-' if sort=='newest' else '')+f"ms ELSE {MISSING} END"
+    group="0"
+    if sort=='priority':
+        group="6-coalesce(current_priority(tid,parent,calculated),0)"
+        order=f"coalesce(nullif(waiting,0),nullif(ms,0),{MISSING})"
+    after="WHERE (bucket,ord,boxid,tid,mid)>(?,?,?,?,?)" if cursor else ""
+    page=db.execute(metadata+f""", ranked AS (
+                       SELECT *,{group} bucket,{order} ord,? boxid FROM scored_input)
+                     SELECT * FROM ranked {after} ORDER BY bucket,ord,boxid,tid,mid LIMIT ?""",
+                    [*params,bid,*(cursor or ()),limit+1]).fetchall()
+    if sort!='priority':
+        score_map=accepted_scores(history,[(row['tid'],row['parent']) for row in page if row['parent']])
     result=[]
     for row in page:
         value=_listed_summary(row['summary'])
         if row['disposition']:
             value['disposition']={**json.loads(row['disposition']),'active':True}
+        value['business_priority']=score_map.get((row['tid'],row['parent']),row['calculated'])
         value.update(mailbox_id=bid,mailbox_email=box['email'],mailbox_revision=box['revision'],
                      mailbox_channel=box['channel'],id=row['tid'],thread_id=row['tid'],
                      customer_received_ms=row['ms'] if row['ms'] and row['ms']>0 else None)
-        result.append(((row['ord'],bid,row['tid'],row['mid']),value))
-    return total,result
+        result.append(((row['bucket'],row['ord'],bid,row['tid'],row['mid']),value))
+    return total,result,unscored,rank_revision
 
 
 def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
@@ -125,6 +163,8 @@ def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
     sources=[]
     candidates=[]
     total=0
+    unscored_total=0
+    rank_revisions=[]
     if boxes:
         mirror=MailArchive(mail_sync.archive_path(),boxes[0]['email'],read_only=True)
         try:
@@ -136,7 +176,7 @@ def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
                     # Legacy snapshots can share a Gmail thread ID across mailboxes.
                     archive.install_read_functions(db)
                     try:
-                        n, batch=rows_for_box(db,archive,box,state,scope,q,draft_filter,sort,cursor,limit)
+                        n,batch,unscored,rank_revision=rows_for_box(db,archive,box,state,scope,q,draft_filter,sort,cursor,limit)
                         count,recent=db.execute('SELECT count(*),coalesce(sum(recent),0) FROM mail_threads WHERE mailbox=?',(box['email'],)).fetchone()
                         w,args=archive.list_filter('pending','','recent')
                         pending=db.execute('SELECT count(*) FROM mail_threads t WHERE '+w,args).fetchone()[0]
@@ -146,6 +186,9 @@ def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
                                         last_success=sync.get('last_success'),phase=sync.get('phase','recent'),
                                         error=sync.get('error'),older_complete=bool(sync.get('older_complete')))})
                         total+=n
+                        unscored_total+=unscored or 0
+                        if rank_revision:
+                            rank_revisions.append((box['id'],rank_revision))
                         candidates.extend(batch)
                     except (sqlite3.DatabaseError,ValueError,TypeError):
                         if source!='all':raise
@@ -159,16 +202,16 @@ def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
     fresh,_=eligible(actor,sid,source)
     if stamp(fresh)!=stamp(boxes):
         raise HTTPException(409,'邮箱权限或设置已变化，请重新载入。')
-    health=hashlib.sha256(json.dumps(failed).encode()).hexdigest()
+    health=hashlib.sha256(json.dumps([failed,rank_revisions] if sort=='priority' else failed).encode()).hexdigest()
     if previous_health is not None and health!=previous_health:
-        raise HTTPException(409,'邮箱镜像可用状态已变化，请重新载入第一页。')
+        raise HTTPException(409,'收件箱排序或可用状态已变化，请重新载入第一页。')
     candidates.sort(key=lambda row:row[0])
     next_token=''
     if len(candidates)>limit:
         key=candidates[limit-1][0]
         next_token=base64.urlsafe_b64encode(json.dumps([signature,health,*key],separators=(',',':')).encode()).decode().rstrip('=')
     return dict(threads=[v for _,v in candidates[:limit]],total=total,next_page_token=next_token,
-                sources=sources,partial=bool(unavailable),unavailable_count=unavailable)
+                unscored_total=unscored_total if sort=='priority' else None,sources=sources,partial=bool(unavailable),unavailable_count=unavailable)
 
 
 @mailboxes.router.get('/unified',dependencies=[Depends(review_routes.access)])
@@ -176,7 +219,7 @@ async def unified(request:Request,source:str=Query('all',min_length=1,max_length
                   state:Literal['all','pending','replied','notice','no_reply']='pending',
                   scope:Literal['archive','recent']|None=None,q:str=Query('',max_length=500),
                   draft_filter:Literal['all','ready','attention']='all',
-                  sort:Literal['newest','oldest','waiting']='newest',
+                  sort:Literal['newest','oldest','waiting','priority']='newest',
                   limit:int=Query(100,ge=1,le=100),page_token:str=Query('',max_length=2048)):
     if state!='pending' and draft_filter!='all':
         raise HTTPException(422,'草稿筛选仅适用于未回复。')

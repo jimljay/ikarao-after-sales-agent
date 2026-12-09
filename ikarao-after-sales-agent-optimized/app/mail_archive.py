@@ -178,11 +178,14 @@ class MailArchive:
         recent=int(any(int(t.get('received_ms',0))>=CUTOFF_MS for t in turns))
         value={**view,'source':'mail_archive','archived_at':time.time()}
         summary={**summary,'id':view['thread_id'],'thread_id':view['thread_id'],'received_ms':latest}
+        from app.mail_priority import projection
+        mid=summary.get('latest_customer_message_id') or (turns[-1].get('id') if turns else '')
+        if mid:
+            summary.setdefault('latest_customer_message_id',mid)
+        summary.update(projection(view,summary,self.mailbox))
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             self._guard(db)
-            mid=summary.get('latest_customer_message_id') or (turns[-1].get('id') if turns else '')
-            if mid:summary.setdefault('latest_customer_message_id',mid)
             summary['latest_customer_ms'] = _customer_ms(turns, summary.get('latest_customer_message_id')) or _customer_ms(turns,None)
             if summary.get('reply_state') == 'pending':
                 summary['latest_customer_ms'] = _customer_ms(turns, mid)
@@ -212,6 +215,32 @@ class MailArchive:
             db.executemany('INSERT OR IGNORE INTO mail_people VALUES (?,?,?)',
                           [(self.mailbox,p.lower(),view['thread_id']) for p in set(people)])
         return True
+    def backfill_priorities(self, limit=16):
+        """Rate bounded legacy mirror rows outside the write lock, never read Gmail."""
+        from app.mail_priority import projection
+        with self.connection() as db:
+            rows=db.execute("""SELECT id,summary,updated FROM mail_threads
+                WHERE mailbox=? AND json_extract(summary,'$.priority_version') IS NULL
+                ORDER BY recent DESC,latest_ms DESC LIMIT ?""",(self.mailbox,limit)).fetchall()
+        count=0
+        for tid,raw,updated in rows:
+            # Load only one body at a time. A concurrent sync or disposition must win.
+            with self.connection() as db:
+                row=db.execute("SELECT snapshot FROM mail_threads WHERE mailbox=? AND id=? AND updated=?",
+                               (self.mailbox,tid,updated)).fetchone()
+            if not row:continue
+            summary=json.loads(raw)
+            try:
+                values=projection(json.loads(zlib.decompress(row[0])),summary,self.mailbox)
+            except (ValueError,TypeError,zlib.error):
+                values={'priority_version':1,'business_priority':None}
+            with self.connection() as db:
+                db.execute('BEGIN IMMEDIATE')
+                self._guard(db)
+                count+=db.execute("UPDATE mail_threads SET summary=? WHERE mailbox=? AND id=? AND updated=? AND summary=?",
+                                  (json.dumps({**summary,**values},ensure_ascii=False),self.mailbox,tid,updated,raw)).rowcount
+        return count
+
     def remove(self, tid):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")

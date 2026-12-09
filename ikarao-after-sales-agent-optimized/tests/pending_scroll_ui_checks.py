@@ -173,8 +173,8 @@ with synthetic_page(out,viewport={'width':1440,'height':900}) as page:
     until("rows.length===120 && !paging")
     assert note('manual refresh and load more')['nodes']==120
     assert all(q.get('scope')=='recent' and q.get('draft_filter')=='all' for q in queries)
-    for sort in ('oldest','waiting','newest'):
-        page.locator('#mail-sort').select_option(sort)
+    for sort in ('oldest','newest'):
+        page.locator('#mail-sort').click()
         until("rows.length===100 && !paging")
         page.locator('#load-more').click()
         until("rows.length===120 && !paging")
@@ -182,7 +182,7 @@ with synthetic_page(out,viewport={'width':1440,'height':900}) as page:
         assert queries[-1].get('page_token')=='900:case100'
         ids=page.evaluate("rows.map(r=>r.id)")
         assert ids==[row['id'] for row in (rows if sort=='newest' else rows[::-1])]
-    print('PASS all three sort modes retain server order and cursor over both pages')
+    print('PASS both time directions retain server order and cursor over both pages')
     page.evaluate("changeTab('archive')")
     until("rows.length===120 && !next")
     assert snapshot()['nodes']<60

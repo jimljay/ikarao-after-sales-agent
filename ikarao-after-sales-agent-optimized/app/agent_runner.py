@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.config import Settings
-from app.support_plan import case_procedure, evidence_intake, confirms_resolution, plan_reply, internal_leak
+from app.support_plan import assess_turn, evidence_intake, confirms_resolution, internal_leak
 from app.support_examples import select_support_examples
 from app.emotion_guardrails import (
     FOLLOW_UP_RISK,
@@ -23,7 +23,6 @@ from app.emotion_guardrails import (
     SAFETY_ESCALATION_PATTERNS,
     SAFETY_RISK,
     CustomerTriage,
-    analyze_customer_emotion_and_risk,
     clean_customer_text,
     customer_turn_bodies,
     has_risk_escalation_signal,
@@ -513,11 +512,7 @@ class AfterSalesAgentRunner:
         from app.reply_focus import context as focus_context,review as review_focus
         focus=focus_context(turns)
         subject = thread_ctx.get("subject") or ""
-        triage = analyze_customer_emotion_and_risk(turns, latest_customer_text, subject)
-        sop = case_procedure(turns, subject, self.settings.support_email)
-        if '09.1' in sop['ids'] and SAFETY_RISK not in triage.business_risks:
-            triage = replace(triage, business_risks=[*triage.business_risks, SAFETY_RISK])
-        plan = plan_reply(turns, subject, triage)
+        triage, sop, plan = assess_turn(turns, latest_customer_text, subject, self.settings.support_email)
         sop_audit = {k:sop[k] for k in ('version','ids','disposition')}
         if sop['disposition'] == 'no_reply' and SAFETY_RISK not in triage.business_risks:
             reason = '建议不回复，请人工确认是否仍有待办。原邮件和草稿保持不变。'

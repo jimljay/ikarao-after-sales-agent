@@ -76,12 +76,12 @@ with synthetic_page(out,viewport={'width':1440,'height':900},timezone_id='Asia/S
       };
       await mailToolsStart();await load();
     }""",title)
-    assert loc('#mail-channel').is_hidden() and loc('#mail-sort option').count()==3
+    assert loc('#mail-channel').is_hidden() and loc('#mail-sort').inner_text()=='最新在前 ↓'
     assert loc('#draft-list .draft').first.get_attribute('data-id')=='case20'
-    for sort in ('oldest','waiting'):
-        loc('#mail-sort').select_option(sort)
+    for sort in ('oldest','newest'):
+        loc('#mail-sort').click()
         wait("s=>!paging&&fixture.operations.filter(c=>c.path==='/review/mailbox').at(-1).url.includes('sort='+s)",arg=sort)
-        assert loc('#draft-list .draft').first.get_attribute('data-id')=='case01'
+        assert loc('#draft-list .draft').first.get_attribute('data-id')==('case01' if sort=='oldest' else 'case20')
     assert '12/08 17:01' in loc('[data-id=case02] time').inner_text()
     loc('[data-id=case02]').click()
     wait("selected?.id==='d-case02'&&!$('send').disabled")

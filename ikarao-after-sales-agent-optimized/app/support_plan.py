@@ -196,6 +196,16 @@ def confirms_resolution(text):
     return closed and not _still_open(remaining) and not _matches(remaining)
 
 
+def assess_turn(turns, latest, subject, mailbox):
+    """The pre-draft assessment shared by the writer and the mirrored inbox."""
+    from dataclasses import replace
+    triage = analyze_customer_emotion_and_risk(turns, latest, subject)
+    procedure = case_procedure(turns, subject, mailbox)
+    if '09.1' in procedure['ids'] and SAFETY_RISK not in triage.business_risks:
+        triage = replace(triage, business_risks=[*triage.business_risks, SAFETY_RISK])
+    return triage, procedure, plan_reply(turns, subject, triage)
+
+
 def plan_reply(turns, subject="", triage=None):
     """Compute before any business lookup. Only return controlled values."""
     triage = triage or analyze_customer_emotion_and_risk(turns, subject=subject)

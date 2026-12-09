@@ -687,6 +687,7 @@ mailboxChooser=()=>{
   $('mailbox').textContent=ready?inbox.email:'暂无可用邮箱';
   $('to-mailboxes').classList.toggle('hidden',!mbAdmin());
   $('mailbox-count').textContent=available.length+' 个可用';
+  $('priority-sort').classList.toggle('hidden',!isUnified());
   if(isUnified()){
     const source=$('mail-source-filter'),previous=source.dataset.initialized?source.value:new URLSearchParams(location.search).get('source')||'all';
     source.replaceChildren(new Option('全部邮箱','all'));
@@ -2141,6 +2142,9 @@ syncVisibleRows=async()=>{
     if(!item||row.disposition?.active)continue;
     if(row.gmail_history_id&&item.gmail_history_id&&/^\d+$/.test(row.gmail_history_id)&&/^\d+$/.test(item.gmail_history_id)&&
         BigInt(row.gmail_history_id)>BigInt(item.gmail_history_id))continue;
+    // A visible-row refresh can observe the next incoming turn before a full list reload.
+    if(item.latest_customer_message_id&&item.latest_customer_message_id!==row.latest_customer_message_id)
+      row.business_priority=null;
     for(const field of ['reply_state','draft_id','has_supplement_draft','customer_received_ms','channel','channel_label','deadline_ms','phone_hit','priority','can_send','channel_reason','channel_url','has_agent_draft','latest_customer_message_id','last_reply_message_id','gmail_history_id','disposition']){
       if(Object.hasOwn(item,field))row[field]=item[field];
     }

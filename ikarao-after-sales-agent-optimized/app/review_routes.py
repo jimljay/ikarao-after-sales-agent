@@ -68,12 +68,16 @@ def archive() -> ReviewArchive:
     s = services().get_settings()
     if s.state_backend != 'sqlite':
         raise HTTPException(503, detail='当前历史工作台使用本机持久化数据库；云端部署前需配置独立持久化档案存储。')
-    path = os.getenv('REVIEW_DB_PATH') or str(Path(s.operations_db_path).parent / 'review-history.db')
     from app.mailboxes import current
     bound=current.get()
-    if bound and bound.box['id']!='default':
-        path=str(Path(path).with_name('review-history-'+bound.box['id']+'.db'))
-    return ReviewArchive(path,s.support_email)
+    return ReviewArchive(history_path(s.operations_db_path,bound.box['id'] if bound else 'default'),s.support_email)
+
+
+def history_path(operations_path, mailbox_id):
+    path = Path(os.getenv('REVIEW_DB_PATH') or Path(operations_path).with_name('review-history.db'))
+    if mailbox_id != 'default':
+        path=path.with_name('review-history-'+mailbox_id+'.db')
+    return str(path)
 
 
 def users() -> UserStore:

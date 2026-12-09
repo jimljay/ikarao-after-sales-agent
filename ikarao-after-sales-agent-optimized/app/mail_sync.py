@@ -215,6 +215,7 @@ async def tick(force=False):
             await commit(error='storage_low',next_sync=time.time()+60)
             alert('storage_low')
             return
+        await asyncio.to_thread(archive.backfill_priorities)
         profile=await main.verify_mailbox(background=True)
         phase=state.get('phase','recent')
         stage.set(phase)
