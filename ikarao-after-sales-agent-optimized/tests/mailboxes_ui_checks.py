@@ -239,6 +239,9 @@ with synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN') as 
     page.wait_for_url('**?inbox=returns')
     until("document.querySelector('#editor').value==='Reply from returns'")
     assert 'returns' in page.text_content('#thread-subject')
+    assert page.input_value('#reply-language')=='auto'
+    page.select_option('#reply-language','fr')
+    page.evaluate('selectDraftLanguage(selected)')
     assert page.input_value('#reply-language')=='fr'
     page.select_option('#reply-language','auto')
     page.evaluate('selectDraftLanguage(selected)')

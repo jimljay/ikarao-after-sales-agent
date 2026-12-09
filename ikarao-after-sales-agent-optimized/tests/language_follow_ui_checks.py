@@ -142,4 +142,9 @@ with synthetic_page(out, viewport={'width':1440,'height':900},locale='zh-CN') as
     assert editor.input_value()==dutch
     print('PASS Live review_quality on synthetic Dutch mail with quoted English, fixed signature and explicit English override')
     assert not js("fixture.calls.some(c=>c.path.endsWith('/send')||c.path.endsWith('/manual-draft')||c.method==='PUT')")
+    js("()=>{const v=fixture.inbox[3];v.thread.customer_language='';v.thread.target_reply_language='en';v.flags={customer_language:'',target_reply_language:'en'}}")
+    click('04')
+    wait("selected?.id==='d-case04'&&!$('rewrite').disabled")
+    assert choice.input_value()=='auto' and auto.inner_text()=='跟随客户语言',auto.inner_text()
+    print('PASS Unknown customer language uses neutral follow label even when an older draft has a target')
     assert not errors, errors

@@ -587,6 +587,7 @@ def version():
 
 
 def language(payload):
+    """Default language for a new outbound composition without an incoming message."""
     if 'reply_language' in payload.model_fields_set or current.get() is None:
         return payload
     b=current.get().box

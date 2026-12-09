@@ -143,7 +143,7 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     click('case14');ready('case14');release('/review/threads/case12/prepare-reply')
     assert editor.input_value()=='' and choice.input_value()=='auto'
     checks.append('A prior unsaved Chinese acknowledgement is not shown as a saved draft; the next English selection resets the rewrite choice')
-    page.evaluate("""()=>{const v=fixture.inbox[14];v.body='此前由客服保存的中文正文。';v.thread.target_reply_language='en';v.thread.language_mismatch=true}""")
+    page.evaluate("""()=>{const v=fixture.inbox[14];v.body='此前由客服保存的中文正文。';v.thread.customer_language='en';v.thread.target_reply_language='en';v.thread.language_mismatch=true}""")
     click('case15');ready('case15')
     assert editor.input_value()=='此前由客服保存的中文正文。' and page.locator('#reply-language-warning').is_visible()
     assert choice.input_value()=='auto' and '英语' in page.locator('#reply-language-auto').inner_text()

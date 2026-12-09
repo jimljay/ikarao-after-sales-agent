@@ -1493,7 +1493,7 @@ $('reply-language').addEventListener('change',()=>{
 });
 function sameRewrite(snapshot){
   return !!snapshot&&!selected?.stale&&!dispositionBusy&&rewriteSnapshot===snapshot&&
-    selected?.thread_id===snapshot.draft.thread_id&&latestMessageId(selected)===snapshot.message&&
+    snapshot.mailbox===(inbox?.id??null)&&selected?.thread_id===snapshot.draft.thread_id&&latestMessageId(selected)===snapshot.message&&
     selected?.id===snapshot.draft.id&&selected?.revision===snapshot.draft.revision&&
     snapshot.language===($('reply-language').value||'auto');
 }
@@ -1521,7 +1521,7 @@ $('rewrite').onclick=async()=>{
   if(!selected?.revision||editorLocked()||rewritePending||composerLoading||composerFailed)return;
   // Browser form restoration must not turn an automatic follow into a manual override.
   selectDraftLanguage(selected);
-  const snapshot={draft:selected,body:$('editor').value,message:latestMessageId(selected),language:$('reply-language').value||'auto'};
+  const snapshot={draft:selected,mailbox:inbox?.id??null,body:$('editor').value,message:latestMessageId(selected),language:$('reply-language').value||'auto'};
   rewriteSnapshot=snapshot;rewriteResult=null;rewritePending=true;updateSend();
   $('view-rewrite').classList.add('hidden');$('save-state').textContent='正在重新起草，可继续编辑正文…';
   try{

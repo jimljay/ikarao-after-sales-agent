@@ -213,7 +213,9 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
     record = await asyncio.to_thread(archive().get_thread, value['thread_id'])
     reading = next((e['data'].get('attachment_readings') for e in (record or {}).get('events',[]) if e.get('draft_id')==value['id'] and e['action']!='generated_preview' and e['data'].get('attachment_readings') is not None), [])
     knowledge=await asyncio.to_thread(archive().draft_evidence,value['id'],value)
-    replacement=None if explicit_preview else await asyncio.to_thread(archive().legacy_preview,value,requested_language)
+    from app.reply_quality import target_language
+    preview_language=target_language(value.get('turns',[]),requested_language)
+    replacement=None if explicit_preview else await asyncio.to_thread(archive().legacy_preview,value,preview_language)
     if replacement is not None:
         body=replacement.get('preview_body','')
         value={**value,'body':body,'reply_body':body,'legacy_machine_placeholder':True,'saved':False}
@@ -222,7 +224,11 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
         knowledge={**knowledge,**(review_scores(replacement.get('support_plan')) if score_message(value) else {}),**{k:v for k,v in replacement.items() if k.startswith('knowledge_') or k in {'target_reply_language','language_repair','requested_language','erp_status','erp_evidence','attachment_readings','reviewed_preview_id'}}}
     if replacement is not None and (not score_message(value) or score_message(value)!=replacement.get('parent_message_id')):
         knowledge.pop('requested_language', None)
-    language=knowledge.get('requested_language','auto') if requested_language=='auto' else requested_language
+    # A historical operator choice describes that draft. A new reply selection
+    # follows its own target; final send review uses the saved draft's provenance.
+    language=requested_language
+    if language=='auto' and (explicit_preview or value.get('new_mail')):
+        language=knowledge.get('requested_language','auto')
     generation=knowledge.get('attachment_readings',reading)
     latest=generation
     if generation or any(t.get('attachments') for t in value.get('turns',[])):
@@ -712,8 +718,6 @@ class Rewrite(BaseModel):
 
 @api.post('/drafts/{draft_id}/rewrite')
 async def rewrite(draft_id: str, payload: Rewrite, request: Request):
-    from app.mailboxes import language
-    payload=language(payload)
     main = services()
     main.require_gmail()
     main.require_llm()
@@ -739,7 +743,7 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
         except DocumentError as exc:
             raise HTTPException(409,detail=str(exc)) from None
         await stage(request,'模型正在分析对话并起草回复')
-        result = await main.get_agent_runner().process_ticket({**ctx, 'reply_language': payload.reply_language})
+        result = await main.get_agent_runner().process_ticket({**ctx, 'reply_language': payload.reply_language, 'requested_language': payload.reply_language})
         if result.get('suggested_no_reply'):
             raise HTTPException(409, detail=result['reason'])
         if result.get('processing_error') or not result.get('draft_reply', '').strip():
@@ -1240,8 +1244,6 @@ async def visible_threads(payload:VisibleThreads):
 
 @api.post('/threads/{thread_id}/prepare-reply')
 async def prepare_reply(thread_id: str, payload: AutoDraftConsent):
-    from app.mailboxes import language
-    payload=language(payload)
     if not thread_id.strip() or len(thread_id) > 128:
         raise HTTPException(422, detail='无效邮件线程。')
     main = services()
@@ -1307,7 +1309,7 @@ async def prepare_reply(thread_id: str, payload: AutoDraftConsent):
     # thread. Existing manual drafts are preserved; only one Agent reply is made.
     from app.mailboxes import current, version
     binding=current.get()
-    dedupe = 'workbench-prepare:'+main.get_settings().support_email+':'+thread_id+':'+turns[-1]['id']+':'+first['language']
+    dedupe = 'workbench-prepare:'+main.get_settings().support_email+':'+thread_id+':'+turns[-1]['id']+':'+payload.reply_language+':'+first['language']
     for _ in range(20):
         try:
             job, _ = await asyncio.to_thread(main.get_operations().enqueue,'workbench_prepare',

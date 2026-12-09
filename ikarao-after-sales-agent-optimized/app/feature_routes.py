@@ -613,8 +613,6 @@ def launch_job(job,payload,actor_data,kind,target):
 
 @router.post('/drafts/{draft_id}/rewrite-jobs')
 async def rewrite_job(draft_id:str,payload:review.Rewrite,request:Request):
-    from app.mailboxes import language
-    payload=language(payload)
     review.services().require_llm();review.services().require_gmail()
     job,created=store().new_job(draft_id,payload.revision,actor(request),reply_language=payload.reply_language)
     if created:launch_job(job,payload,request.state.actor,'rewrite',draft_id)
@@ -671,8 +669,6 @@ async def generate_followup(thread_id,request,requested_language='auto',expected
 
 @router.post('/threads/{thread_id}/followup-draft')
 async def followup_draft(thread_id:str,payload:review.AutoDraftConsent,request:Request):
-    from app.mailboxes import language
-    payload=language(payload)
     review.services().require_llm();review.services().require_gmail()
     if len(thread_id)>128:raise HTTPException(422)
     view=await review.gmail('read_review_thread',thread_id)

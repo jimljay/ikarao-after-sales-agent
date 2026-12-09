@@ -26,7 +26,7 @@ with ExitStack() as stack:
     stack.callback(fixture.doCleanups)
     stack.callback(fixture.tearDown)
     primary,second=fixture.boxes()
-    fixture.change(channel='Shopify')
+    fixture.change(channel='Shopify',reply_language='en')
     second=fixture.second
     for box,n in [(primary,1),(second,2)]:
         fixture.seed(box,'collision',CUTOFF_MS+n,agent=n==1)
@@ -37,6 +37,8 @@ with ExitStack() as stack:
     page.set_default_timeout(8000)
     errors=[]
     traffic=[]
+    prepare_languages=[]
+    rewrite_languages=[]
     held=[]
     hold=False
     actor=fixture.admin
@@ -70,14 +72,23 @@ with ExitStack() as stack:
         elif path=='/review/automation':
             value=dict(enabled=False,ready=True)
         elif path.endswith('/prepare-reply'):
+            prepare_languages.append(req.post_data_json.get('reply_language'))
             tid=path.split('/')[-2]
             who=name.lower()+'@example.test'
             value=dict(status='ready',draft=dict(id='same-draft',thread_id=tid,revision='r1',thread_revision='t1',
+                customer_language='nl' if box['id']==second['id'] else 'en',target_reply_language='en',
                 latest_customer_message_id='incoming',subject='Re: Ticket '+tid,to=who,body='Hello '+name,
                 turns=[dict(id='incoming',role='customer',sender=who,body='Question from '+name)]))
             if hold and key==primary['id']:
                 held.append((route,value))
                 return
+        elif path.endswith('/rewrite-jobs'):
+            rewrite_languages.append((key,req.post_data_json['reply_language']))
+            value=dict(id='language-demo',status='queued')
+        elif path=='/review/rewrite-jobs/language-demo':
+            language=rewrite_languages[-1][1]
+            value=dict(status='complete',result=dict(body='Synthetic rewrite',customer_language='nl',
+                target_reply_language='nl' if language=='auto' else language))
         elif path.endswith('/customer-profile'):
             value=dict(email=name.lower()+'@example.test',profile=dict(fields={},revision=1,purchases=[]),inquiry=dict(models=['Break X1']))
         elif path.endswith('/composer'):
@@ -113,6 +124,21 @@ with ExitStack() as stack:
         assert box['email'] in page.inner_text('#reply-from') and page.is_visible('#reply-from-row')
     until("document.querySelector('#editor').value==='Hello Jamie'")
     sender(second)
+    choice=page.locator('#reply-language')
+    assert choice.input_value()=='auto', 'Mailbox default leaked into reply selector: '+choice.input_value()
+    assert page.inner_text('#reply-language-auto')=='跟随客户 · 荷兰语'
+    assert prepare_languages[-1]=='auto', prepare_languages
+    assert page.input_value('#editor')=='Hello Jamie'
+    page.screenshot(path=out/'follow-customer.png')
+    page.locator('.rewrite-tools').screenshot(path=out/'follow-control.png')
+    for language in ('auto','de'):
+        if language!='auto':
+            choice.select_option(language)
+        page.click('#rewrite')
+        page.locator('#rewrite-preview').wait_for()
+        assert rewrite_languages[-1]==(second['id'],language), rewrite_languages
+        page.click('#rewrite-keep')
+    assert page.input_value('#editor')=='Hello Jamie'
     assert page.locator('.device-identifiers dt').all_text_contents()==['SN','购买渠道']
     assert page.locator('.device-identifiers dd').last.inner_text()=='—'
     assert page.locator('#draft-list [data-id="collision"]').count()==2
@@ -126,8 +152,10 @@ with ExitStack() as stack:
     hold=True
     row(1).click()
     until("document.querySelector('#reply-from').textContent.includes("+repr(primary['email'])+")")
+    assert choice.input_value()=='auto'
     row(0).click()
     until("document.querySelector('#editor').value==='Hello Jamie'")
+    assert choice.input_value()=='auto' and page.inner_text('#reply-language-auto')=='跟随客户 · 荷兰语'
     for route,value in held:
         route.fulfill(json=value)
     assert held
@@ -150,6 +178,7 @@ with ExitStack() as stack:
     print('PASS Late reply cannot replace other account, unsaved body protected, reviewed From and To bound')
     page.click('#new-mail')
     page.select_option('#write-channel',second['id'])
+    assert page.input_value('#write-language')=='en'
     page.fill('#write-body','Separate outgoing note')
     page.click('#write-close')
     page.fill('#editor','Hello Alex')

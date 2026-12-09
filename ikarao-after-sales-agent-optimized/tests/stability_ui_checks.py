@@ -190,6 +190,7 @@ with synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN') as 
     click('#auto-status')
     assert not visible('#health-manage')
     click('#health-automation')
+    page.wait_for_selector('#automation-dialog[open]')
     assert page.is_disabled('#auto-enabled') and not visible('#save-auto')
     assert not errors,errors
     print('PASS Staff controls, zero unhandled errors or external operations')

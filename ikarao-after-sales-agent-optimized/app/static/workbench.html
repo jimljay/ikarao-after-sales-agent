@@ -642,19 +642,25 @@ function showThread(view){
   $('thread-subject').textContent=view.subject||'邮件对话';const turns=view.turns||[];const latestIndex=turns.findLastIndex(t=>!t.is_support&&t.role!=='support');const currentIndex=latestIndex<0?turns.length-1:latestIndex;const message=t=>`<article class="message"><div class="sender"><span class="avatar ${t.is_support||t.role==='support'?'warm':''}">${t.is_support||t.role==='support'?'IK':notice?'通':'客'}</span><div><div class="name">${esc(t.sender||t.from||(t.role==='support'?'Ikarao Team':notice?'系统通知':'客户'))}</div><div class="email-sub">${esc(t.date||'')}</div></div></div><div class="email-body">${esc(t.display_body??t.body??'（此邮件无文本正文）')}</div>${t.quoted_body?`<details class="mail-quote"><summary>查看这封邮件引用的历史内容</summary><pre>${esc(t.quoted_body)}</pre></details>`:''}${t.attachments?.length?`<div class="mail-files">${t.attachments.map((a,i)=>`<span class="inbound-file"><button class="button attachment" data-message="${esc(t.id)}" data-file="${i}" title="预览附件；可在预览中下载原文件">${esc(a.filename)}</button><span class="inbound-reading" role="status">尚无读取结果</span><span class="preview-feedback" role="status"></span></span>`).join('')}</div>`:''}${t.truncated?'<p class="muted">正文较长，请在 Gmail 核查完整内容。</p>':''}</article>`;$('thread-messages').innerHTML=turns.length?message(turns[currentIndex])+(turns.length>1?`<details class="history-messages"><summary>之前的对话 · ${turns.length-1} 封</summary>${turns.filter((t,i)=>i!==currentIndex).map(message).join('')}</details>`:''):'<div class="empty-state">暂时没有对话正文</div>';$('note-box').classList.add('hidden');$('details-history').textContent='';if(!notice)addCustomerHistory(view);document.querySelectorAll('[data-file]').forEach(b=>b.onclick=()=>openAttachment(view.thread_id||selected?.thread_id,b.dataset.message,Number(b.dataset.file),b));}
 let manualRewriteLanguage=null,mailToolsStart=null,personalMode=false;
 function draftText(view){return view.editor_body??view.reply_body??view.body??''}
-function selectDraftLanguage(view){
+function replyLanguageChoice(view){
   const choice=manualRewriteLanguage;
+  if(!choice||choice.mailbox!==(inbox?.id??null)||choice.thread!==view.thread_id)return 'auto';
   const message=latestMessageId(view);
-  const sameMessage=choice&&view.thread_id===choice.thread&&(!choice.message||message===choice.message);
-  if(sameMessage&&message&&!choice.message)choice.message=message;
-  // The language of a previous draft is not a choice made by this operator.
-  const language=view.customer_language||view.target_reply_language;
-  const label=language&&language!=='auto'&&Array.from($('reply-language').options||[]).find(option=>option.value===language)?.textContent;
+  if(choice.message)return choice.message===message?choice.value:'auto';
+  // While the first detail response is pending, a choice belongs only to this open request.
+  if(choice.opening!==opening)return 'auto';
+  if(message)choice.message=message;
+  return choice.value;
+}
+function selectDraftLanguage(view){
+  const field=$('reply-language');
+  const language=view.customer_language;
+  const label=language&&language!=='auto'&&Array.from(field.options||[]).find(option=>option.value===language)?.textContent;
   $('reply-language-auto').textContent=label?'跟随客户 · '+label:'跟随客户语言';
-  $('reply-language').value=sameMessage?choice.value:inbox?.reply_language||'auto';
+  field.value=replyLanguageChoice(view);
 }
 $('reply-language').onchange=()=>{
-  if(selected)manualRewriteLanguage={thread:selected.thread_id,message:latestMessageId(selected),value:$('reply-language').value};
+  if(selected)manualRewriteLanguage={mailbox:inbox?.id??null,thread:selected.thread_id,message:latestMessageId(selected),opening,value:$('reply-language').value};
 };
 const teamName='Ikarao Team';
 const defaultReplySignature='Best regards,\n'+teamName;
@@ -712,12 +718,12 @@ function displayOpeningReply(view){
     count();updateSend();$('save-state').textContent='已保留当前编辑 · 尚未保存';
   }
 }
-function showOpeningEditor(thread,id,fromList=false,provisional=null,verifying=false){
+function showOpeningEditor(thread,id,fromList=false,provisional=null,verifying=false,requestLanguage='auto'){
   const saved=(provisional?.source==='last_saved'||verifying&&provisional?.source==='generated')&&!!provisional.body?.trim();
   const body=saved?provisional.editor_body??provisional.body:'';
   const latest=(thread.turns||[]).findLast(t=>!t.is_support&&t.role!=='support');
   displayOpeningReply({...thread,id,thread_id:id,revision:null,localReply:true,fromList,savedSnapshot:saved,verifying,editor_body:undefined,
-    customer_language:fromList?undefined:provisional?.customer_language||provisional?.language||thread.customer_language,
+    customer_language:fromList?undefined:provisional?.customer_language||thread.customer_language||(requestLanguage==='auto'?provisional?.language:undefined),
     target_reply_language:fromList?undefined:provisional?.target_reply_language||thread.target_reply_language,
     language_mismatch:!fromList&&saved&&provisional.language_mismatch===true,
     subject:thread.subject||'',to:latest?.sender||latest?.from||thread.sender||thread.customer||'',
@@ -780,7 +786,8 @@ async function openRow(id,rowHint=null,afterMissing=false){
       showOpeningEditor(row,id,true,localFirst);
       $('drafting-indicator').classList.toggle('hidden',!!selected.body);
     }
-    const prepared=await api('/review/threads/'+encodeURIComponent(id)+'/prepare-reply','POST',{confirmed:true});
+    const requestLanguage=replyLanguageChoice(selected);
+    const prepared=await api('/review/threads/'+encodeURIComponent(id)+'/prepare-reply','POST',{confirmed:true,reply_language:requestLanguage});
     async function verifySnapshot(){
       const current=selected,mid=prepared.provisional.message_id;
       if(!isCurrent()||!current?.verifying||current.verificationBusy)return;
@@ -844,7 +851,7 @@ async function openRow(id,rowHint=null,afterMissing=false){
       if(!snapshot?.message_id||snapshot.message_id!==latestMessageId(prepared.thread)||!['generated','last_saved'].includes(snapshot.source)){
         selected.verifying=true;throw Error('无法确认草稿所属来信，请重新打开。');
       }
-      showOpeningEditor(prepared.thread,id,false,snapshot,true);
+      showOpeningEditor(prepared.thread,id,false,snapshot,true,requestLanguage);
       $('drafting-indicator').classList.add('hidden');
       $('verify-draft').onclick=verifySnapshot;
       await verifySnapshot();return;
@@ -852,7 +859,7 @@ async function openRow(id,rowHint=null,afterMissing=false){
     const provisional=matchingSaved&&prepared.provisional?.source!=='last_saved'
       ? {...prepared.provisional,body:draftText(cached),source:'last_saved',language_mismatch:false} : prepared.provisional;
     if(provisional?.source==='last_saved'&&provisional.message_id&&provisional.body?.trim())detailCache.set('saved-snapshot:'+id,provisional);
-    showOpeningEditor(prepared.thread,id,false,provisional);
+    showOpeningEditor(prepared.thread,id,false,provisional,false,requestLanguage);
     if(prepared.status==='paused'||(prepared.status==='preparing'&&!prepared.job_id)){
       if(!selected.localEdited&&!selected.body)$('save-state').textContent='可直接输入回复；当前没有进行中的起草任务。';
       return;
