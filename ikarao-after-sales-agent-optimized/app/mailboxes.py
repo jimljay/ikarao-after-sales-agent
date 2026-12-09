@@ -23,6 +23,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import review_routes as review
+from app.config import _clean_secret
 from app.gmail_client import DRAFT_ONLY_SCOPES
 from app.mail_display import DEFAULT_SIGNOFF
 from app.operations import OperationsStore
@@ -135,15 +136,50 @@ def key_bytes():
     return key
 
 
-def crypt(b, value=None):
+# 1.7.11 stored nonce+ciphertext under the original GMAIL_CLIENT_* pair.
+# A distinct, authenticated format prevents a Web grant from falling through
+# to that pair when Web configuration is removed or changed.
+WEB_GRANT = b'IK-GMAIL-WEB-2\0'
+
+
+def web_client():
+    cid = _clean_secret(os.getenv('MAILBOX_OAUTH_CLIENT_ID', ''))
+    secret = _clean_secret(os.getenv('MAILBOX_OAUTH_CLIENT_SECRET', ''))
+    if not cid or not secret or cid == base().gmail_client_id:
+        raise ValueError('independent_web_client_required')
+    return cid, secret
+
+
+def grant_client(b):
+    if b['grant_enc'].startswith(WEB_GRANT):
+        return web_client()
+    # Never try the new Web client on a grant issued by the original pair.
+    s = base()
+    if not s.gmail_client_id or not s.gmail_client_secret:
+        raise ValueError('legacy_client_unavailable')
+    return s.gmail_client_id, s.gmail_client_secret
+
+
+def crypt(b, value=None, *, issuing_id=None):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    aes=AESGCM(key_bytes())
-    aad=(b['id']+'\0'+b['email']).encode()
-    if value is not None:
-        nonce=os.urandom(12)
-        return nonce+aes.encrypt(nonce,value.encode(),aad)
-    data=b['grant_enc']
-    return aes.decrypt(data[:12],data[12:],aad).decode()
+    aes = AESGCM(key_bytes())
+    aad = (b['id']+'\0'+b['email']).encode()
+    data = b['grant_enc']
+    if value is not None or data.startswith(WEB_GRANT):
+        cid = web_client()[0]
+        if issuing_id is not None and issuing_id != cid:
+            raise ValueError('web_client_changed')
+        aad += WEB_GRANT + cid.encode()
+        if value is not None:
+            nonce = os.urandom(12)
+            return WEB_GRANT + nonce + aes.encrypt(nonce, value.encode(), aad)
+        data = data[len(WEB_GRANT):]
+    return aes.decrypt(data[:12], data[12:], aad).decode()
+
+
+def state_digest(state, client_id, uri):
+    # In-flight callbacks from a different OAuth application cannot complete.
+    return digest('web-v2\0'+client_id+'\0'+uri+'\0'+state)
 
 
 def paths(b):
@@ -171,11 +207,13 @@ def bind(b, uid='', sid=''):
     s=base()
     if b['grant_enc'] is not None:
         try:
+            cid,secret=grant_client(b)
             token=crypt(b)
         except Exception:
-            raise HTTPException(503,'邮箱授权不可用，请管理员检查服务器密钥。') from None
+            raise HTTPException(503,'邮箱授权不可用，请管理员核对授权客户端及密钥。') from None
         op,state=paths(b)
         s=replace(s,support_email=b['email'],gmail_refresh_token=token,
+                  gmail_client_id=cid,gmail_client_secret=secret,
                   operations_db_path=op,sqlite_db_path=state)
     elif b['id']!='default':
         raise HTTPException(503,'邮箱未授权。')
@@ -262,8 +300,8 @@ def redirect():
 def configured(request):
     try:
         key_bytes()
-        return bool(base().gmail_client_id and base().gmail_client_secret and
-                    redirect()==str(request.base_url).rstrip('/')+CALLBACK)
+        web_client()
+        return redirect()==str(request.base_url).rstrip('/')+CALLBACK
     except ValueError:
         return False
 
@@ -396,6 +434,7 @@ async def start(payload:Start,request:Request):
     a,sid=administrator(request)
     if not configured(request):
         raise HTTPException(503,'Google 授权尚未配置，请管理员核对服务端设置。')
+    client_id,uri=web_client()[0],redirect()
     state=secrets.token_urlsafe(32)
     verifier=secrets.token_urlsafe(48)
     with init().connection() as db:
@@ -405,8 +444,8 @@ async def start(payload:Start,request:Request):
             raise HTTPException(409,'请刷新邮箱设置。')
         db.execute('DELETE FROM mailbox_states WHERE expires<=?',(time.time(),))
         db.execute('INSERT INTO mailbox_states VALUES(?,?,?,?,?,?,?)',
-                   (digest(state),a['id'],sid,time.time()+TTL,payload.mailbox_id,payload.revision,verifier))
-    params=dict(client_id=base().gmail_client_id,redirect_uri=redirect(),response_type='code',
+                   (state_digest(state,client_id,uri),a['id'],sid,time.time()+TTL,payload.mailbox_id,payload.revision,verifier))
+    params=dict(client_id=client_id,redirect_uri=uri,response_type='code',
                 access_type='offline',prompt='consent select_account',scope=' '.join(DRAFT_ONLY_SCOPES),
                 state=state,code_challenge_method='S256',
                 code_challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('='))
@@ -432,19 +471,28 @@ async def landing(request:Request):
           'Content-Security-Policy':f"default-src 'none'; connect-src 'self'; script-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'"})
 
 
-async def exchange(code, verifier):
+async def exchange(code, verifier, *, credentials, uri):
+    cid,secret=credentials
+    client_fields={'client_id':cid,'client_secret':secret}
     async with httpx.AsyncClient(timeout=15,trust_env=False) as client:
-        response=await client.post('https://oauth2.googleapis.com/token',data={
-            'client_id':base().gmail_client_id,'client_secret':base().gmail_client_secret,
-            'code':code,'code_verifier':verifier,'redirect_uri':redirect(),'grant_type':'authorization_code'})
-        response.raise_for_status()
-        token=response.json()
+        async def obtain(**fields):
+            response=await client.post('https://oauth2.googleapis.com/token',data={**client_fields,**fields})
+            response.raise_for_status()
+            return response.json()
+
+        token=await obtain(code=code,code_verifier=verifier,redirect_uri=uri,grant_type='authorization_code')
         if not set(DRAFT_ONLY_SCOPES)<=set(token.get('scope','').split()) or not token.get('refresh_token'):
             raise ValueError('incomplete')
+        # Validate the durable credential, not just the short-lived access
+        # token. No existing grant is touched before the refresh and identity
+        # check both succeed.
+        fresh=await obtain(grant_type='refresh_token',refresh_token=token['refresh_token'])
+        if 'scope' in fresh and not set(DRAFT_ONLY_SCOPES)<=set(fresh['scope'].split()):
+            raise ValueError('incomplete')
         profile=await client.get('https://gmail.googleapis.com/gmail/v1/users/me/profile',
-                                 headers={'Authorization':'Bearer '+token['access_token']})
+                                 headers={'Authorization':'Bearer '+fresh['access_token']})
         profile.raise_for_status()
-        return profile.json()['emailAddress'].lower(),token['refresh_token']
+        return profile.json()['emailAddress'].lower(),fresh.get('refresh_token') or token['refresh_token']
 
 
 class Callback(BaseModel):
@@ -457,18 +505,19 @@ async def finish(payload:Callback,request:Request):
     a,sid=administrator(request)
     if not configured(request):
         raise HTTPException(503,'授权未配置。')
+    credentials,uri=web_client(),redirect()
     users=init()
     with users.connection() as db:
         db.execute('BEGIN IMMEDIATE')
         row=db.execute('SELECT * FROM mailbox_states WHERE hash=? AND actor=? AND session=? AND expires>?',
-                       (digest(payload.state),a['id'],sid,time.time())).fetchone()
+                       (state_digest(payload.state,credentials[0],uri),a['id'],sid,time.time())).fetchone()
         if not row:
             raise HTTPException(409,'授权请求已过期或无效。')
         db.execute('DELETE FROM mailbox_states WHERE hash=?',(row['hash'],))
     if not payload.code:
         raise HTTPException(400,'授权已取消。')
     try:
-        email,token=await exchange(payload.code,row['verifier'])
+        email,token=await exchange(payload.code,row['verifier'],credentials=credentials,uri=uri)
         if not re.fullmatch(r'[^\s<>@,]+@[^\s<>@,]+',email) or not token:
             raise ValueError('profile')
     except Exception:
@@ -476,6 +525,8 @@ async def finish(payload:Callback,request:Request):
     with users.connection() as db:
         db.execute('BEGIN IMMEDIATE')
         check_actor(db,a['id'],sid,True)
+        if not configured(request) or web_client()!=credentials or redirect()!=uri:
+            raise HTTPException(409,'授权配置已变化，请重新发起授权。')
         if row['box']:
             b=load(db,row['box'])
             if b['email']!=email or b['revision']!=row['revision']:
@@ -489,7 +540,7 @@ async def finish(payload:Callback,request:Request):
                 original['member_ids']=[r[0] for r in db.execute("SELECT id FROM users WHERE active=1 AND role='staff'")]
                 save(db,original,a,'mailbox_legacy_members')
             b=dict(legacy(),id=uuid.uuid4().hex,email=email,channel='Gmail',member_ids=[])
-        b.update(grant_enc=crypt(b,token),invalid=False,auth_state='connected')
+        b.update(grant_enc=crypt(b,token,issuing_id=credentials[0]),invalid=False,auth_state='connected')
         save(db,b,a,'mailbox_reauthorize' if row['box'] else 'mailbox_add')
     return {'ok':True}
 

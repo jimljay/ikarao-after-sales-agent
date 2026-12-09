@@ -20,6 +20,7 @@ from app.gmail_client import GmailServiceClient
 ROOT='/review/mailboxes'
 ORIGIN='http://localhost'
 SECOND='second@example.test'
+REAL_EXCHANGE=mb.exchange
 
 
 class Mailboxes(unittest.TestCase):
@@ -28,7 +29,9 @@ class Mailboxes(unittest.TestCase):
 
     def setUp(self):
         test_workbench.TestWorkbench.setUp(self)
-        os.environ.update(MAILBOX_TOKEN_KEY=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+        os.environ.update(MAILBOX_OAUTH_CLIENT_ID='synthetic-web-client',
+                          MAILBOX_OAUTH_CLIENT_SECRET='synthetic-web-secret',
+                          MAILBOX_TOKEN_KEY=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
                           MAILBOX_OAUTH_REDIRECT_URI=ORIGIN+mb.CALLBACK)
         users=review.users()
         users.setup(users.grant_setup(),'adminQA','Admin QA','testing')
@@ -67,6 +70,9 @@ class Mailboxes(unittest.TestCase):
         r=self.admin.post(ROOT+'/oauth/start',json=fields)
         self.assertEqual(r.status_code,200,r.text)
         q=parse_qs(urlsplit(r.json()['authorization_url']).query)
+        self.assertEqual(q['client_id'],[os.environ['MAILBOX_OAUTH_CLIENT_ID']])
+        self.assertNotIn('client_secret',q)
+        self.assertNotIn(os.environ['MAILBOX_OAUTH_CLIENT_SECRET'],r.text)
         self.assertEqual(q['code_challenge_method'],['S256'])
         self.assertNotIn('gmail.send',q['scope'][0])
         return dict(code='synthetic',state=q['state'][0])
@@ -228,3 +234,100 @@ class Mailboxes(unittest.TestCase):
         self.assertEqual(self.admin.get(ROOT).json()['mailboxes'][1],saved)
         self.assertEqual(self.admin.put(ROOT+'/'+b['id'],json=dict(revision=1,enabled=False)).status_code,409)
         self.assertEqual(ops.auto_scan(SECOND),original)
+
+    def test_web_missing_or_desktop_reused_disables_only_new_authorization(self):
+        original=main.base_settings()
+        for overrides in ({'MAILBOX_OAUTH_CLIENT_ID':''},{'MAILBOX_OAUTH_CLIENT_SECRET':''},
+                          {'MAILBOX_OAUTH_CLIENT_ID':original.gmail_client_id}):
+            with self.subTest(config=tuple(overrides)),patch.dict(os.environ,overrides):
+                state=self.admin.get(ROOT).json()
+                self.assertFalse(state['oauth_configured'])
+                self.assertTrue(state['mailboxes'][0]['available'])
+                self.assertIs(mb.bind(mb.all_boxes()[0]).settings,original)
+                self.assertEqual(self.admin.post(ROOT+'/oauth/start',json={}).status_code,503)
+                self.assertEqual(self.admin.get('/review/drafts/r1').status_code,200)
+        self.exchange.assert_not_called()
+        self.builder.assert_not_called()
+
+    def test_legacy_ciphertext_and_web_grants_never_mix_clients(self):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        self.add()
+        original=main.base_settings()
+        default,second=mb.all_boxes()
+        self.assertIs(mb.bind(default).settings,original)
+        second_settings=mb.bind(second).settings
+        self.assertEqual(second_settings.gmail_client_id,'synthetic-web-client')
+        self.assertEqual(second_settings.gmail_client_secret,'synthetic-web-secret')
+        self.assertEqual(second_settings.gmail_refresh_token,'mock-refresh-not-a-real-grant')
+        # Reproduce 1.7.11 storage without mutating the live row.
+        nonce=secrets.token_bytes(12)
+        aad=(second['id']+'\0'+second['email']).encode()
+        old=dict(second,grant_enc=nonce+AESGCM(mb.key_bytes()).encrypt(nonce,b'old-grant',aad))
+        with patch.dict(os.environ,MAILBOX_OAUTH_CLIENT_ID=''):
+            legacy=mb.bind(old).settings
+            self.assertEqual((legacy.gmail_client_id,legacy.gmail_client_secret,legacy.gmail_refresh_token),
+                             (original.gmail_client_id,original.gmail_client_secret,'old-grant'))
+            self.assertEqual(self.admin.get('/review/drafts/r1',headers=self.h()).status_code,503)
+        for changed in ('different-web-client',original.gmail_client_id):
+            with patch.dict(os.environ,MAILBOX_OAUTH_CLIENT_ID=changed):
+                self.assertEqual(self.admin.get(ROOT).json()['mailboxes'][1]['status'],'reauth_required')
+                self.assertEqual(self.admin.get('/review/drafts/r1',headers=self.h()).status_code,503)
+        self.builder.assert_not_called()
+        self.gmail.read_review_draft.assert_not_called()
+        # A secret may rotate within the same Google project/client.
+        for value in ('rotated-a','rotated-b'):
+            with patch.dict(os.environ,MAILBOX_OAUTH_CLIENT_SECRET=value):
+                bound=mb.current.set(mb.bind(second))
+                try:
+                    main.get_gmail_client()
+                    self.assertEqual(self.builder.call_args.args[0].gmail_client_secret,value)
+                finally:
+                    mb.current.reset(bound)
+        self.assertEqual(self.builder.call_count,2)
+
+    def test_web_client_changed_during_consent_rejected_before_exchange(self):
+        auth=self.start()
+        with patch.dict(os.environ,MAILBOX_OAUTH_CLIENT_ID='other-client'):
+            self.assertEqual(self.admin.post(mb.CALLBACK,json=auth).status_code,409)
+        self.exchange.assert_not_called()
+        self.assertEqual(len(mb.all_boxes()),1)
+
+    def test_desktop_reauthorization_refresh_validation_and_rollback(self):
+        from types import SimpleNamespace
+        old=main.base_settings()
+        def response(**data):
+            return SimpleNamespace(raise_for_status=lambda:None,json=lambda:data)
+        def authorize(fail):
+            state=self.start(mailbox_id='default',revision=0)
+            client=MagicMock()
+            client.post=AsyncMock(side_effect=[response(refresh_token='new-grant',access_token='short-lived',
+                scope=' '.join(mb.DRAFT_ONLY_SCOPES)),ValueError('refresh rejected') if fail else response(access_token='validated')])
+            client.get=AsyncMock(return_value=response(emailAddress=old.support_email))
+            with patch.object(mb,'exchange',REAL_EXCHANGE),patch('app.mailboxes.httpx.AsyncClient') as transport:
+                transport.return_value.__aenter__.return_value=client
+                result=self.admin.post(mb.CALLBACK,json=state)
+            requests=[call.kwargs['data'] for call in client.post.await_args_list]
+            self.assertEqual([row['grant_type'] for row in requests],['authorization_code','refresh_token'])
+            for row in requests:
+                self.assertEqual(row['client_id'],'synthetic-web-client')
+                self.assertEqual(row['client_secret'],'synthetic-web-secret')
+            if fail:
+                client.get.assert_not_called()
+            else:
+                self.assertEqual(client.get.await_args.kwargs['headers']['Authorization'],'Bearer validated')
+            self.assertNotIn('new-grant',result.text)
+            return result.status_code
+        self.assertEqual(authorize(True),502)
+        self.assertIs(mb.bind(mb.all_boxes()[0]).settings,old)
+        self.assertEqual(authorize(False),200)
+        new=mb.all_boxes()[0]
+        self.assertEqual(mb.bind(new).settings.gmail_client_id,'synthetic-web-client')
+        self.assertEqual(mb.bind(new).settings.gmail_refresh_token,'new-grant')
+        self.assertEqual(main.base_settings(),old)
+        state=self.start(mailbox_id='default',revision=new['revision'])
+        self.exchange.return_value=('other@example.test','must-not-replace')
+        self.assertEqual(self.admin.post(mb.CALLBACK,json=state).status_code,409)
+        self.assertEqual(mb.all_boxes()[0],new)
+        with patch.dict(os.environ,MAILBOX_OAUTH_CLIENT_SECRET=''):
+            self.assertEqual(self.admin.get('/review/drafts/r1',headers=self.h(new)).status_code,503)
+            self.gmail.read_review_draft.assert_not_called()

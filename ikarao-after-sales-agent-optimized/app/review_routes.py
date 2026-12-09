@@ -523,6 +523,63 @@ async def drafts(page_token: str = Query('', max_length=1024), refresh: bool = F
     return {'drafts': rows, 'next_page_token': token, 'cached': cached, 'hidden_legacy_count': hidden}
 
 
+def _workbench_health(settings):
+    """Read this mailbox only. Do not probe Gmail or expose cursors, IDs or provider errors."""
+    from app import mail_sync, stability
+    from app.llm_providers import normalize_chat_completions_url
+    provider=settings.llm_provider
+    endpoint='' if provider.lower()=='gemini' else normalize_chat_completions_url(settings.llm_base_url)
+    key=('gemini' if provider.lower()=='gemini' else provider,settings.llm_model,endpoint)
+    with stability._guard:
+        circuit=stability._circuits.get(key)
+        ai_paused=bool(circuit and (circuit.probing or circuit.until>time.monotonic()))
+    enabled=bool(settings.worker_enabled and os.getenv('MAIL_SYNC_ENABLED','').lower()=='true'
+                 and settings.state_backend=='sqlite')
+    try:
+        mirror=mail_sync.store()
+        state=mirror.state()
+        repair=bool(mirror.failures(limit=1))
+    except Exception:
+        return dict(sync_error='unavailable',sync_enabled=enabled,ai_paused=ai_paused,can_retry=False)
+    error=state.get('error')
+    if error and error not in ('storage_low','gmail_rate_limited','history_expired'):
+        error='sync_failed'
+    last=state.get('last_success')
+    # Match the readiness probe's first-sync grace period on a newly started worker.
+    missing=not last and stability._started and time.monotonic()-stability._started>180
+    if enabled and not error and (missing or (last and time.time()-last>900)):
+        error='delayed'
+    return dict(sync_error=error,sync_enabled=enabled,last_success=last,next_sync=state.get('next_sync'),
+                older_error=bool(state.get('older_error')),recovery_required=bool(state.get('recovery_required')),
+                repair_pending=repair,ai_paused=ai_paused,ai_configured=bool(settings.llm_api_key),
+                can_retry=bool(enabled and error in ('sync_failed','delayed','history_expired')))
+
+
+@api.post('/sync-retry')
+async def retry_workbench_sync(request: Request):
+    """One serialized incremental sync pass. No model calls, draft creation or send."""
+    from app import mail_sync, mailboxes
+    binding=mailboxes.current.get()
+    if (not binding or request.state.actor['id']=='operator' or
+            request.headers.get('x-mailbox-id')!=binding.box['id'] or
+            request.headers.get('x-mailbox-revision')!=str(binding.box['revision'])):
+        raise HTTPException(403,detail='请重新核对选中的邮箱。')
+    main=services()
+    health=await asyncio.to_thread(_workbench_health,main.get_settings())
+    if not health['can_retry']:
+        raise HTTPException(409,detail='当前状态不允许手动重试，请刷新同步状态。')
+    # Persist a short cooldown across tabs and workers. tick owns the normal sync lease.
+    ops=await asyncio.to_thread(main.get_operations)
+    if not await asyncio.to_thread(ops.acquire,'manual-sync:'+binding.box['id'],uuid.uuid4().hex,30):
+        raise HTTPException(429,detail='已请求同步，请稍后查看结果。')
+    await asyncio.to_thread(mailboxes.recheck)
+    await mail_sync.tick(force=True)
+    await asyncio.to_thread(mailboxes.recheck)
+    result=await asyncio.to_thread(_workbench_health,main.get_settings())
+    return {'updated':bool(result.get('last_success') and result['last_success']!=health.get('last_success')
+                           and not result['sync_error']),'health':result}
+
+
 @api.get('/automation')
 async def workbench_automation():
     main = services()
@@ -530,7 +587,8 @@ async def workbench_automation():
     state = await asyncio.to_thread(main.get_operations().auto_scan, s.support_email)
     job = await asyncio.to_thread(main.get_operations().get, 'job:'+state['last_job_id']) if state.get('last_job_id') else None
     from app.reply_quality import batch_reply_choice
-    return {'enabled': bool(state.get('enabled')), 'interval_seconds': state['interval_seconds'],
+    return {'health':await asyncio.to_thread(_workbench_health,s),
+            'enabled': bool(state.get('enabled')), 'interval_seconds': state['interval_seconds'],
             'max_threads': state['max_threads'], 'reply_language': batch_reply_choice(state),
             'received_after_ms': state.get('received_after_ms'),
             'ready': bool(s.worker_enabled and s.llm_api_key and s.gmail_client_id and s.gmail_client_secret and s.gmail_refresh_token),

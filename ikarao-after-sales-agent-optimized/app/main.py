@@ -121,7 +121,7 @@ def build_gmail(s):
 
 
 @lru_cache(maxsize=32)
-def mailbox_client(path, identity, revision):
+def mailbox_client(path, identity, revision, credential_key):
     return build_gmail(get_settings())
 
 
@@ -129,7 +129,11 @@ def get_gmail_client():
     global _gmail_client
     s=get_settings()
     if s is not base_settings():
-        return mailbox_client(s.operations_db_path,s.support_email,mailboxes.version())
+        from app.workbench_users import digest
+        # A cached Google client owns its refresh credentials. Do not reuse it
+        # after client-secret rotation or restoring a different grant.
+        credential_key=digest('\0'.join((s.gmail_client_id,s.gmail_client_secret,s.gmail_refresh_token)))
+        return mailbox_client(s.operations_db_path,s.support_email,mailboxes.version(),credential_key)
     if _gmail_client is None:
         _gmail_client=build_gmail(s)
     return _gmail_client

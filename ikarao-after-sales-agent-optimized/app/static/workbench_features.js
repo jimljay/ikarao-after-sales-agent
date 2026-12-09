@@ -108,6 +108,7 @@ const editorLocked=()=>busy||needsVerification()||uploading||removing||!!savePro
 updateSend=()=>{
   originalUpdateSend();renderDelivery();renderPersonalTail();
   $('editor').readOnly=busy||!!selected?.verifying;
+  if(mailboxDirectory&&(automation.health?.ai_paused||automation.last_status==='failed'||automation.last_failed>0||automation.enabled&&!automation.ready))renderOperational();
   $('verify-draft').classList.toggle('hidden',!selected?.verificationError);
   $('verify-draft').disabled=busy||!!selected?.verificationBusy;
   const waiting=!currentBox()||personalMode&&!signatureReady()||needsVerification()||uploading||removing||composerLoading||dispositionBusy||deliveryLocked()||composerFailed||!!selected?.stale;
@@ -487,11 +488,154 @@ function renderContact(){
 // The address displayed here is never used to infer a fallback account.
 let mbFetch=0,mbEdit=null,mbBusy=false,mbUsers=[],oauth=null,mbAction=0;
 const mbAdmin=()=>status.user?.role==='admin'&&mailboxDirectory?.admin===true;
-const mbStatus=m=>({connected:'已授权',disabled:'已停用',reauth_required:'需重新授权',unconfigured:'未配置'})[m.status]||'暂不可用';
+const mbStatus=m=>m.status==='reauth_required'&&['unverified','temporary'].includes(m.auth_state)?'待检测':({connected:'已授权',disabled:'已停用',reauth_required:'需重新授权',unconfigured:'未配置'})[m.status]||'暂不可用';
 const boxName=m=>m.sender_name?m.sender_name+' <'+m.email+'>':m.email;
 function mbMessage(text='',error=false){
   $('mb-message').textContent=text;$('mb-message').classList.toggle('error',error);
 }
+// One mailbox per page. Never substitute another available account for a failed one.
+let healthBusy=false,healthMessage='',checkedTime=null;
+function statusBox(){
+  const id=inbox?.id??new URLSearchParams(location.search).get('inbox')??mailboxDirectory?.selected_id;
+  return id?boxList().find(b=>b.id===id&&(!inbox||b.email===inbox.email)):boxList().length===1?boxList()[0]:null;
+}
+const canCheck=m=>mbAdmin()&&m?.enabled&&m.status==='reauth_required';
+function syncTime(epoch){
+  if(!Number.isFinite(epoch)||epoch<=0)return '';
+  const d=new Date(epoch*1000),today=d.toDateString()===new Date().toDateString();
+  return (today?'':d.toLocaleDateString('zh-CN')+' ')+d.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
+}
+function operationStatus(){
+  const m=statusBox(),active=currentBox(),h=active?automation.health:null;
+  const notes=[],warn=(title,impact,action='',label='')=>notes.push({title,impact,action,label});
+  const needsAuth=['revoked','mismatch'].includes(m?.auth_state);
+  const aiFailed=automation.last_status==='failed'||automation.last_failed>0;
+  if(!active){
+    if(canCheck(m)){
+      const auth=needsAuth&&mailboxDirectory.oauth_configured;
+      warn('邮箱需重连',needsAuth?'此邮箱已停止收发。'+(auth?'请重新授权原邮箱。':'请管理员修复原邮箱授权后重新检测。'):'此邮箱暂时无法收发，请先核对原邮箱连接。',
+        auth?'authorize':'check',auth?'重新授权':'重新检测连接');
+    }else warn('邮箱不可用',mbAdmin()?'请检查邮箱配置或选择可用的收件箱。':'请选择可用收件箱或联系管理员核对权限。',mbAdmin()?'manage':'', '邮箱管理');
+  }else if(healthReadFailed)warn('状态更新失败','暂时无法核实同步和起草状态。','refresh','重新检查');
+  else{
+    if(h?.sync_error){
+      const impact=({gmail_rate_limited:'邮箱服务限流，新邮件可能延迟。请等待自动重试。',storage_low:'存储空间不足，邮件同步已暂停。请联系管理员。',unavailable:'无法读取同步记录，请联系管理员检查服务。',history_expired:'同步记录已过期，部分邮件可能延迟。'})[h.sync_error]||'新邮件可能延迟，仍可查看已载入的邮件。';
+      warn('邮件同步异常',impact,h.can_retry?'sync':'', '立即重试');
+    }
+    if(h?.recovery_required||h?.repair_pending||h?.older_error)warn('部分邮件待同步',h.recovery_required?'部分邮件可能缺失，请管理员核对同步记录。':'部分历史邮件或附件尚未同步完整。');
+    if(h?.ai_paused||automation.enabled&&automation.ready===false||aiFailed){
+      const paused=h?.ai_paused||automation.enabled&&!automation.ready;
+      warn(paused?'AI 起草已暂停':'部分草稿生成失败',paused?'暂时无法自动起草，仍可手动回复。':'最近的起草任务有失败，仍可手动回复。','manual','手写回复');
+    }
+  }
+  if(!selected||selected.reply_state==='notice'||(!selected.localReply&&!selected.revision)||$('editor').disabled||$('editor').readOnly||!editable())for(const n of notes)if(n.action==='manual')n.action='';
+  return {m,h,active,notes,needsAuth,aiFailed};
+}
+renderOperational=()=>{
+  if(demo||!mailboxDirectory)return;
+  const {m,h,active,notes,needsAuth,aiFailed}=operationStatus(),first=notes[0];
+  if(active&&m&&h?.last_success)checkedTime={id:m.id,time:h.last_success};
+  const time=syncTime(h?.last_success??(m&&checkedTime?.id===m.id?checkedTime.time:null));
+  const good=!first&&h?.sync_enabled&&!!h.last_success;
+  const badge=$('auto-status');
+  badge.disabled=false;badge.textContent=first?'运行异常':good?'运行正常':'运行状态';
+  badge.title=first?.title||'运行状态与自动起草设置';
+  badge.classList.toggle('problem',!!first);badge.classList.toggle('working',!!good);
+  $('health-strip').classList.toggle('hidden',!first);
+  $('health-title').textContent=first?.title||'';
+  $('health-last').textContent=time?'上次同步成功 '+time:'';
+  $('health-last').classList.toggle('hidden',!time);
+  $('health-impact').textContent=first?.impact||'';
+  $('health-account').textContent=m?.email||'未选择可用邮箱';
+  $('health-auth').textContent=active?'已连接':needsAuth?'需要重新授权':canCheck(m)?'待核实':m?mbStatus(m):'不可用';
+  $('health-sync').textContent=!active?'连接不可用':healthReadFailed||!h?'暂时无法核实':h.sync_error?'同步异常':!h.sync_enabled?'未启用':h.recovery_required||h.repair_pending||h.older_error?'部分待同步':time?'正常':'等待首次同步';
+  $('health-time').textContent=time||(!active||healthReadFailed||!h||h.sync_error==='unavailable'?'暂时无法读取':'暂无成功记录');
+  $('health-ai').textContent=!active||healthReadFailed?'暂时无法核实':h?.ai_paused?'服务暂时暂停':aiFailed?'最近有失败':!automation.enabled?'自动起草已关闭':!automation.ready?'未就绪':['running','queued'].includes(automation.last_status)?'正在生成':'自动起草已开启';
+  const lines=notes.map(n=>n.title+' · '+n.impact);
+  if(h?.sync_error&&h.next_sync>Date.now()/1000&&h.sync_enabled&&!healthReadFailed)lines.push('下次计划同步 '+syncTime(h.next_sync));
+  $('health-explain').textContent=lines.join('\n');$('health-explain').classList.toggle('hidden',!lines.length);
+  $('health-manage').classList.toggle('hidden',!mbAdmin());
+  $('health-automation').classList.toggle('hidden',!active);
+  $('health-feedback').textContent=healthMessage;
+  for(const id of ['health-action','health-panel-action']){
+    const b=$(id);
+    b.classList.toggle('hidden',!first?.action||id==='health-panel-action'&&first.action==='manage');
+    b.textContent=healthBusy?'正在检查…':first?.label||'';b.disabled=healthBusy;
+    b.onclick=()=>runHealth(first?.action,m);
+  }
+};
+async function manageStatus(m){
+  if(!mbAdmin())return;
+  $('health-panel').close();await openSettings();
+  if(!$('settings-dialog').open)return;
+  await $('to-mailboxes').onclick();
+  const current=boxList().find(b=>boxEqual(m,b));
+  if(m&&current&&$('mailboxes-dialog').open){editBox(current);$('mb-authorize').focus()}
+}
+async function runHealth(action,m,fromEditor=false){
+  if(!action||healthBusy||mbBusy||oauth)return;
+  if(action==='manage'||action==='authorize')return manageStatus(action==='authorize'?m:null);
+  if(action==='manual'){
+    $('health-panel').close();
+    if(selected&&editable()&&!$('editor').readOnly&&!$('editor').disabled){$('board').classList.add('mobile-open');$('editor').focus()}
+    else notify('请选择可编辑的来信。');
+    return;
+  }
+  if(fromEditor&&boxChanged())return mbMessage('请先保存邮箱设置，再检测连接。',true);
+  healthBusy=true;healthMessage='';renderOperational();$('mb-recheck').disabled=true;
+  try{
+    if(action==='check'&&canCheck(m)){
+      if(fromEditor){mbBusy=true;$('mb-editor').inert=true;$('mb-authorize').disabled=true}
+      const result=await api('/review/mailboxes/'+encodeURIComponent(m.id)+'/recheck','POST',{revision:m.revision});
+      if(!result.ok)throw Error('未能核实原邮箱，连接状态未变。');
+      if(!await refreshBoxes())return;
+      const fresh=boxList().find(b=>b.id===m.id&&b.email===m.email&&boxValid(b));
+      if(!fresh)throw Error('邮箱状态已变化，请重新检查。');
+      healthMessage='已核实原邮箱，连接已恢复。';
+      if(fromEditor){mbBusy=false;editBox(fresh);mbMessage(healthMessage)}
+      else if(!inbox&&!protectEditor()&&!hasNewChanges()&&!busy&&!navigating){
+        const url=new URL(location.href);url.searchParams.set('inbox',m.id);location.replace(url.href);return;
+      }
+    }else if(action==='sync'&&boxEqual(m,inbox)&&currentBox()){
+      ++healthVersion;
+      const result=await api('/review/sync-retry','POST',{},m);
+      if(!boxEqual(m,inbox)||!currentBox())return;
+      await refreshAutomation();
+      healthMessage=result.updated?'邮件同步已更新。':'尚未确认同步成功，请稍后查看状态。';
+      if(result.updated&&!protectEditor()&&!busy&&!navigating&&!$('draft-list').scrollTop)await load(false,false,true);
+    }else if(action==='refresh')await refreshAutomation();
+    if(healthMessage&&!$('health-panel').open&&!fromEditor)notify(healthMessage);
+  }catch(e){
+    healthMessage=e.message;
+    if(fromEditor)mbMessage(healthMessage,true);
+    else if(!$('health-panel').open)notify(healthMessage);
+    if(action==='sync'&&currentBox())await refreshAutomation();
+  }finally{
+    if(fromEditor){mbBusy=false;$('mb-editor').inert=false;$('mb-authorize').disabled=!mailboxDirectory.oauth_configured||!!oauth}
+    healthBusy=false;$('mb-recheck').disabled=false;renderOperational();
+  }
+}
+$('mb-recheck').onclick=()=>runHealth('check',mbEdit,true);
+$('auto-status').onclick=$('health-details').onclick=async()=>{
+  if(demo)return notify('演示未连接邮箱');
+  healthMessage='';renderOperational();$('health-panel').showModal();
+  if(currentBox())await refreshAutomation();
+  else if(mbAdmin()){
+    const original=statusBox();
+    try{
+      await refreshBoxes();
+      if(original&&boxEqual(original,statusBox())&&!currentBox()){
+        const data=await api('/review/mailboxes/stability/status');
+        checkedTime={id:original.id,time:data.mailboxes.find(b=>b.id===original.id)?.sync?.last_success};
+      }
+    }catch{healthMessage='暂时无法读取最新连接记录。'}
+    renderOperational();
+  }
+};
+$('health-close').onclick=()=>$('health-panel').close();
+$('health-manage').onclick=()=>manageStatus(null);
+$('health-automation').onclick=()=>{$('health-panel').close();return openAutomationPanel()};
+
 function checkDirectory(data){
   if(!Array.isArray(data?.mailboxes)||data.mailboxes.some(b=>!b?.id||!b.email||!Number.isInteger(b.revision))||
      new Set(data.mailboxes.map(b=>b.id)).size!==data.mailboxes.length)throw Error('未能核实邮箱列表，请刷新。');
@@ -534,12 +678,12 @@ mailboxChooser=()=>{
   $('mailbox').textContent=ready?inbox.email:'暂无可用邮箱';
   $('to-mailboxes').classList.toggle('hidden',!mbAdmin());
   $('mailbox-count').textContent=available.length+' 个可用';
-  $('auto-status').disabled=!ready;$('new-mail').disabled=!ready;
+  $('new-mail').disabled=!ready;
   if(!ready){
     clearInterval(pollTimer);
-    $('auto-status').textContent='邮箱不可用';
     $('list-state').textContent=available.length?'请在顶部选择收件箱。':mbAdmin()?'请在设置的邮箱管理中添加或重新授权邮箱。':'暂无可用邮箱，请联系管理员分配。';
   }
+  renderOperational();
 };
 $('inbox-selector').onchange=()=>{
   const select=$('inbox-selector'),id=select.value;
@@ -558,12 +702,12 @@ async function refreshBoxes(){
   if(ticket!==mbFetch)return false;
   mailboxDirectory=data;
   const fresh=boxList().find(b=>b.id===inbox?.id&&b.email===inbox.email&&boxValid(b));
-  if(fresh&&(!boxEqual(fresh,inbox)||!settingsData&&!channels&&$('auto-status').disabled)){
+  if(fresh&&(!boxEqual(fresh,inbox)||!settingsData&&!channels&&$('new-mail').disabled)){
     inbox=fresh;settingsData=null;channels=null;detailCache.clear();customerCache.clear();
     if(selected)selectDraftLanguage(selected);
     void mailToolsStart();void refreshAutomation().catch(()=>{});startPolling();
   }
-  if(!fresh&&inbox&&!$('auto-status').disabled){
+  if(!fresh&&inbox&&!$('new-mail').disabled){
     ++mailSession;++listVersion;++opening;channels=null;settingsData=null;
     clearTimeout(customerPollTimer);stopPresence();detailCache.clear();customerCache.clear();
     $('list-state').textContent='邮箱不可用，请重新核对授权。';
@@ -621,6 +765,7 @@ function editBox(m){
     label.append(check,u.name);$('mb-members').append(label);
   }
   if(!mbUsers.length)$('mb-members').textContent='暂无启用的客服账号。';
+  $('mb-recheck').classList.toggle('hidden',!canCheck(m));
   $('mb-toggle').textContent=m.enabled?'停用':'启用';
   $('mb-authorize').disabled=!mailboxDirectory.oauth_configured||!!oauth;
   $('mb-authorize').title=mailboxDirectory.oauth_configured?'重新授权此邮箱':'Google 授权尚未配置';
