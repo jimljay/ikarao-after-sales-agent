@@ -3,7 +3,7 @@ import argparse
 import json
 import time
 from pathlib import Path
-from browser_fixture import synthetic_page
+from browser_fixture import synthetic_page, open_reply_options
 
 root=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser();parser.add_argument('--output',required=True)
@@ -133,9 +133,10 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     choice=page.locator('#reply-language')
     page.evaluate("""()=>{const v=fixture.inbox[11];v.thread.turns[0].body='谢谢你！';v.provisional={language:'zh',body:'不客气，很高兴能帮到您。',message_id:'message12'}}""")
     click('case12');ready('case12');assert editor.input_value()=='' and choice.input_value()=='auto'
-    assert '中文' in page.locator('#reply-language-auto').inner_text()
+    assert '中文' in page.locator('#reply-language-auto').text_content()
     hold('/review/threads/case13/prepare-reply');click('case13');ready('case13')
     assert choice.input_value()=='auto' and editor.input_value()=='' and page.locator('#send').is_disabled()
+    open_reply_options(page)
     choice.select_option('zh');editor.fill('Keep my English edits for case13.')
     release('/review/threads/case13/prepare-reply');page.wait_for_function("selected?.fromList===false")
     assert choice.input_value()=='zh' and editor.input_value()=='Keep my English edits for case13.\n\nBest regards,\nIkarao Team'
@@ -148,7 +149,8 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     page.evaluate("""()=>{const v=fixture.inbox[14];v.body='此前由客服保存的中文正文。';v.thread.customer_language='en';v.thread.target_reply_language='en';v.thread.language_mismatch=true}""")
     click('case15');ready('case15')
     assert editor.input_value()=='此前由客服保存的中文正文。' and page.locator('#reply-language-warning').is_visible()
-    assert choice.input_value()=='auto' and '英语' in page.locator('#reply-language-auto').inner_text()
+    assert choice.input_value()=='auto' and '英语' in page.locator('#reply-language-auto').text_content()
+    open_reply_options(page)
     choice.select_option('en');assert editor.input_value()=='此前由客服保存的中文正文。'
     editor.fill('My English review of this saved draft.');assert not page.locator('#reply-language-warning').is_visible()
     checks.append('A mismatched saved manual body remains intact with a server-confirmed warning; choosing a target never translates or saves')
@@ -280,10 +282,12 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     # Exclude the preceding synthetic export notification from the triage screenshot.
     page.screenshot(path=str(out/'support-current-turn.png'),style='#toast { visibility: hidden }')
     page.locator('#close-details').click()
+    open_reply_options(page)
     page.locator('#rewrite').click();page.locator('#rewrite-preview').wait_for()
     assert score.text_content()=='本轮情绪 E2 · 优先级 4/5'
     page.locator('#rewrite-keep').click()
     assert score.text_content()=='本轮情绪 E2 · 优先级 4/5' and 'original reply' in editor.input_value()
+    open_reply_options(page)
     page.locator('#rewrite').click();page.locator('#rewrite-apply').click()
     assert score.text_content()=='本轮情绪 E1 · 优先级 2/5'
     assert editor.input_value()=='Here is an updated reply for the current question.'
@@ -296,6 +300,7 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     assert writes[0]['body']['reviewed_preview_id']=='a'*32
     checks.append('Archive pending draft shows only current scores. Keeping, adopting and saving a queued rewrite respect the reviewed draft')
     page.evaluate("fixture.inbox[4].rewrite={body:'A different reply without a score.'}")
+    open_reply_options(page)
     page.locator('#rewrite').click();page.locator('#rewrite-apply').click()
     assert score.count()==0 and page.evaluate("!selected.support_plan")
     click('case07');ready('case07')
@@ -318,7 +323,9 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     click('case05');ready('case05');score.wait_for(state='attached')
     job='/review/rewrite-jobs/synthetic'
     page.evaluate("fixture.inbox[4].rewrite={body:'Outdated preview.',support_plan:{current_emotion:'E2',priority:1}}")
-    hold(job,'GET');page.locator('#rewrite').click()
+    hold(job,'GET')
+    open_reply_options(page)
+    page.locator('#rewrite').click()
     page.wait_for_function("fixture.waiters.has('GET /review/rewrite-jobs/synthetic')")
     page.evaluate("""()=>{const v=fixture.inbox[4];v.thread.latest_customer_message_id='next-05';
       v.thread.turns.push({id:'next-05',sender:v.email,body:'A different question.'});

@@ -232,8 +232,8 @@ def create_mail(client,headers,body,signature,channel):
     message=EmailMessage()
     from app.mailboxes import sender
     message['From']=sender(client)
-    for key in ('to','cc','subject'):
-        if headers[key]:message[key.title()]=headers[key]
+    for key in ('to','cc','bcc','subject'):
+        if headers.get(key):message[key.title()]=headers[key]
     message['X-Ikarao-Draft-Source']='new-mail-v1'
     message['X-Ikarao-Channel']=channel
     message['X-Ikarao-Composer']='v1'
@@ -304,8 +304,10 @@ def render_draft(client, draft_id: str, revision: str, body: str, options: dict 
         for name in ('X-Ikarao-Body-Hash','X-Ikarao-Quote-Length','X-Ikarao-Editable-Body','X-Ikarao-Managed-Footer','X-Ikarao-Uploads','X-Ikarao-Tracking','X-Ikarao-Composer','X-Ikarao-Signature'):
             if name in message: del message[name]
         if options.get('envelope'):
-            if message.get('X-Ikarao-Draft-Source')!='new-mail-v1' or message.get('In-Reply-To') or message.get('Bcc'):
-                raise ReviewConflict('仅可修改新邮件的收件人和主题。')
+            new_mail=message.get('X-Ikarao-Draft-Source')=='new-mail-v1' and not message.get('In-Reply-To')
+            allowed={'to','subject','cc','bcc'} if new_mail else {'cc','bcc'}
+            if options['envelope'].keys()-allowed:
+                raise ReviewConflict('回复的主收件人和主题不可更改。')
             for key,value in options['envelope'].items():
                 del message[key]
                 if value:message[key.title()]=value
@@ -380,6 +382,9 @@ def validate_view(view:dict) -> dict:
         for _, address in recipients
     ):
         raise ReviewConflict('收件地址不完整，请在 Gmail 中修正后重新载入。')
+    addresses=[address.casefold() for _,address in recipients]
+    if len(set(addresses))!=len(addresses):
+        raise ReviewConflict('收件人、抄送和密送中存在重复地址，请核对后重新审核。')
     if not view['body'].strip() or re.search(r'\[INTERNAL NOTE\s*:', view['body'], re.I):
         raise ReviewConflict('请先删除内部备注并确认正文完整。')
     return view
@@ -421,14 +426,16 @@ def send_snapshot(client,draft_id,revision,thread_revision,raw):
     expected=sender(client) if current.get() else view.get('from_address','')
     if str(message.get('From',''))!=expected or len(message.get_all('From',[]))>1:
         raise ReviewConflict('预览发件邮箱已变更。')
-    if view.get('new_mail') and not view.get('turns') and not view.get('bcc') and not message.get('Bcc'):
-        from app.workbench_compose import envelope
-        target=envelope(str(message.get('To','')),str(message.get('Cc','')),str(message.get('Subject','')))
-        if not boundary or target!=boundary.get('approved_envelope'):
-            raise ReviewConflict('新邮件收件人、抄送或主题与已审核预览不符。')
-        view.update(target)
-    if any(str(message.get(k,''))!=view[k.lower()] for k in ('To','Cc','Bcc','Subject')):
-        raise ReviewConflict('发送预览的收件人或主题不匹配，已停止发送。')
+    # Only the private, actor-bound approval can authorize an unsaved address edit.
+    # The matching live revision above still protects the original Gmail draft.
+    editable={'cc','bcc'}
+    if view.get('new_mail') and not view.get('turns'):
+        editable.update(('to','subject'))
+    for key in ('to','cc','bcc','subject'):
+        source=boundary['approved_view'] if boundary and 'approved_view' in boundary and key in editable else view
+        if str(message.get(key,''))!=source.get(key,''):
+            raise ReviewConflict('发送预览的收件人或主题不匹配，已停止发送。')
+        view[key]=str(message.get(key,''))
     validate_view({**view,'body':_text(message)})
     # Gmail supports supplying updated MIME in drafts.send. There is no prior
     # drafts.update call, so cancelling the preview cannot overwrite a draft.

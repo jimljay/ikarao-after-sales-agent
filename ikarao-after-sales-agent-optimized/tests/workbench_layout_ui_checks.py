@@ -7,7 +7,7 @@ import argparse
 import json
 import re
 from pathlib import Path
-from browser_fixture import synthetic_page
+from browser_fixture import synthetic_page, open_reply_options
 from learning_center_ui import exercise_learning
 ROOT=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser();parser.add_argument('--output',required=True);args=parser.parse_args()
@@ -266,6 +266,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     assert writes==page.evaluate("fixture.calls.filter(c=>c.method==='PUT').length")
     page.locator('#cancel').click()
     assert not page.evaluate("fixture.calls.some(c=>c.path.endsWith('/send'))")
+    open_reply_options(page)
     page.locator('#tracking-help').click()
     assert '可靠送达' in page.locator('#tracking-dialog').inner_text()
     page.locator('#tracking-close').click()

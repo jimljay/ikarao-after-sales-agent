@@ -13,6 +13,56 @@ const originalDirty=dirty, originalUpdateSend=updateSend, originalShowDraft=show
 const originalClean=cleanToLeave, originalOpenRow=openRow, originalLoad=load;
 const originalSave=save, originalModal=modal, originalShowRecord=showRecord;
 const originalShowThread=showThread;
+const copyFields=['cc','bcc'];
+const copyLabels={cc:'抄送',bcc:'密送'};
+// A Gmail display name may contain a quoted comma. Keep the original header
+// intact unless the agent actually edits that field.
+function addressParts(value){
+  return (String(value||'').match(/(?:"(?:\\.|[^"\\])*"|[^,"])+/g)||[]).map(s=>s.trim()).filter(Boolean);
+}
+function sameAddresses(a,b){
+  // Gmail can normalize the display-name spelling. The mailbox in each
+  // position of each role is what controls delivery; the preview shows its full header.
+  const mailboxes=value=>addressParts(value).map(part=>part.match(/<([^<>]+)>$/)?.[1].trim()||part);
+  return JSON.stringify(mailboxes(a))===JSON.stringify(mailboxes(b));
+}
+const replyCopies=()=>({cc:$('cc').value.trim(),bcc:$('bcc').value.trim()});
+let copyOwner=null,copyBase={cc:'',bcc:''},copiesExpanded=false;
+const editedCopies=new Set();
+const copyChanges=()=>Object.fromEntries(copyFields.filter(k=>$(k).value.trim()!==copyBase[k]).map(k=>[k,$(k).value.trim()]));
+const copiesDirty=()=>copyFields.some(k=>$(k).value.trim()!==copyBase[k]);
+function copyLabel(k,value){
+  const n=addressParts(value).length;return copyLabels[k]+(n?' '+n:'');
+}
+function renderReplyCopies(){
+  $('reply-copies').textContent=copyFields.map(k=>copyLabel(k,$(k).value)).join(' · ');
+  $('reply-copies').setAttribute('aria-expanded',String(copiesExpanded));
+  for(const k of copyFields)$(k+'-row').classList.toggle('hidden',!copiesExpanded);
+}
+function clearReplyCopies(){
+  copyOwner=null;copyBase={cc:'',bcc:''};editedCopies.clear();
+  for(const k of copyFields)$(k).value='';
+  copiesExpanded=false;renderReplyCopies();$('reply-options').open=false;
+}
+function bindCopies(view){
+  const key=JSON.stringify([status.user?.id,inbox?.id||status.mailbox,view.thread_id,latestMessageId(view)||view.id,tab]);
+  if(copyOwner!==key){editedCopies.clear();copiesExpanded=false;$('reply-options').open=false}
+  copyOwner=key;
+  for(const k of copyFields){
+    copyBase[k]=(view[k]||'').trim();
+    if(!editedCopies.has(k))$(k).value=copyBase[k];
+  }
+  renderReplyCopies();
+}
+$('reply-copies').onclick=()=>{copiesExpanded=!copiesExpanded;renderReplyCopies();if(copiesExpanded)$('cc').focus()};
+for(const k of copyFields)$(k).oninput=()=>{editedCopies.add(k);renderReplyCopies();markChanged()};
+window.addEventListener('click',event=>{
+  const panel=$('reply-options');
+  if(panel.open&&!panel.contains(event.target))panel.open=false;
+});
+window.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&$('reply-options').open){$('reply-options').open=false;$('options-toggle').focus()}
+});
 // A final click consumes exactly one reviewed snapshot, even on transport failure.
 const delivery=new Map();
 const draftKey=view=>JSON.stringify([status.mailbox,status.user?.id,view?.thread_id,view?.id]);
@@ -44,7 +94,7 @@ $('verify-send').onclick=async()=>{
 };
 function samePreview(context){
   return (!isUnified()||boxEqual(context.box,replyBinding)&&boxEqual(replyBinding,inbox))&&currentBox()&&context.boxRevision===inbox?.revision&&selected===context.view&&draftKey(selected)===context.key&&context.revision===selected.revision&&
-    context.threadRevision===selected.thread_revision&&context.body===$('editor').value&&context.files===fingerprint();
+    copyFields.every(k=>context.copies[k]===$(k).value.trim())&&context.threadRevision===selected.thread_revision&&context.body===$('editor').value&&context.files===fingerprint();
 }
 confirmReviewedSend=async()=>{
   const preview=approval;
@@ -68,7 +118,7 @@ confirmReviewedSend=async()=>{
     selected=null;notify(outcome.warning||'邮件已发送，历史记录已保存。');await changeTab('mail');
   }
 };
-dirty=()=>!!selected&&editable()&&(selected.localReply?!!selected.localEdited||$('editor').value!==selected.body:!selected.preparing&&!!selected.revision&&($('editor').value!==(draftText(selected))||featureDirty()||selected.saved===false&&selected.legacy_machine_placeholder===true));
+dirty=()=>!!selected&&editable()&&(copiesDirty()||(selected.localReply?!!selected.localEdited||$('editor').value!==selected.body:!selected.preparing&&!!selected.revision&&($('editor').value!==(draftText(selected))||featureDirty()||selected.saved===false&&selected.legacy_machine_placeholder===true)));
 let removing=false,skipTarget=null,skipTimer,presence=null,composerFailed=false;
 const editingProfile=()=>customerEditing&&productEditBase&&customerKeys.some(k=>$('customer-'+k).value!==productEditBase.values[k]);
 protectEditor=()=>dirty()||!!savePromise||uploading||removing||!!bindingDraft||customerSaving||editingProfile();
@@ -116,6 +166,7 @@ updateSend=()=>{
   if(mailboxDirectory&&(automation.health?.ai_paused||automation.last_status==='failed'||automation.last_failed>0||automation.enabled&&!automation.ready))renderOperational();
   $('verify-draft').classList.toggle('hidden',!selected?.verificationError);
   $('verify-draft').disabled=busy||!!selected?.verificationBusy;
+  for(const k of copyFields)$(k).disabled=!selected||selected.localReply&&!latestMessageId(selected)||!!selected.stale||busy||!!selected.verifying||!!savePromise||deliveryLocked()||!!dispositionBusy;
   const waiting=!currentBox()||personalMode&&!signatureReady()||needsVerification()||uploading||removing||composerLoading||dispositionBusy||deliveryLocked()||composerFailed||!!selected?.stale;
   const editableDraft=editable()&&selected?.revision&&!selected.preparing;
   const hasBody=hasReplyContent($('editor').value);
@@ -138,6 +189,7 @@ cleanToLeave=async(waitForSave=true)=>{
   if(uploading||removing||dispositionBusy)return false;
   const result=await originalClean(waitForSave);
   if(!result)return false;
+  clearReplyCopies();
   stopPresence();cancelSkip();composerFailed=false;
   if($('opening-conflict').open)$('opening-conflict').close();
   ++previewVersion;rewriteSnapshot=null;rewriteResult=null;rewritePending=false;$('view-rewrite').classList.add('hidden');
@@ -155,7 +207,7 @@ function clearDraftDetails(){
   $('details-history').replaceChildren();
 }
 function emptyQueueSelection(){
-  clearDraftDetails();
+  clearReplyCopies();clearDraftDetails();
   ++opening;selected=null;pendingThreadId='';savedAlternative=null;
   resetCustomer();$('editor').value='';$('recipient').textContent='';$('reply-subject').textContent='';
   $('board').classList.remove('mobile-open','mobile-thread');
@@ -268,8 +320,8 @@ async function stagedFiles(view,state,staged){
 }
 function markChanged(){count();updateSend();$('save-state').textContent=dirty()?'未保存 · 切换会丢弃修改':'已保存'}
 showDraft=function(view){
-  composerFailed=false;$('staged-files').innerHTML='';$('staged-files').classList.add('hidden');$('upload-status').textContent='可拖入文件 · 合计 50 MB 内';
-  composerState=null;composerBaseline='';originalShowDraft(view);
+  composerFailed=false;$('staged-files').innerHTML='';$('staged-files').classList.add('hidden');$('upload-status').textContent='';
+  composerState=null;composerBaseline='';bindCopies(view);originalShowDraft(view);
   $('compose-title').textContent=view.manual_supplement?'补充回复':'回复草稿';
   document.querySelector('.rewrite-tools').classList.toggle('hidden',!!view.manual_supplement);
   if(view.localReply){
@@ -300,13 +352,16 @@ save=async function(){
   const current=selected,body=$('editor').value;
   if(!hasReplyContent(body)){notify('请先填写回复正文');return false}
   const snapshot={uploads:[...composerState.uploads],tracking:composerState.tracking};
-  const savedFingerprint=fingerprint();
+  const savedFingerprint=fingerprint(),expected=replyCopies(),changes=copyChanges();
   savePromise=(async()=>{
     try{
       $('save-state').textContent='正在保存正文和附件…';
       const view=await api('/review/drafts/'+encodeURIComponent(current.id),'PUT',{
-        ...signatureRevision(),revision:current.revision,reviewed_preview_id:current.reviewed_preview_id,body,body_mode:'reply',upload_ids:snapshot.uploads.map(r=>r.id),tracking:snapshot.tracking});
+        ...signatureRevision(),...changes,revision:current.revision,reviewed_preview_id:current.reviewed_preview_id,body,body_mode:'reply',upload_ids:snapshot.uploads.map(r=>r.id),tracking:snapshot.tracking});
       if(selected!==current)return false;
+      if(copyFields.some(k=>!sameAddresses(view[k],expected[k])))throw Error('保存结果中的抄送或密送不一致，请核对草稿。');
+      editedCopies.clear();for(const k of copyFields){copyBase[k]=(view[k]||'').trim();$(k).value=copyBase[k]}
+      renderReplyCopies();
       const metadataKeys=['internal_summary','evidence','learning_references','rag_status','attachment_readings'];
       // Evidence omitted by the server is unrecorded; never promote a local preview to saved evidence.
       selected={...view,...Object.fromEntries(metadataKeys.map(k=>[k,Object.hasOwn(view,k)?view[k]:current[k]]))};
@@ -332,14 +387,15 @@ prepareSend=async function(){
   if(selected?.localReply)return bindLocalReply('preview');
   if(!selected?.revision||busy||uploading||composerLoading||savePromise||!hasReplyContent($('editor').value))return;
   const current=selected;
-  const snapshot={...signatureRevision(),revision:current.revision,reviewed_preview_id:current.reviewed_preview_id,thread_revision:current.thread_revision,body:$('editor').value,body_mode:'reply'};
+  const snapshot={...signatureRevision(),...copyChanges(),revision:current.revision,reviewed_preview_id:current.reviewed_preview_id,thread_revision:current.thread_revision,body:$('editor').value,body_mode:'reply'};
   if(composerState)Object.assign(snapshot,{upload_ids:composerState.uploads.map(r=>r.id),tracking:composerState.tracking});
-  const context={view:current,box:inbox,boxRevision:inbox?.revision,key:draftKey(current),revision:current.revision,threadRevision:current.thread_revision,body:snapshot.body,files:fingerprint()};
+  const context={view:current,box:inbox,boxRevision:inbox?.revision,key:draftKey(current),revision:current.revision,threadRevision:current.thread_revision,body:snapshot.body,files:fingerprint(),copies:replyCopies()};
   approval=null;setBusy(true);
   try{
-    const value=demo?{draft:{...current,body:snapshot.body}}:await api('/review/drafts/'+encodeURIComponent(current.id)+'/prepare-send','POST',snapshot);
+    const value=demo?{draft:{...current,...context.copies,body:snapshot.body}}:await api('/review/drafts/'+encodeURIComponent(current.id)+'/prepare-send','POST',snapshot);
     if(!samePreview(context)||current.stale||value.draft?.id!==current.id||value.draft?.thread_id!==current.thread_id||
         (value.mailbox&&status.mailbox&&value.mailbox!==status.mailbox))throw Error('草稿已变化，请重新预览。');
+    if(!sameAddresses(value.draft.to,current.to)||copyFields.some(k=>!sameAddresses(value.draft[k],context.copies[k])))throw Error('审核收件人与当前编辑不一致，请重新核对。');
     delivery.delete(context.key);approval={...value,context};modal(value.draft);
   }catch(e){
     flagDisposition(e,current);if(Object.hasOwn(deliveryText,e.sendState))delivery.set(context.key,e.sendState);
@@ -437,7 +493,7 @@ async function uploadFiles(files){
   if(list.reduce((n,f)=>n+f.size,0)+composerState.uploads.reduce((n,f)=>n+f.size,0)>50*1048576)return notify('附件合计不能超过 50 MB');
   uploading=true;updateSend();const id=selected.id;
   try{for(const file of list){const value=await uploadOne(file,id,p=>{$('upload-status').textContent='上传 '+file.name+' · '+(p===null?'进行中':p+'%')});if(selected?.id!==id)return;composerState.uploads.push(value);renderComposer()}}
-  catch(e){notify(e.message)}finally{uploading=false;$('upload-input').value='';$('upload-status').textContent='可拖入文件 · 合计 50 MB 内';updateSend()}
+  catch(e){notify(e.message)}finally{uploading=false;$('upload-input').value='';$('upload-status').textContent='';updateSend()}
 }
 $('add-upload').onclick=()=>$('upload-input').click();
 $('upload-input').onchange=()=>uploadFiles($('upload-input').files);
@@ -465,13 +521,9 @@ function showSignature(node,body){
 function renderPersonalTail(){
   const editor=$('editor');
   showSignature($('reply-signature'),selected?.verifying?'':editor.value);
-  if(personalMode&&editor.clientWidth){
-    const scroll=editor.scrollTop;
-    editor.style.height='auto';editor.style.height=editor.scrollHeight+'px';editor.scrollTop=scroll;
-  }
-  const bound=isUnified()&&selected&&boxEqual(replyBinding,inbox)&&currentBox();
+  const bound=selected&&currentBox()&&!!status.mailbox&&(!isUnified()||boxEqual(replyBinding,inbox));
   $('reply-from-row').classList.toggle('hidden',!bound);
-  $('reply-from').textContent=bound?[...new Set([sourceTitle(inbox),inbox.email])].join('　'):'';
+  $('reply-from').textContent=bound?inbox?.email||status.mailbox:'';
   const reason=routeBlock(selected)||(personalMode&&!signatureReady()?'签名设置尚未载入，请打开设置核对。':'');
   $('reply-route').textContent=reason;$('reply-route').classList.toggle('hidden',!reason);
 }
@@ -1000,7 +1052,7 @@ mailToolsStart=async()=>{
     for(const id of ['write-summary','write-final-body','write-files','write-signature','assist-result','signature-live'])$(id).textContent='';
     $('settings-signature').value='';
     if($('write-dialog').open)$('write-dialog').close();
-    for(const field of ['to','cc','subject','body'])$('write-'+field).value='';
+    for(const field of ['to','cc','bcc','subject','body'])$('write-'+field).value='';
     mailOwner=owner;
   }
   personalMode=true;$('editor').classList.add('managed-editor');
@@ -1028,7 +1080,7 @@ const outgoing=()=>{
   const account=verifiedMailbox(writerChannels(),write?.box?.email||status.mailbox);
   return account?.available&&account.can_compose?account:null;
 };
-const newFields=()=>({to:$('write-to').value.trim(),cc:$('write-cc').value.trim(),subject:$('write-subject').value.trim(),body:$('write-body').value});
+const newFields=()=>({to:$('write-to').value.trim(),cc:$('write-cc').value.trim(),bcc:$('write-bcc').value.trim(),subject:$('write-subject').value.trim(),body:$('write-body').value});
 const writeKey=()=>JSON.stringify([mailOwner,write.box?.id,write.box?.revision,outgoing()?.mailbox,newFields(),write.files.map(f=>f.id),signatureRevision(writeSettings())]);
 const hasNewChanges=()=>write&&(write.busy||(!write.sent&&write.saved!==writeKey()&&(write.draft||Object.values(newFields()).some(Boolean)||write.files.length)));
 window.addEventListener('beforeunload',e=>{if(hasNewChanges()){e.preventDefault();e.returnValue=''}});
@@ -1039,13 +1091,13 @@ function renderWrite(){
   if(!write)return;
   const w=write,account=outgoing(),blocked=w.loading||!account||!signatureReady(writeSettings()),locked=w.busy||w.sent||w.uncertain;
   const reviewing=!!w.preview,canSend=account?.can_send&&status.send_enabled;
-  renderSender();
+  renderSender();renderWriteCopies();
   $('write-route').textContent=w.loading?'正在读取邮箱设置…':!account?writerChannels()?.channels?.find(c=>c.id==='official')?.reason||'发件邮箱不可用，请重新核对授权。':!signatureReady(writeSettings())?'签名尚未载入，请核对设置。':!canSend?account.reason||'当前账号未开启人工发送，仅可保存草稿。':'';
   $('write-title').textContent=w.sent?'邮件已发送':reviewing?'审核新邮件':'写邮件';
   $('write-edit').classList.toggle('hidden',reviewing);
   $('write-review').classList.toggle('hidden',!reviewing);
   $('write-close').disabled=w.busy;
-  for(const id of ['channel','to','cc','subject','body','language','signature-edit'])$('write-'+id).disabled=locked;
+  for(const id of ['channel','to','cc','bcc','subject','body','language','signature-edit'])$('write-'+id).disabled=locked;
   $('write-channel').disabled=locked||!!w.draft||!!w.files.length;
   $('write-signature-edit').disabled=locked||blocked;
   $('write-assist').disabled=locked||blocked||!writerChannels()?.ai_available;
@@ -1074,8 +1126,21 @@ function clearSuggestion(){
   if(write)write.suggestion=null;
   $('assist-result').textContent='';$('assist-panel').classList.add('hidden');
 }
+function renderWriteCopies(){
+  for(const k of copyFields){
+    const expanded=!!write?.expanded?.[k],button=$('write-'+k+'-toggle');
+    $('write-'+k+'-row').classList.toggle('hidden',!expanded);
+    button.textContent=copyLabel(k,$('write-'+k).value);
+    button.setAttribute('aria-expanded',String(expanded));
+  }
+}
+for(const k of copyFields)$('write-'+k+'-toggle').onclick=()=>{
+  if(!write)return;
+  write.expanded??={};write.expanded[k]=!write.expanded[k];renderWriteCopies();
+  if(write.expanded[k])$('write-'+k).focus();
+};
 function resetWrite(){
-  for(const id of ['to','cc','subject','body','file'])$('write-'+id).value='';
+  for(const id of ['to','cc','bcc','subject','body','file'])$('write-'+id).value='';
   $('write-language').innerHTML=$('reply-language').innerHTML;
   const first=$('write-language').options[0];first.removeAttribute('id');first.textContent='自动识别';$('write-language').value='auto';
   write={request:requestUUID(),files:[],draft:null,box:inbox,epoch:0};
@@ -1101,7 +1166,7 @@ $('write-close').onclick=closeWrite;
 $('write-dialog').addEventListener('cancel',event=>{event.preventDefault();closeWrite()});
 $('write-edit').addEventListener('input',()=>{
   if(!write||write.busy)return;
-  clearSuggestion();writeNote('尚未保存');showSignature($('write-signature'),$('write-body').value);
+  renderWriteCopies();clearSuggestion();writeNote('尚未保存');showSignature($('write-signature'),$('write-body').value);
   $('write-reset').classList.add('hidden');
 });
 async function writeAction(work){
@@ -1128,7 +1193,7 @@ $('assist-use').onclick=()=>{
 function checkWrite(requireText){
   const fields=newFields();
   if(write.loading||!outgoing()||!signatureReady(writeSettings()))throw Error('发件账号或签名设置尚未核实。');
-  if(!fields.to||!fields.subject||!$('write-to').checkValidity()||!$('write-cc').checkValidity())throw Error('请填写有效的收件人、抄送和主题。');
+  if(!fields.to||!fields.subject||!$('write-to').checkValidity()||copyFields.some(k=>!$('write-'+k).checkValidity()))throw Error('请核对收件人、抄送、密送和主题。');
   if(requireText&&!fields.body.trim())throw Error('请先填写正文。');
   return fields;
 }
@@ -1137,7 +1202,9 @@ async function ensureNewDraft(w,fields){
   const result=await api('/review/compose/drafts','POST',{...fields,...signatureRevision(writeSettings()),channel:'official',request_id:w.request,confirmed:true},w.box);
   const draft=result.draft;
   if(write!==w||!draft?.new_mail||!draft.id||!draft.revision||draft.outgoing_channel&&draft.outgoing_channel!=='official')throw Error('未核实新邮件草稿，请检查草稿箱。');
-  w.draft=draft;w.saved=writeKey();return true;
+  w.draft=draft;
+  if(copyFields.some(k=>!sameAddresses(draft[k],fields[k])))throw Error('草稿抄送或密送未核实，请保留当前内容并重新保存。');
+  w.saved=writeKey();return true;
 }
 function writePayload(w,fields){
   return {...fields,...signatureRevision(writeSettings()),revision:w.draft.revision,thread_revision:w.draft.thread_revision,
@@ -1149,7 +1216,7 @@ $('write-save').onclick=()=>writeAction(async w=>{
   if(!await ensureNewDraft(w,fields)){
     const next=await api(newPath(w),'PUT',writePayload(w,fields),w.box);
     if(write!==w||next.id!==w.draft.id||!next.revision)throw Error('草稿版本未核实。');
-    w.draft=next;w.saved=writeKey();
+    w.draft=next;if(copyFields.some(k=>!sameAddresses(next[k],fields[k])))throw Error('保存结果中的抄送或密送不一致，请核对草稿。');w.saved=writeKey();
   }
   writeNote('草稿已保存');
 });
@@ -1178,9 +1245,9 @@ $('write-preview').onclick=()=>writeAction(async w=>{
   const d=value.draft;
   const addresses=value=>String(value||'').split(',').map(v=>v.trim().toLowerCase()).join(',');
   if(write!==w||!value.token||d?.id!==w.draft.id||d.thread_id!==w.draft.thread_id||value.mailbox!==outgoing().mailbox||
-    addresses(d.to)!==addresses(fields.to)||addresses(d.cc)!==addresses(fields.cc)||d.subject!==fields.subject||d.bcc||!d.reply_body)throw Error('未能核实审核内容，请重新预览。');
+    addresses(d.to)!==addresses(fields.to)||addresses(d.cc)!==addresses(fields.cc)||addresses(d.bcc)!==addresses(fields.bcc)||d.subject!==fields.subject||!d.reply_body)throw Error('未能核实审核内容，请重新预览。');
   w.preview={token:value.token,key:writeKey()};$('write-approved').checked=false;
-  $('write-summary').textContent=['发件账号　'+value.mailbox,'收件人　'+d.to,'抄送　'+(d.cc||'无'),'主题　'+d.subject,
+  $('write-summary').textContent=['发件账号　'+value.mailbox,'收件人 To　'+d.to,'抄送 Cc　'+(d.cc||'无'),'密送 Bcc　'+(d.bcc||'无'),'主题　'+d.subject,
     '附件　'+((d.attachments||[]).map(f=>f.filename).join('、')||'无')].join('\n');
   $('write-final-body').textContent=d.reply_body;$('write-content').scrollTop=0;writeNote('请核对最终正文和签名。');
 });

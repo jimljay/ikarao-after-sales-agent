@@ -6,7 +6,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from browser_fixture import synthetic_page
+from browser_fixture import synthetic_page, open_reply_options
 from test_unified_inbox import UnifiedInbox
 from app.mail_archive import CUTOFF_MS
 
@@ -181,14 +181,17 @@ with ExitStack() as stack:
     sender(second)
     choice=page.locator('#reply-language')
     assert choice.input_value()=='auto', 'Mailbox default leaked into reply selector: '+choice.input_value()
-    assert page.inner_text('#reply-language-auto')=='跟随客户 · 荷兰语'
+    assert page.text_content('#reply-language-auto')=='跟随客户 · 荷兰语'
     assert prepare_languages[-1]=='auto', prepare_languages
     assert page.input_value('#editor')=='Hello Jamie'
     page.screenshot(path=out/'follow-customer.png')
+    open_reply_options(page)
     page.locator('.rewrite-tools').screenshot(path=out/'follow-control.png')
     for language in ('auto','de'):
         if language!='auto':
+            open_reply_options(page)
             choice.select_option(language)
+        open_reply_options(page)
         page.click('#rewrite')
         page.locator('#rewrite-preview').wait_for()
         assert rewrite_languages[-1]==(second['id'],language), rewrite_languages
@@ -391,7 +394,7 @@ with ExitStack() as stack:
     assert choice.input_value()=='auto'
     row(0).click()
     until("document.querySelector('#editor').value==='Hello Jamie'")
-    assert choice.input_value()=='auto' and page.inner_text('#reply-language-auto')=='跟随客户 · 荷兰语'
+    assert choice.input_value()=='auto' and page.text_content('#reply-language-auto')=='跟随客户 · 荷兰语'
     for route,value in held:
         route.fulfill(json=value)
     assert held

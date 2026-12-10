@@ -2,7 +2,7 @@
 import argparse
 import sys
 from pathlib import Path
-from browser_fixture import synthetic_page
+from browser_fixture import synthetic_page, open_reply_options
 
 root=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root))
@@ -93,6 +93,7 @@ with synthetic_page(out,viewport={'width':1440,'height':900},timezone_id='Asia/S
     loc('#editor').fill('Unsaved manual reply')
     signature='BeSt regards,  \n\nTéam <demo>\nSupport'
     def change_signature(sig):
+        open_reply_options(page)
         click('edit-signature')
         loc('#settings-signature').fill(sig)
         assert loc('#signature-live').text_content().endswith(sig)
@@ -123,6 +124,7 @@ with synthetic_page(out,viewport={'width':1440,'height':900},timezone_id='Asia/S
     click('new-mail')
     assert loc('#write-channel option').count()==1
     loc('#write-to').fill('recipient@example.test')
+    click('write-cc-toggle')
     loc('#write-cc').fill('copy@example.test')
     loc('#write-subject').fill('Synthetic note')
     loc('#write-body').fill('Handwritten introduction')

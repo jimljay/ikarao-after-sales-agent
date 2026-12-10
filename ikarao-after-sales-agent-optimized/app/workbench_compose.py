@@ -56,14 +56,41 @@ def editor_body(view):
     return body
 
 
-def envelope(to,cc,subject):
-    if not subject or not subject.strip() or any(re.search(r'[\x00-\x1f\x7f]',v) for v in (to,cc,subject)):
-        raise HTTPException(422,detail='请填写主题和有效收件人，不能包含控制字符。')
-    recipients=[to.strip()]+([v.strip() for v in cc.split(',')] if cc.strip() else [])
-    if (len(recipients)>21 or len(set(v.lower() for v in recipients))!=len(recipients) or
-        any(len(v)>254 or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+",v) for v in recipients)):
-        raise HTTPException(422,detail='请核对收件人及抄送邮箱，不能重复或填写多个主收件人。')
-    return dict(to=recipients[0],cc=', '.join(recipients[1:]),subject=subject.strip())
+def envelope(to,cc,subject,bcc='',*,reply=False):
+    """Normalize the wire headers and compare addr-specs across all recipient roles."""
+    from email import policy
+    from email.errors import HeaderParseError
+    if (not reply and not subject.strip()) or any(re.search(r'[\x00-\x1f\x7f]',v) for v in (to,cc,bcc,subject)):
+        raise HTTPException(422,detail='请填写有效收件人和主题，不能包含控制字符。')
+    seen=set()
+    result={'subject':subject if reply else subject.strip()}
+    address_pattern=r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"
+    for name,value in (('to',to),('cc',cc),('bcc',bcc)):
+        value=value.strip()
+        if not value and name!='to':
+            result[name]=''
+            continue
+        try:
+            field=policy.default.header_factory(name.title(),value)
+            addresses=field.addresses
+            invalid=(field.defects or not addresses or value.endswith(',') or
+                     any(g.display_name is not None for g in field.groups) or
+                     (name=='to' and not reply and len(addresses)!=1))
+        except (ValueError,IndexError,AttributeError,HeaderParseError):
+            invalid=True
+        if invalid:
+            raise HTTPException(422,detail='请核对收件人、抄送和密送中的邮箱地址。')
+        for entry in addresses:
+            addr=entry.addr_spec.casefold()
+            if addr in seen:
+                raise HTTPException(422,detail='收件人、抄送和密送中存在重复地址。')
+            if len(addr)>254 or not re.fullmatch(address_pattern,entry.addr_spec):
+                raise HTTPException(422,detail='邮箱地址格式不正确。')
+            seen.add(addr)
+        result[name]=str(field)
+    if len(seen)>21:
+        raise HTTPException(422,detail='收件人、抄送和密送合计最多 21 个地址。')
+    return result
 
 
 class NewDraft(BaseModel):
@@ -73,6 +100,7 @@ class NewDraft(BaseModel):
     channel:Literal['official','shopify','amazon']='official'
     to:str=Field(max_length=254)
     cc:str=Field(default='',max_length=5120)
+    bcc:str=Field(default='',max_length=5120)
     subject:str=Field(max_length=500)
     body:str=Field(default='',max_length=190000)
     signature_revision:int=Field(ge=0)
@@ -100,12 +128,12 @@ def creation(s,uid,key,digest,draft_id=None):
 @router.post('/compose/drafts')
 async def create(payload:NewDraft,request:Request):
     from app.workbench_channels import require_channel
-    headers=envelope(payload.to,payload.cc,payload.subject)
+    headers=envelope(payload.to,payload.cc,payload.subject,payload.bcc)
     uid=actor(request)
     s=store()
     sig=signature(uid,payload.signature_revision)
     key=str(payload.request_id)
-    digest=hashlib.sha256(payload.model_dump_json().encode()).hexdigest()
+    digest=hashlib.sha256(payload.model_dump_json(exclude={'bcc'} if not payload.bcc else set()).encode()).hexdigest()
     async with review.writer():
         require_channel(payload.channel,request.state.actor,compose=True)
         try:

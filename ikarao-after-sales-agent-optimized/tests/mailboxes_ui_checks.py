@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from browser_fixture import synthetic_page
+from browser_fixture import synthetic_page, open_reply_options
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--output', required=True)
@@ -103,7 +103,7 @@ def intercept(route):
         result = dict(busy=False)
     elif path == '/review/compose/drafts':
         assert post['channel']=='official'
-        result = dict(draft=dict(id='out',new_mail=True,revision='v1',thread_id='new'))
+        result = dict(draft=dict(post,id='out',new_mail=True,revision='v1',thread_id='new'))
     elif path == '/review/drafts/out/uploads':
         result = dict(id='file',filename='sample.txt',size=3)
     elif path == '/review/drafts/out/prepare-send':
@@ -179,6 +179,7 @@ with synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN') as 
     click('#mb-close')
     assert page.input_value('#editor')=='Local unsaved reply'
     click('#new-mail')
+    click('#write-cc-toggle')
     for field,value in dict(to='test@example.test',cc='copy@example.test',subject='Case',body='Do not overwrite').items():
         page.fill('#write-'+field,value)
     page.wait_for_selector('#write-save:enabled')
@@ -244,9 +245,11 @@ with synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN') as 
     until("document.querySelector('#editor').value==='Reply from returns'")
     assert 'returns' in page.text_content('#thread-subject')
     assert page.input_value('#reply-language')=='auto'
+    open_reply_options(page)
     page.select_option('#reply-language','fr')
     page.evaluate('selectDraftLanguage(selected)')
     assert page.input_value('#reply-language')=='fr'
+    open_reply_options(page)
     page.select_option('#reply-language','auto')
     page.evaluate('selectDraftLanguage(selected)')
     assert page.input_value('#reply-language')=='auto'

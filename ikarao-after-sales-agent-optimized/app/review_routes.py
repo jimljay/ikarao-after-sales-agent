@@ -369,6 +369,7 @@ class ComposerFields(BaseModel):
     signature_revision:int|None=Field(default=None,ge=0)
     to:str|None=Field(default=None,max_length=254)
     cc:str|None=Field(default=None,max_length=5120)
+    bcc:str|None=Field(default=None,max_length=5120)
     subject:str|None=Field(default=None,max_length=500)
 
 
@@ -673,10 +674,14 @@ def compose_edit(previous,payload,request):
         raise HTTPException(422,detail='请填写回复正文，不能只有签名。')
     feature_store, options = compose_options(payload,request,previous)
     from app.workbench_compose import envelope, signature, join_signature
-    if any(getattr(payload,key,None) is not None for key in ('to','cc','subject')):
-        if not previous.get('new_mail') or previous.get('turns') or previous.get('bcc'):
-            raise HTTPException(409,detail='仅允许修改独立新邮件的收件人和主题。')
-        options['envelope']=envelope(*(getattr(payload,k) if getattr(payload,k,None) is not None else previous.get(k,'') for k in ('to','cc','subject')))
+    changed={k:getattr(payload,k) for k in ('to','cc','bcc','subject') if getattr(payload,k,None) is not None}
+    if changed:
+        new_mail=previous.get('new_mail') and not previous.get('turns')
+        if not new_mail and changed.keys()-{'cc','bcc'}:
+            raise HTTPException(409,detail='回复只可修改抄送和密送，主收件人和主题随原会话锁定。')
+        target={k:changed.get(k,previous.get(k,'')) for k in ('to','cc','bcc','subject')}
+        normalized=envelope(**target,reply=not new_mail)
+        options['envelope']={k:normalized[k] for k in changed}
     if getattr(payload,'signature_revision',None) is not None:
         if payload.body_mode!='reply':
             raise HTTPException(422,detail='使用个人签名时仅提交正文。')
@@ -938,8 +943,6 @@ async def send(draft_id: str, payload: Confirm, request: Request):
             boundary['activation']=feature_store().activate_selection(draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
             return True
         boundary={'phase':'checking','dispatch':dispatch,'approved_view':view}
-        if view.get('new_mail'):
-            boundary['approved_envelope']={k:view.get(k,'') for k in ('to','cc','subject')}
         handle=send_boundary.set(boundary)
         try:
             async with main.draft_create_lock(view['thread_id']):

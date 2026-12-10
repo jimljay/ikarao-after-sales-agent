@@ -31,3 +31,9 @@ def synthetic_page(out: Path, **options):
         finally:
             context.close()
             browser.close()
+
+
+def open_reply_options(page):
+    """Open the production reply menu before interacting with one of its controls."""
+    if not page.locator('#reply-options').evaluate('node => node.open'):
+        page.locator('#options-toggle').click()
