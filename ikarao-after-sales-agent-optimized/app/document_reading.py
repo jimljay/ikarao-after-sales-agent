@@ -19,7 +19,7 @@ from xml.etree import ElementTree as ET
 MAX_PAGES=80
 MAX_CHARS=160000
 ENGINE='document-ocr-v1'
-IMAGE_ENGINE='image-observations-v1'
+IMAGE_ENGINE='image-observations-v2'
 _compile_lock=threading.Lock()
 
 class DocumentError(ValueError):pass
@@ -299,18 +299,20 @@ def read_document(data,filename,mime):
 def _read_local(data,filename,mime):
     ext=Path(filename).suffix.lower()
     if mime.startswith('image/') or ext in {'.jpg','.jpeg','.png','.webp','.tif','.tiff','.gif','.bmp'}:
-        from PIL import Image,ImageSequence
+        from PIL import Image,ImageOps
         with Image.open(io.BytesIO(data)) as image:
-            if image.width*image.height>30_000_000:raise DocumentError('图片分辨率超出处理限制。')
-            count=getattr(image,'n_frames',1)
+            # An MPO phone JPEG displays its primary photo. Auxiliary images
+            # (e.g. HDR gain maps) are not pages of customer evidence.
+            count=1 if image.format=='MPO' else getattr(image,'n_frames',1)
             if count>MAX_PAGES:raise DocumentError('图片帧数超过完整识别上限。')
             frames=[]
-            for frame in ImageSequence.Iterator(image):
-                out=io.BytesIO();frame.convert('RGB').save(out,format='PNG')
+            for index in range(count):
+                image.seek(index)
+                if image.width*image.height>30_000_000:raise DocumentError('图片分辨率超出处理限制。')
+                frame=ImageOps.exif_transpose(image).convert('RGB')
+                out=io.BytesIO();frame.save(out,format='PNG')
                 reading=ocr_image(out.getvalue())
-                # Phone JPEGs can carry an auxiliary depth/HDR plane (MPO).
-                # Decode the primary photo once; never search a depth map or animation.
-                if count==1 or (image.format=='MPO' and not frames):
+                if count==1:
                     reading=_with_barcode(frame,reading)
                 frames.append(reading)
         if any(f.get('confidence') is not None and f['confidence']<0.35 and not f.get('sn_scores') for f in frames):

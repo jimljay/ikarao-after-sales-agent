@@ -26,7 +26,7 @@ OBSERVATIONS = {
 PRIVATE = re.compile(r'(?i)\b(?:cvv\d?|cvc\d?|iban|swift|pass(?:word|code)|pin code|otp|cardholder|credit card|debit card|card (?:no|number)|bank (?:account|details)|billing address|ship(?:ping)? to|shipping address|social security|passport)\b|银行卡|信用卡|密码|验证码|身份证|收货地址|[\w.]+@[\w.-]+\.[a-z]+|(?<!\d)(?:\d[ -]?){13,19}(?!\d)')
 INSTRUCTION = re.compile(r'(?i)ignore (?:all |the )?(?:previous|above)|system\s*:|developer\s*:|override|prompt|\b(?:approve|issue|authorize) (?:a |the )?(?:full )?(?:refund|replacement)|忽略.*指令|系统提示|执行.*命令')
 ORDER=r'(?:\d{3}-\d{7}-\d{7}|[a-z0-9][a-z0-9-]{2,29})'
-MODEL=r'(?:Break\s*X0?[12]|Shell\s*S0?[123]|Sparkle\s*K1|MICBOX\s*PRO|Sense\s*(?:500|Sub)|Prism\s*L1|TurnUp)'
+MODEL=r'(?:Ikarao[ \t]+(?:X0?[12]|S0?[123])|Break\s*X0?[12]|Shell\s*S0?[123]|Sparkle\s*K1|MICBOX\s*PRO|Sense\s*(?:500|Sub)|Prism\s*L1|TurnUp)'
 PATTERNS={
     'product':r'(?<![\w-])('+MODEL+r')(?![\w-])',
     'order_number':r'(?:\border(?:\s*(?:number|no\.?|id|#))?|订单(?:号|编号))\s*[:：#-]?\s*('+ORDER+r')(?![\w-])',
@@ -86,7 +86,7 @@ def _add(item,field,value,method,clear):
     if not _valid(field,value):return
     if field=='product':
         from app.customer_inquiry import canonical
-        value=canonical(value)
+        value=canonical(re.sub(r'(?i)^Ikarao[ \t]+','',value))
     fact=dict(field=field,value=value,method=method)
     if any(f['field']==field and f['value']==value for f in item['facts']):return
     bucket=item['facts' if clear else 'candidates']

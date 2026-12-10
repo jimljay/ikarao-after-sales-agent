@@ -235,6 +235,8 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.wait_for_function("document.getElementById('customer-error').textContent.includes('资料已有更新')")
     assert page.locator('#customer-phone').input_value()=='Retained conflict edit'
     page.locator('#customer-retry').click();loaded('alex@example.test')
+    assert page.locator('#customer-phone').input_value()=='Retained conflict edit'
+    page.locator('#customer-edit-cancel').click()
     page.wait_for_function("document.getElementById('customer-edit-form').classList.contains('hidden')")
     passed('Version conflict retains compact editor input and explicit reload recovers')
 

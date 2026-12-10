@@ -25,3 +25,14 @@ RUN_NATIVE_SN_OCR=1 PYTHONPATH=.:tests python -m unittest test_photo_serial.Seri
 ```
 
 第二条需要本机可用的 OCR 引擎。它验证 PNG 到会话资料的链路。第一条内的整图分类测试验证接口和处理约束，不是线上视觉模型准确率评测。
+
+### About 照片的离线发布验收
+
+在发布用 Linux 镜像内安装现有生产 OCR 依赖，挂载当前版本的合成测试，禁用网络，在可写的临时目录运行以下命令。第一步经过真实 Tesseract 子进程、历史失败记录、资料接口及持久化重开，生成仅含合成资料的 JSON。普通 Python 全量套件也会发现对应的后端测试。在有 Chrome 或 Playwright Chromium 的隔离环境运行第二步，检查同一份资料是否实际进入设备与 SN 栏，以及晚到结果是否保留手写正文。
+
+```sh
+PYTHONPATH=.:tests python tests/about_ocr_release_checks.py --export-profile /tmp/about-profile.json
+PYTHONPATH=.:tests python tests/about_ocr_release_checks.py --profile-json /tmp/about-profile.json --output /tmp/about-ui
+```
+
+两步均通过才记为此链路发布验收通过。若开发机没有 Tesseract，使用候选镜像生成第一步的结果。
