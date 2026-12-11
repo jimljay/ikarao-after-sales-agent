@@ -1,15 +1,63 @@
-# Ikarao 客服工作台与售后邮件 Agent
+# Ikarao 售后邮件工作台
 
-当前源码版本 **1.7.8**。本版提供近期待回复分页、独立历史查询、40 个服务场景、产品与案例检索和学习中心。本次会话咨询设备与购买证据分开，客户提供的非空资料直接可见并可原位编辑；多型号咨询不代表购买。Agent 可引用已确认的历史关联和本地产品知识，订单与物流由人工核实，人工决定售后并最终确认发送。
+客服可以在同一页面阅读来信、核对设备和订单资料、编辑回复。Agent 根据当前对话、附件和产品知识起草。**每封邮件都须由客服预览并确认后才能发出。**
 
-[打开团队工作台](https://ikarao-47-239-27-239.sslip.io/workbench)。线上实际版本与验收结果见 [部署记录](ikarao-after-sales-agent-optimized/docs/cloud_workbench.md)，上传源码不会自动部署。
+[打开团队工作台](https://ikarao-47-239-27-239.sslip.io/workbench)（需个人账号） · [本地启动](#本地启动) · [离线测试](#离线测试) · [部署与版本](#部署与版本)
 
-[1.6.15 更新说明](ikarao-after-sales-agent-optimized/docs/workbench_v1.6.15.md) 说明默认的两行落款和旧稿敬语的保留方式。[项目说明](ikarao-after-sales-agent-optimized/README.md) 包含安装与配置。
+## 处理一封来信
 
-下载后进入 `ikarao-after-sales-agent-optimized`，运行 `bash workbench.command`；需要 Python 3.12/3.13。首次配置由负责人完成，其他客服使用同一服务的独立账号。没有默认密码。
+1. **选择来信。** 统一收件箱按时间混排已授权邮箱的邮件，可按邮箱、草稿状态筛选，或切换到紧急优先。回复沿用收到这封邮件的邮箱。
+2. **核对资料。** 对照原文和附件，检查咨询设备、序列号（SN）、购买渠道、订单号和电话。识别有误时可原位更正。客户询问某个型号不代表已购买，订单、物流和保修情况需另行核实。
+3. **审核回复。** 打开已有草稿，或按客户语言起草、指定语言重写。发送预览使用编辑器当前内容，无需先保存。核对收件人、抄送、密送、正文和附件后再确认。要保留修改，请在切换邮件前保存。
 
-自动 Agent 只建草稿，既有自动起草暂停状态保留。保存和发送独立，发送取当前编辑内容，预览后人工确认；未保存切换丢弃。附件预览/OCR、历史邮件与同线程补充回复保留。
+开启自动起草后，系统可在 Gmail 创建草稿并添加标签。退款、换机、补发等决定由人工处理。已回复的会话可在原线程补充回复，旧邮件可从历史邮件中查找。
 
-只提交源码、配置模板、SOP 和合成测试。凭据、账号库、邮件、客户资料、原始产品表、运行数据库和真实邮件审计材料不得上传公开仓库。更新包提供 SHA256 manifest；请保留私密数据备份。
+## 本地启动
 
-协作方式见 [CONTRIBUTING.md](CONTRIBUTING.md)，运行与人工发送边界见 [AGENTS.md](ikarao-after-sales-agent-optimized/AGENTS.md)。本轮不自动推送 GitHub，所有邮件写入测试均使用 mock。
+已有团队账号的客服直接登录工作台即可。首次在本机运行需要 Python 3.12（推荐）或 3.13，并联网安装依赖。从仓库根目录执行以下命令。
+
+```bash
+cd ikarao-after-sales-agent-optimized
+bash workbench.command
+```
+
+启动器会创建 `.venv`，按需初始化 `.env` 和 `.data/`，并打开本机工作台。默认地址为 `http://127.0.0.1:8082/workbench`。首次由负责人设置管理员账号，系统没有默认密码。
+
+### 配置
+
+在应用目录的私有 `.env` 中按需配置，变量说明见 [配置模板](ikarao-after-sales-agent-optimized/.env.example)。修改后重启服务。
+
+| 用途 | 需要配置的内容 |
+| --- | --- |
+| 收取邮件与保存 Gmail 草稿 | `SUPPORT_EMAIL` 和 Gmail OAuth 授权 |
+| 生成回复 | `LLM_PROVIDER`、`LLM_MODEL` 和相应服务凭据 |
+| 查询订单和物流 | 领星只读接口及授权，见 [应用配置说明](ikarao-after-sales-agent-optimized/README.md) |
+
+**连接真实邮箱前，请先核对同步和自动起草设置。** 本机工作台也能写入真实邮箱。启动器会保留管理员已设置的起草暂停状态。
+
+## 离线测试
+
+从仓库根目录另开终端，在独立环境中使用模拟邮箱和合成样本。以下命令与 [离线测试工作流](.github/workflows/tests.yml) 的基础依赖和单元测试步骤一致，无需配置真实邮箱。
+
+```bash
+cd ikarao-after-sales-agent-optimized
+python3.12 -m venv .venv-test
+source .venv-test/bin/activate
+python -m pip install --only-binary=:all: -r requirements.txt -c constraints-tested.txt
+python -m pip check
+python -m unittest discover -s tests -v
+```
+
+更多检查见 [浏览器回归](.github/workflows/browser-checks.yml)、[图片识别与证据](ikarao-after-sales-agent-optimized/docs/image-evidence.md) 和 [售后起草验收](ikarao-after-sales-agent-optimized/docs/support-quality.md)。
+
+## 部署与版本
+
+- **源码版本**以当前提交的 [版本文件](ikarao-after-sales-agent-optimized/app/version.py) 为准。版本沿革见 [提交历史](https://github.com/jimljay/ikarao-after-sales-agent/commits/main/) 和 [更新日志](ikarao-after-sales-agent-optimized/CHANGELOG.md)。
+- **运行版本**查看目标服务 `/healthz` 返回的 `version`，并通过 `/ready` 检查服务就绪状态。推送源码不会自动部署。[历史部署记录](ikarao-after-sales-agent-optimized/docs/cloud_workbench.md) 仅反映当次发布与验收。
+- **升级已有 ECS 工作台**前，备份私有配置和持久化数据，保留可回滚镜像。使用 [打包脚本](ikarao-after-sales-agent-optimized/scripts/package_release.py) 生成的更新包时，核验 SHA-256 校验清单。按 [升级脚本](ikarao-after-sales-agent-optimized/scripts/upgrade_ecs.py) 的要求在隔离环境验证后再切换。
+
+仅提交源码、配置模板、业务规则和合成样本。请勿上传凭据、账号库、运行数据库、邮件及附件、客户资料、原始产品表或真实审计记录。
+
+## 延伸阅读
+
+[运行与人工审核规则](ikarao-after-sales-agent-optimized/AGENTS.md) · [回复敬语与署名说明](ikarao-after-sales-agent-optimized/docs/workbench_v1.6.15.md) · [验证记录](ikarao-after-sales-agent-optimized/docs/verification.md) · [协作指南](CONTRIBUTING.md)
