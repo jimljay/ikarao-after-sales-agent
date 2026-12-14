@@ -266,6 +266,11 @@ def require_llm() -> None:
         raise HTTPException(503, detail={"code": "llm_not_configured", "message": "填写 LLM_API_KEY，或使用 mock 模式。"})
 
 
+def require_manual_generate() -> None:
+    if not get_settings().manual_generate_enabled:
+        raise HTTPException(403, detail={"code": "manual_generate_disabled", "message": "当前实例未启用手动起草。"})
+
+
 async def verify_mailbox(background=False) -> dict:
     profile = await gmail_call("archive_profile" if background else "get_profile")
     if str(profile.get("emailAddress", "")).lower() != get_settings().support_email:
@@ -354,6 +359,8 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
     capacity=2 if stability.background.get() and not workbench_prepare else 3
     async with resource_lease(['generation-slot:'+get_settings().support_email+':'+str(i)
                                for i in range(capacity)],wait_seconds=120,ttl=90):
+        if workbench_prepare:
+            await asyncio.to_thread(mailboxes.recheck)
         result = await get_agent_runner().process_ticket({**ctx, 'reply_language': reply_language, 'requested_language':requested})
     if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
         return ignored
@@ -515,6 +522,8 @@ async def process_notification(payload: dict) -> dict:
 async def execute_job(job: dict) -> dict:
     if job['type'] == 'workbench_prepare':
         payload = job['payload']
+        if 'requester_session' in payload:
+            require_manual_generate()
         mailboxes.verify_job(payload)
         with mailboxes.job_owner(payload):
             stability.background.set(False)

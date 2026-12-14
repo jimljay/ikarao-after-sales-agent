@@ -1387,7 +1387,51 @@ function setConfirmationContext(turns){const clean=turns.map(t=>({...t,text:t.di
 function modal(view){modalMode='send';$('confirm-check-text').textContent='我已检查收件人及完整正文，确认可以发送。';$('confirmation').querySelector('h2').textContent='确认发送这封回复？';$('confirmation').querySelector('.modal-head p').textContent=demo?'当前为演示，不会发送真实邮件。':'请核对下方最终正文和落款。确认后将通过已连接的 Gmail 邮箱发出。';$('confirm-from').textContent=status.mailbox||'邮箱未核实';$('confirm-recipient').textContent=view.to;$('confirm-subject').textContent=view.subject;$('confirm-cc').textContent=view.cc||'无';$('confirm-bcc').textContent=view.bcc||'无';$('confirm-context').classList.add('hidden');$('confirm-body').textContent=view.body;$('approved').checked=false;$('final-send').disabled=true;$('final-send').textContent=demo?'确认发送（演示）':'确认发送';openConfirmation()}
 async function prepareSend(){if(!selected)return;setBusy(true);try{if(demo){approval={draft:selected};modal(selected)}else{approval=await api('/review/drafts/'+encodeURIComponent(selected.id)+'/prepare-send','POST',{revision:selected.revision,thread_revision:selected.thread_revision,body:$('editor').value,body_mode:'reply'});modal(approval.draft)}}catch(e){notify(e.message)}finally{setBusy(false)}}
 let confirmReviewedSend;
-async function confirmAction(){if(!$('approved').checked||busy)return;if(modalMode==='send')return confirmReviewedSend?.();$('final-send').disabled=true;setBusy(true);if(modalMode==='rewrite'){++opening;const current=selected;const choice=$('reply-language').value;$('confirmation').close();$('save-state').textContent='正在分析完整对话并重新起草…';try{const result=await api('/review/drafts/'+encodeURIComponent(current.id)+'/rewrite','POST',{revision:current.revision,reply_language:choice,confirmed:true});$('editor').value=result.body;selected={...current,internal_summary:result.internal_summary,evidence:result.evidence,attachment_readings:result.attachment_readings,learning_references:result.learning_references,rag_status:result.rag_status};showQuality({...current,...result},'重新起草预览 · 尚未写入 Gmail');$('save-state').textContent='新回复未保存，可直接预览发送或保存草稿';if(result.internal_summary){$('note-box').classList.remove('hidden');$('review-note').textContent=result.internal_summary}count();notify('已按客户语言或所选语言重新起草。可直接预览发送，或点击磁盘图标保留草稿。')}catch(e){$('save-state').textContent='重新起草失败，原草稿未改动';notify(e.message)}finally{setBusy(false);updateSend()}return;}if(modalMode==='generate'){const tid=selected.thread_id;$('confirmation').close();try{const accepted=await api('/review/threads/'+encodeURIComponent(tid)+'/generate?confirmed=true','POST');$('generation-note').textContent='Agent 正在起草，页面会自动查看处理结果。';let job;for(let i=0;i<180;i++){await new Promise(resolve=>setTimeout(resolve,2000));job=await api('/review/jobs/'+accepted.job_id);if(!['queued','running'].includes(job.status))break}const made=job?.result?.results?.find(r=>['draft_created','draft_available'].includes(r.action));if(made){setBusy(false);await openRow(tid);notify('回复草稿已生成，请审核。')}else{const row=job?.result?.results?.[0];notify(row?.message||row?.reason||job?.error?.message||'任务尚未生成草稿，请查看接口任务记录。')}}catch(e){notify(e.message)}finally{setBusy(false)}return;}setBusy(false)}
+async function confirmAction(){if(!$('approved').checked||busy)return;if(modalMode==='send')return confirmReviewedSend?.();$('final-send').disabled=true;setBusy(true);if(modalMode==='rewrite'){++opening;const current=selected;const choice=$('reply-language').value;$('confirmation').close();$('save-state').textContent='正在分析完整对话并重新起草…';try{const result=await api('/review/drafts/'+encodeURIComponent(current.id)+'/rewrite','POST',{revision:current.revision,reply_language:choice,confirmed:true});$('editor').value=result.body;selected={...current,internal_summary:result.internal_summary,evidence:result.evidence,attachment_readings:result.attachment_readings,learning_references:result.learning_references,rag_status:result.rag_status};showQuality({...current,...result},'重新起草预览 · 尚未写入 Gmail');$('save-state').textContent='新回复未保存，可直接预览发送或保存草稿';if(result.internal_summary){$('note-box').classList.remove('hidden');$('review-note').textContent=result.internal_summary}count();notify('已按客户语言或所选语言重新起草。可直接预览发送，或点击磁盘图标保留草稿。')}catch(e){$('save-state').textContent='重新起草失败，原草稿未改动';notify(e.message)}finally{setBusy(false);updateSend()}return;}if(modalMode==='generate')return confirmGenerate();setBusy(false)}
+async function confirmGenerate(){
+  const threadId=selected?.thread_id;
+  const selectionId=view=>view?.selected_message_id||view?.selected_message?.id||latestMessageId(view);
+  const messageId=selectionId(selected);
+  const request=opening,box=inbox;
+  const isCurrent=()=>request===opening&&box===inbox&&selected?.thread_id===threadId&&selectionId(selected)===messageId;
+  const note=$('generation-note');
+  $('confirmation').close();
+  try{
+    if(!threadId||!messageId)throw Error('请重新打开要起草回复的客户来信。');
+    const query=new URLSearchParams({confirmed:'true',selected_message_id:messageId});
+    const accepted=await api('/review/threads/'+encodeURIComponent(threadId)+'/generate?'+query,'POST',undefined,box);
+    if(!isCurrent())return;
+    let draft=accepted.draft;
+    let reused=accepted.status==='ready';
+    if(!reused){
+      if(!accepted.job_id)throw Error('起草任务未提交，请刷新后重试。');
+      note.textContent='Agent 正在起草，页面会自动查看处理结果。';
+      let job;
+      for(let i=0;i<180;i++){
+        await new Promise(resolve=>setTimeout(resolve,2000));
+        if(!isCurrent())return;
+        job=await api('/review/jobs/'+encodeURIComponent(accepted.job_id),'GET',undefined,box);
+        if(!isCurrent())return;
+        if(!['queued','running'].includes(job.status))break;
+      }
+      const row=job?.result?.results?.[0];
+      if(!row?.draft_id||!['draft_created','draft_available'].includes(row.action))
+        throw Error(row?.message||row?.reason||job?.error?.message||'暂未取得草稿，请稍后重新打开来信核对。');
+      if(row.thread_id!==threadId||row.message_id!==messageId)throw Error('草稿与所选来信不一致，请重新打开核对。');
+      reused=row.action==='draft_available';
+      draft=await api('/review/drafts/'+encodeURIComponent(row.draft_id),'GET',undefined,box);
+    }
+    if(!isCurrent())return;
+    if(draft?.thread_id!==threadId||latestMessageId(draft)!==messageId||draft.stale)
+      throw Error('草稿与所选来信不一致，请重新打开核对。');
+    pendingThreadId=threadId;
+    showStoredReply(draft);
+    note.textContent='仅生成草稿，不发送邮件。';
+    notify(reused?'已打开已有草稿，请审核。':'回复草稿已生成，请审核。');
+  }catch(e){
+    if(isCurrent()){note.textContent=e.message;notify(e.message)}
+  }finally{setBusy(false)}
+}
 $('editor').addEventListener('compositionend',seedFirstHandwrittenLine);
 $('editor').oninput=event=>{seedFirstHandwrittenLine(event);if(selected?.localReply)selected.localEdited=$('editor').value!==selected.body;$('save-state').textContent=(selected?.localReply||dirty())?'未保存 · 切换会丢弃修改':'已保存';$('save-state').classList.remove('error');count();updateSend()};
 $('save').onclick=()=>save();$('send').onclick=prepareSend;$('approved').onchange=()=>{$('final-send').disabled=!$('approved').checked;$('confirm-help').textContent=$('approved').checked?'已确认，可以继续。':'请先勾选确认。'};$('cancel').onclick=()=>$('confirmation').close();$('final-send').onclick=confirmAction;

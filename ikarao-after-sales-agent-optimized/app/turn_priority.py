@@ -19,9 +19,24 @@ END = re.compile(r'\b(?:works? now|working (?:now|again)|(?:issue|problem) (?:is
 IRREV = re.compile(r'\b(?:last (?:chance|day)|final (?:deadline|chance)|(?:return|appeal|claim|dispute|filing|refund) (?:window|deadline)|flight (?:leaves|departs)|lose (?:my|our|the) (?:right|eligibility)|expires?|nonrefundable)\b|最后机会|申诉期限|退货窗口|错过就|失去资格|不可延期',re.I)
 DUE = re.compile(r'\b(?:deadline|by|before|must|need|due|expires?|starts?|ends?|closes?|promised|will send)\b|截止|到期|之前|必须|演出|承诺|需在',re.I)
 NEAR = re.compile(r'\b(?:today|tomorrow|tonight|this (?:weekend|afternoon|evening)|within (?:an?|one) hour)\b|今天|明天|今晚|本周末',re.I)
-DANGER = re.compile(r'\b(?:too hot to (?:touch|handle)|(?:is|still|getting|currently|feels?) (?:very |extremely |dangerously )?hot(?:ter)?|scalding|electrocut\w*|(?:was|am|is|got) (?:burned|burnt|shocked|injured)|injured (?:me|my)|burned my|burnt my|battery (?:swelled|is swelling))\b|烫手|发热|电到|电伤|烫伤|受伤|灼伤',re.I)
+DANGER = re.compile(r'\b(?:too hot to (?:touch|handle)|(?:is|was|got|still|getting|currently|feels?) (?:very |extremely |dangerously )?hot(?:ter)?|scalding|electrocut\w*|(?:was|am|is|got) (?:burned|burnt|shocked|injured)|injured (?:me|my)|burned my|burnt my|battery (?:swelled|is swelling))\b|烫手|发热|电到|电伤|烫伤|受伤|灼伤',re.I)
 NEG = re.compile(r"(?:\b(?:no(?: longer| more| signs? of)?|not(?: currently| presently| any| actively)?|without|never|stopped|isn['’]t|wasn['’]t|didn['’]t|doesn['’]t)(?:\s+(?:any|more|visible|signs? of|see|smell|of|any more))?\s*$|(?:没有|并未|未见|不再|没有再|无|停止|不是|不)\s*$)",re.I)
-PAST = re.compile(r'\b(?:used to|previously|originally|earlier incident|last (?:week|month)|as (?:previously )?reported|yesterday)\b|此前|曾经|上周|之前|先前|昨天',re.I)
+PAST = re.compile(r'\b(?:used to|previously|originally|earlier incident|last (?:week|month|night)|as (?:previously )?reported|yesterday)\b|此前|曾经|上周|之前|先前|昨天',re.I)
+CURRENT_TIME = re.compile(r'\b(?:right now|now|today|currently)\b|现在|目前|今天', re.I)
+_CLAUSE_SUBJECT = r'\b(?:it|i|we|you|he|she|they|there|(?:the|my|our|this|that|your)\s+\w+)\b'
+_TIME_FRAME = rf'(?:{PAST.pattern}|{CURRENT_TIME.pattern})'
+_CLAUSE_START = (
+    rf'(?:{_CLAUSE_SUBJECT}|{_TIME_FRAME}|'
+    r'\b(?:am|is|are|has|have|on fire|no (?:issues?|problems?)|works? fine)\b)'
+)
+HAZARD_CLAUSE = re.compile(
+    r'[.;!?。；！？\n]|\b(?:but|however|although|whereas)\b|但是|但'
+    rf'|\b(?:after|before|since|while|when)\s+(?={_CLAUSE_SUBJECT}|{_TIME_FRAME})'
+    rf'|\band\s+(?={_CLAUSE_START})'
+    rf'|(?P<comma>[,，])\s*(?:and\s+)?(?={_CLAUSE_START})'
+    r'|(?P<activity>\b(?:after|before|since|while|when)\s+)(?=\w+ing\b)',
+    re.I,
+)
 SAFE_HANDOVER = re.compile(r'\b(?:safely (?:returned|disposed of)|(?:old (?:unit|device)|it) (?:was |has been )?(?:collected|picked up|returned)|handed (?:it|the unit) over)\b|已安全(?:退回|处理)|旧机已(?:回收|退回)',re.I)
 REPLY_PREFIX = re.compile(r'^\s*(?:(?:re|aw|sv|回复|答复)\s*[:：])',re.I)
 RECUR = re.compile(r"\b(?:it(?:'s| is)? (?:happening|doing (?:it|that)) again|(?:same (?:thing|issue|problem)|it) (?:just )?(?:happened|started|returned) again)\b|又出现同样|同样.{0,4}又发生",re.I)
@@ -38,24 +53,40 @@ def authored(body):
     return clean_customer_text(text)
 
 
+def _hazard_clauses(text):
+    start = 0
+    for boundary in HAZARD_CLAUSE.finditer(text):
+        clause = text[start:boundary.start()].strip()
+        # A leading time phrase dates the predicate after the comma.
+        if boundary['comma'] and (PAST.fullmatch(clause) or CURRENT_TIME.fullmatch(clause)):
+            continue
+        # A dated activity can date an otherwise undated hazard, as in
+        # "it sparked while charging yesterday".
+        if boundary['activity'] and not CURRENT_TIME.search(clause):
+            continue
+        yield clause
+        start = boundary.end()
+    yield text[start:].strip()
+
+
 def hazards(text):
     """Negation and event time are scoped to the matching clause."""
     active=history=fire=False
-    for clause in re.split(r'[.;!?。；！？\n]|\b(?:but|however|although|whereas)\b|但是|但',text,flags=re.I):
+    for clause in _hazard_clauses(text):
         for pattern in (*SAFETY_ESCALATION_PATTERNS,DANGER):
             for hit in pattern.finditer(clause):
                 before=clause[:hit.start()]
+                after=clause[hit.end():]
                 # A negated list can share a single 'no', as in 'no sparks or smoke'.
                 listed=re.search(r"(?i)(?:\b(?:no|without)\b|没有|并无)\s*(?:(?:smok\w*|sparks?|flames?|overheating|火花|冒烟|过热)(?:\s*(?:,|or|and|、|或|和)\s*))+?$",before)
                 if listed or NEG.search(before) or re.search(r'\b(?:if|in case of|what if|risk of)\b[^,]{0,35}$|如果.{0,12}$',before,re.I):
                     continue
-                if re.match(r'\s+(?:has |have |is )?(?:stopped|gone|ended)\b',clause[hit.end():],re.I):
+                if re.match(r'\s+(?:has |have |is )?(?:stopped|gone|ended)\b',after,re.I):
                     history=True
                     continue
-                # "Still waiting for the label after last week's spark" describes a wait,
-                # not a still-sparking device. Match recurrence at the incident itself.
-                present = (re.search(r'(?:still|currently|just started|again|正在|仍在|又)\s*$',before,re.I)
-                           or re.match(r'\s*(?:again|right now|currently|again today|再次|又出现)',clause[hit.end():],re.I))
+                # Recurrence alone can also be historical ("sparked again yesterday").
+                present = (re.search(r'\b(?:still|currently|just started)\s*$|(?:正在|仍在)\s*$',before,re.I)
+                           or re.match(r'\s*(?:(?:right now|currently)\b|正在|仍在)',after,re.I))
                 if PAST.search(clause) and not present:
                     history=True
                 else:

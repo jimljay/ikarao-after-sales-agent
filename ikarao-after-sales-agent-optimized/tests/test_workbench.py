@@ -12,7 +12,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import test_api
+from tests import test_api
 from app import main
 from app.operations import OperationsStore
 from app.review_archive import ReviewArchive, review_scores

@@ -93,26 +93,33 @@ def same_origin(request: Request, required: bool = False):
 
 
 async def access(request: Request, response: Response):
-    actor = await asyncio.to_thread(lambda:users().session(request.cookies.get(COOKIE, '')))
+    path = request.url.path
+    # The launcher can open the login page and initialize draft-only automation.
+    launcher = request.method == 'POST' and path in ('/review/start-link', '/review/automation/initialize')
+    require_session = not launcher
+    actor = await asyncio.to_thread(lambda: users().session(request.cookies.get(COOKIE, '')))
     if not actor:
+        if request.scope.get('endpoint') is generate:
+            raise HTTPException(403, detail='请以有权处理此邮箱的工作台账号登录。')
         await services().require_secret(request.headers.get('x-cron-secret'))
+        if require_session and await asyncio.to_thread(lambda: users().initialized()):
+            raise HTTPException(403, detail='请以有效的工作台账号重新登录。')
         actor = {'id': 'operator', 'username': 'operator', 'name': '服务运维', 'role': 'admin', 'active': True}
     request.state.actor = actor
     same_origin(request, required=request.method not in ('GET', 'HEAD') and actor['id'] != 'operator')
     response.headers['Cache-Control'] = 'no-store'
     from app import mailboxes
-    path=request.url.path
     account=path.startswith(('/review/mailboxes','/review/users')) or path in {
         '/review/start-link','/review/password','/review/account','/review/account-audit'}
     if path in ('/review/status','/review/profile') and 'x-mailbox-id' not in request.headers and 'mailbox_id' not in request.query_params:
         account=True
         try:
-            bound=await asyncio.to_thread(mailboxes.select,request,actor)
+            bound=await asyncio.to_thread(mailboxes.select,request,actor,require_session=require_session)
         except HTTPException:
             bound=None
     else:
         try:
-            bound=None if account else await asyncio.to_thread(mailboxes.select,request,actor)
+            bound=None if account else await asyncio.to_thread(mailboxes.select,request,actor,require_session=require_session)
         except HTTPException as exc:
             exc.headers={'X-Mailbox-State':'unavailable'}
             raise
@@ -1266,6 +1273,10 @@ class PrepareSelected(AutoDraftConsent):
 
 @api.post('/threads/{thread_id}/prepare-reply')
 async def prepare_reply(thread_id: str, payload: PrepareSelected):
+    return await _prepare_reply(thread_id, payload)
+
+
+async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_generate: bool = False):
     if not thread_id.strip() or len(thread_id) > 128:
         raise HTTPException(422, detail='无效邮件线程。')
     main = services()
@@ -1278,7 +1289,7 @@ async def prepare_reply(thread_id: str, payload: PrepareSelected):
         return local.get(thread_id,include_state=True) if selected_id else local.get(thread_id)
     view = await asyncio.to_thread(local_view)
     cold=view is None
-    if cold:
+    if cold or manual_generate:
         view=await gmail('read_review_thread',thread_id)
     def ignored(snapshot):
         return {'status':'no_reply','thread':snapshot,'disposition':snapshot['disposition'],'job_id':None}
@@ -1325,7 +1336,7 @@ async def prepare_reply(thread_id: str, payload: PrepareSelected):
         return None
     if view.get('reply_state')=='no_reply':
         return ignored(view)
-    if cold and (blocked:=await asyncio.to_thread(current_disposition)):
+    if (cold or manual_generate) and (blocked:=await asyncio.to_thread(current_disposition)):
         return blocked
 
     turns = view.get('turns') or []
@@ -1338,6 +1349,7 @@ async def prepare_reply(thread_id: str, payload: PrepareSelected):
     if not parent or not turns[-1].get('id'):
         raise HTTPException(409,detail='无法核对最新来信，请刷新后再试。')
     first = first_reply(view,payload.reply_language)
+    preparing={'status':'preparing','thread':view,'provisional':first,'job_id':None}
     # Bound the lookup so a slow Gmail read cannot hold the composer.
     hint=await asyncio.to_thread(archive().draft_hint,thread_id,turns[-1]['id'])
     lookup=draft_lookup(thread_id,parent,turns[-1]['id'],hint)
@@ -1349,25 +1361,41 @@ async def prepare_reply(thread_id: str, payload: PrepareSelected):
     if done and lookup.exception():
         # Read errors are not evidence of absence. No job or blind retry.
         raise lookup.exception()
-    preparing={'status':'preparing','thread':view,'provisional':first,'job_id':None}
     if blocked:=await asyncio.to_thread(current_disposition):
         return blocked
-    if not done and hint:
+    if not done and hint and not manual_generate:
         from app.reply_quality import mismatched_generated_language
         first.update(hint,language_mismatch=mismatched_generated_language(hint['body'],first['language']))
         return {**preparing,'verification_required':True}
-    if not main.get_settings().llm_api_key:
+    if manual_generate:
+        main.require_llm()
+        if not main.get_settings().worker_enabled:
+            raise HTTPException(503, detail={'code':'worker_disabled','message':'后台任务处理器未启用。'})
+    elif not main.get_settings().llm_api_key:
         return {**preparing,'reason':'model_unavailable'}
+    # check_selection already verified the selected message and blocked trailing turns.
+    return await _enqueue_selected_reply(thread_id, selected_id or turns[-1]['id'], payload.reply_language,
+                                         preparing, current_disposition, manual_generate=manual_generate)
+
+
+async def _enqueue_selected_reply(thread_id, message_id, reply_language, preparing, current_disposition,
+                                  *, manual_generate=False):
     # Selection explicitly authorizes this one thread, including an old pending
     # thread. Existing manual drafts are preserved; only one Agent reply is made.
-    from app.mailboxes import current, version
+    from app.mailboxes import current, recheck, version
+    main=services()
     binding=current.get()
-    dedupe = 'workbench-prepare:'+main.get_settings().support_email+':'+thread_id+':'+turns[-1]['id']+':'+payload.reply_language+':'+first['language']
+    mailbox=main.get_settings().support_email
+    job_payload={'mailbox':mailbox.lower(),'thread_id':thread_id,'message_id':message_id,'reply_language':reply_language,
+                 'mailbox_revision':version(),'requester':binding.actor_id if binding else ''}
+    dedupe=f"workbench-prepare:{mailbox}:{thread_id}:{message_id}:{reply_language}:{preparing['provisional']['language']}"
+    if manual_generate:
+        await asyncio.to_thread(recheck)
+        job_payload['requester_session']=binding.session_hash
+        dedupe+=f':manual:{binding.actor_id}:{binding.session_hash}:{version()}'
     for _ in range(20):
         try:
-            job, _ = await asyncio.to_thread(main.get_operations().enqueue,'workbench_prepare',
-                {'mailbox':main.get_settings().support_email.lower(),'thread_id':thread_id,'message_id':turns[-1]['id'],'reply_language':payload.reply_language,
-                 'mailbox_revision':version(),'requester':binding.actor_id if binding else ''},dedupe)
+            job, _ = await asyncio.to_thread(main.get_operations().enqueue,'workbench_prepare',job_payload,dedupe)
         except (RuntimeError,OSError):
             return preparing
         if job['status'] in ('queued', 'running'):
@@ -1377,7 +1405,7 @@ async def prepare_reply(thread_id: str, payload: PrepareSelected):
     else:
         raise HTTPException(409, detail='这封邮件的起草重试次数过多，请检查任务记录。')
     if blocked:=await asyncio.to_thread(current_disposition):
-        await asyncio.to_thread(main.get_operations().skip_selected_jobs,main.get_settings().support_email.lower(),thread_id,turns[-1]['id'])
+        await asyncio.to_thread(main.get_operations().skip_selected_jobs,mailbox.lower(),thread_id,message_id)
         return blocked
     if job['status']=='queued':
         start_selected_job(job['id'])
@@ -1437,21 +1465,37 @@ async def customer_history(thread_id: str, page_token: str = Query('',max_length
 
 
 @api.post('/threads/{thread_id}/generate')
-async def generate(thread_id: str, confirmed: bool = False):
+async def generate(thread_id: str, request: Request,
+                   selected_message_id: Annotated[str, Query(min_length=1, max_length=128)],
+                   confirmed: bool = False):
+    actor=request.state.actor
+    if actor['id']=='operator' or actor['role'] not in ('admin','staff'):
+        raise HTTPException(403, detail='请以有权处理此邮箱的工作台账号登录。')
     if not confirmed:
         raise HTTPException(422, detail='需明确确认将该邮件及上下文交给已配置的模型起草。')
     main = services()
+    main.require_manual_generate()
     main.require_gmail()
-    main.require_llm()
-    if not thread_id.strip() or len(thread_id) > 128:
-        raise HTTPException(422, detail='无效邮件线程。')
-    job, _ = await main.enqueue_job('scan', {'thread_ids': [thread_id], 'max_threads': 1, 'dry_run': False})
-    return {'job_id': job['id'], 'status_url': '/jobs/' + job['id']}
+    result=await _prepare_reply(thread_id, PrepareSelected(confirmed=True, message_id=selected_message_id),
+                                manual_generate=True)
+    if result.get('status')=='ready':
+        return result
+    job_id=result.get('job_id')
+    if not job_id:
+        if result['status']=='preparing':
+            raise HTTPException(503, detail={'code':'queue_unavailable','message':'任务未保存，请稍后重试。'})
+        raise HTTPException(409, detail='所选来信当前不可起草，请刷新后核对。',
+                            headers={'X-Reply-State':result.get('reason') or result['status']})
+    return {'job_id':job_id,'status_url':'/review/jobs/'+job_id}
 
 
 @api.get('/jobs/{job_id}')
-async def job_status(job_id: str):
-    return await services().get_job(job_id)
+async def job_status(job_id: str, request: Request):
+    main=services()
+    job=await asyncio.to_thread(main.get_operations().get,'job:'+job_id)
+    if not job or ('requester_session' in job['payload'] and job['payload'].get('requester')!=request.state.actor['id']):
+        raise HTTPException(404, detail='任务不存在')
+    return main.public_job(job)
 
 
 router.include_router(api)

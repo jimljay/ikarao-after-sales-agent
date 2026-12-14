@@ -101,6 +101,7 @@ class Settings:
     worker_enabled: bool = True
     job_max_attempts: int = 3
     llm_escalation_model: str = ""
+    manual_generate_enabled: bool = True
 
     @property
     def label_map(self) -> dict[str, str]:
@@ -207,4 +208,5 @@ class Settings:
             worker_enabled=_parse_bool(os.getenv("WORKER_ENABLED", "true"), True),
             job_max_attempts=max(1, min(5, int(os.getenv("JOB_MAX_ATTEMPTS", "3")))),
             llm_escalation_model=escalation_model,
+            manual_generate_enabled=_parse_bool(os.getenv("MANUAL_GENERATE_ENABLED", "true"), False),
         )

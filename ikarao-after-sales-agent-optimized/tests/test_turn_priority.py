@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 
 from app.mail_priority import fields
-from app.turn_priority import HOUR, evaluate
+from app.turn_priority import HOUR, evaluate, hazards
 
 
 BASE = int(datetime(2026, 12, 9, 10, tzinfo=timezone.utc).timestamp() * 1000)
@@ -19,6 +19,31 @@ def rate(body, previous=(), title='', now=BASE):
 
 
 class TurnEvidence(unittest.TestCase):
+    def test_active_fire_is_not_masked_by_another_clauses_past_cue(self):
+        for body, historical in (
+            ('My speaker is on fire today after charging yesterday.', False),
+            ('It is on fire now after the plug sparked last week.', True),
+            ('It was smoking yesterday, on fire today.', True),
+            ('It smoked last week and is on fire now.', True),
+            ('It is on fire now while yesterday it only sparked.', True),
+            ('It is on fire today after charging last night.', False),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(hazards(body), (True, historical, True))
+                result = rate(body)
+                self.assertEqual((result['priority'], result['priority_safety']), (5, 'active'))
+
+    def test_historical_hazard_stays_historical_after_reported_recovery(self):
+        for body in (
+            'Yesterday it got hot; no issues today.',
+            'It caught fire last week, works fine now.',
+            'Yesterday, it smoked and it works fine now.',
+            'It used to spark while charging.',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(hazards(body), (False, True, False))
+                self.assertEqual(rate(body)['priority_safety'], 'history')
+
     def test_past_event_and_current_wait_are_separate(self):
         waiting=rate("I'm still waiting for the return label after last week's spark.")
         self.assertEqual((waiting['priority'],waiting['priority_safety']), (3,'history'))

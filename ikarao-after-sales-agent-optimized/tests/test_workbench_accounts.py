@@ -5,10 +5,9 @@ from pathlib import Path
 import tempfile
 import unittest
 from fastapi.testclient import TestClient
-import test_api
-import test_workbench
 from app import main, review_routes
 from app.workbench_users import UserStore, AccountError, password_matches
+from tests import test_api, test_workbench
 
 ORIGIN = {'Origin': 'http://testserver'}
 PASSWORD = 'synthetic-password-123'
@@ -131,12 +130,18 @@ class TestWorkbenchAccounts(unittest.TestCase):
         self.assertEqual(self.client.get('/review/users').status_code,200)
     def test_send_confirmation_is_bound_to_the_reviewing_account(self):
         self.login(self.client)
-        approval=self.client.post('/review/drafts/r1/prepare-send',headers=ORIGIN,json={
-            'revision':test_workbench.REV,'thread_revision':test_workbench.THREAD}).json()
+        preview=self.client.post('/review/drafts/r1/prepare-send',headers=ORIGIN,json={
+            'revision':test_workbench.REV,'thread_revision':test_workbench.THREAD})
+        self.assertEqual(preview.status_code,200)
+        confirmation={'token':preview.json()['token'],'confirmed':True}
         admin=TestClient(main.app);self.login(admin,'test.admin')
-        result=admin.post('/review/drafts/r1/send',headers=ORIGIN,json={'token':approval['token'],'confirmed':True})
+        result=admin.post('/review/drafts/r1/send',headers=ORIGIN,json=confirmation)
         self.assertEqual(result.status_code,409)
-        self.gmail.send_review_draft.assert_not_called()
+        self.gmail.send_review_snapshot.assert_not_called()
+        result=self.client.post('/review/drafts/r1/send',headers=ORIGIN,json=confirmation)
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(result.json()['status'],'sent')
+        self.gmail.send_review_snapshot.assert_called_once()
     def test_stale_autosave_does_not_overwrite_another_edit(self):
         self.login(self.client)
         first=self.client.put('/review/drafts/r1',headers=ORIGIN,json={'revision':test_workbench.REV,'body':'First staff reply'})
@@ -144,3 +149,45 @@ class TestWorkbenchAccounts(unittest.TestCase):
         second=self.client.put('/review/drafts/r1',headers=ORIGIN,json={'revision':test_workbench.REV,'body':'Stale other reply'})
         self.assertEqual(second.status_code,409)
         self.assertEqual(self.data['body'],'First staff reply')
+
+
+class TestWorkbenchOperator(unittest.TestCase):
+    ready = test_api.TestAPI.ready
+    setUp = test_workbench.TestWorkbench.setUp
+    tearDown = test_workbench.TestWorkbench.tearDown
+    prepare = test_workbench.TestWorkbench.prepare
+
+    def test_legacy_operator_can_prepare_and_send_without_accounts(self):
+        self.assertFalse(review_routes.users().initialized())
+        preview = self.prepare()
+        self.assertEqual(preview.status_code, 200)
+        response = self.client.post('/review/drafts/r1/send', headers=test_api.HEADERS,
+                                    json={'token': preview.json()['token'], 'confirmed': True})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['status'], 'sent')
+        self.gmail.send_review_snapshot.assert_called_once()
+
+    def test_initialized_accounts_block_operator_preview_and_confirmation(self):
+        preview = self.prepare()
+        self.assertEqual(preview.status_code, 200)
+        store = review_routes.users()
+        store.setup(store.grant_setup(), 'test.admin', 'Admin', PASSWORD)
+        self.gmail.read_review_draft.reset_mock()
+        for cookie in ('', 'invalid-session'):
+            with self.subTest(cookie=cookie):
+                if cookie:
+                    self.client.cookies.set(review_routes.COOKIE, cookie)
+                self.assertEqual(self.prepare().status_code, 403)
+                response = self.client.post('/review/drafts/r1/send', headers=test_api.HEADERS,
+                                            json={'token': preview.json()['token'], 'confirmed': True})
+                self.assertEqual(response.status_code, 403)
+        self.gmail.read_review_draft.assert_not_called()
+        self.gmail.send_review_snapshot.assert_not_called()
+
+        self.assertEqual(self.client.put('/review/drafts/r1', headers=test_api.HEADERS,
+                                        json={'revision': test_workbench.REV, 'body': 'Edited reply'}).status_code, 403)
+        self.assertEqual(self.client.post('/cron/scan-inbox', headers=test_api.HEADERS).status_code, 202)
+        self.assertEqual(self.client.post('/debug/simulate', headers=test_api.HEADERS,
+                                         json={'mode': 'live', 'body': 'Help'}).status_code, 200)
+        self.assertEqual(self.client.post('/review/automation/initialize', headers=test_api.HEADERS,
+                                         json={'confirmed': True}).status_code, 200)

@@ -42,6 +42,7 @@ class Binding:
     actor_id: str
     session_hash: str
     job_actor: str = ""
+    require_session: bool = False
 
 
 current: ContextVar[Binding | None] = ContextVar('selected_mailbox', default=None)
@@ -106,9 +107,12 @@ def save(db, b, actor, action):
     review.UserStore.audit(db,actor['username'],action,b['email'],actor['id'],b['id'],{'revision':b['revision']})
 
 
-def check_actor(db, uid, sid, admin=False):
+def check_actor(db, uid, sid, admin=False, *, require_session=False):
     if not admin and (not uid or (uid=='operator' and not sid)):
-        return 'admin'
+        # Machine operations use their own authorization. Human actions only
+        # support the legacy operator on an instance without workbench accounts.
+        if not require_session or not db.execute('SELECT 1 FROM users LIMIT 1').fetchone():
+            return 'admin'
     row = db.execute("""SELECT role FROM users JOIN sessions ON sessions.user_id=users.id
         WHERE users.id=? AND active=1 AND sessions.token=? AND expires>?""",(uid,sid,time.time())).fetchone()
     if not row or (admin and row[0]!='admin'):
@@ -203,7 +207,7 @@ def operations(b):
     return queue(paths(b)[0])
 
 
-def bind(b, uid='', sid=''):
+def bind(b, uid='', sid='', *, require_session=False):
     s=base()
     if b['grant_enc'] is not None:
         try:
@@ -217,10 +221,10 @@ def bind(b, uid='', sid=''):
                   operations_db_path=op,sqlite_db_path=state)
     elif b['id']!='default':
         raise HTTPException(503,'邮箱未授权。')
-    return Binding(b,s,uid,sid)
+    return Binding(b,s,uid,sid,require_session=require_session)
 
 
-def select(request, actor):
+def select(request, actor, *, require_session=False):
     q=request.query_params
     h=request.headers
     values=[]
@@ -230,15 +234,17 @@ def select(request, actor):
             raise HTTPException(400,'邮箱选择冲突。')
         values.append(vs[0] if vs else None)
     key,rev=values
-    sid=digest(request.cookies[review.COOKIE]) if request.cookies.get(review.COOKIE) else ''
+    cookie=request.cookies.get(review.COOKIE)
+    sid=digest(cookie) if cookie and actor['id']!='operator' else ''
     with init().connection() as db:
+        role=check_actor(db,actor['id'],sid,require_session=True) if require_session else actor['role']
         b=load(db,key or 'default')
-        check(b,rev,actor['id'],actor['role'])
+        check(b,rev,actor['id'],role)
         if request.method not in ('GET','HEAD') and rev is None and (key or b['revision']):
             raise HTTPException(409,'请刷新并确认邮箱版本。')
         if not key and db.execute("SELECT 1 FROM mailboxes WHERE id!='default' LIMIT 1").fetchone():
             raise HTTPException(409,'请明确选择邮箱。')
-    binding=bind(b,actor['id'],sid)
+    binding=bind(b,actor['id'],sid,require_session=require_session)
     s=binding.settings
     if (key or b['revision']) and not (s.gmail_client_id and s.gmail_client_secret and s.gmail_refresh_token):
         raise HTTPException(503,'邮箱尚未授权。')
@@ -250,7 +256,7 @@ def recheck():
     if c is None:
         return
     with review.users().connection() as db:
-        role=check_actor(db,c.actor_id,c.session_hash)
+        role=check_actor(db,c.actor_id,c.session_hash,require_session=c.require_session)
         check(load(db,c.box['id']),c.box['revision'],c.actor_id,role)
         if c.job_actor:
             row=db.execute('SELECT role FROM users WHERE id=? AND active=1',(c.job_actor,)).fetchone()
@@ -611,11 +617,21 @@ def verify_job(payload):
     if (payload.get('mailbox_revision',0)!=version() or
             payload.get('mailbox',review.services().get_settings().support_email)!=review.services().get_settings().support_email):
         raise HTTPException(409,'任务所属邮箱已变化。')
-    if c and uid and uid!='operator':
-        with init().connection() as db:
+    with init().connection() as db:
+        if 'requester_session' in payload:
+            sid=payload['requester_session']
+            if not c or not uid or uid=='operator' or not sid:
+                raise HTTPException(403,'起草请求缺少有效工作台会话。')
+            role=check_actor(db,uid,sid,require_session=True)
+            check(load(db,c.box['id']),c.box['revision'],uid,role)
+            return
+        if not uid or uid=='operator':
+            check_actor(db,uid,'',require_session=True)
+        else:
             row=db.execute('SELECT role FROM users WHERE id=? AND active=1',(uid,)).fetchone()
-            if not row or not allowed(c.box,uid,row[0]):
+            if not row or not c:
                 raise HTTPException(403,'起草请求已失去邮箱权限。')
+            check(load(db,c.box['id']),c.box['revision'],uid,row[0])
 
 
 @contextmanager
@@ -625,7 +641,11 @@ def job_owner(payload):
     if not bound or not uid or uid=='operator':
         yield
         return
-    token=current.set(replace(bound,job_actor=uid))
+    if 'requester_session' in payload:
+        owner=replace(bound,actor_id=uid,session_hash=payload['requester_session'],require_session=True)
+    else:
+        owner=replace(bound,job_actor=uid)
+    token=current.set(owner)
     try:
         yield
     finally:
