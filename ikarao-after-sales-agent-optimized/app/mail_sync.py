@@ -113,13 +113,15 @@ def sync_page(client,query,token='',changed=None):
               lambda item:client.service.users().threads().get(userId='me',id=item['id'],format='full'),received)
     if errors:raise errors[0]
     expected={t['id'] for t in response.get('threads',[])}
-    if expected!={r['id'] for r in rows}.union(removed):
+    thread_ids={r['id'] for r in rows} | set(removed)
+    if expected!=thread_ids:
         raise RuntimeError('incomplete_gmail_batch')
     for raw in rows:save_raw(client,raw,isolate=True)
     for tid in removed:
         store().remove(tid)
         store().repair(tid)
-    return {'count':len(rows),'next_page_token':response.get('nextPageToken','')}
+    return {'count':len(rows),'next_page_token':response.get('nextPageToken',''),
+            'thread_ids':sorted(thread_ids)}
 
 
 def changes(client,history_id,token=''):
@@ -161,7 +163,7 @@ def recovery(state,phase,exc):
     bad_token=code==400 and ('pagetoken' in detail or 'invalidPageToken' in reasons)
     if phase=='incremental' and code==404:
         return dict(phase='recent',token='',initial_history='',next_sync=time.time()+30,
-                    error='history_expired',recovery_required=True)
+                    error='history_expired',recovery_required=True,recovery_pending=None)
     if phase=='older':
         count=state.get('older_failures',0)+1
         result=dict(older_error=type(exc).__name__,older_failures=count,
@@ -220,14 +222,35 @@ async def tick(force=False):
         phase=state.get('phase','recent')
         stage.set(phase)
         if phase=='recent':
+            checkpoint={}
             if not state.get('initial_history'):
-                state=await commit(initial_history=profile['historyId'])
+                checkpoint['initial_history']=profile['historyId']
+            if state.get('recovery_required') and state.get('recovery_pending') is None:
+                checkpoint['recovery_pending']=await asyncio.to_thread(archive.pending_recent_ids)
+            if checkpoint:
+                state=await commit(**checkpoint)
             result=await main.gmail_call('archive_sync_page',f'after:{CUTOFF_MS//1000-1} -in:trash -in:spam',state.get('token',''))
             more=result['next_page_token']
+            recovery_progress={}
+            if state.get('recovery_required'):
+                pending=state['recovery_pending']
+                thread_ids=result.get('thread_ids')
+                if thread_ids is not None:
+                    pending=sorted(set(pending).difference(thread_ids))
+                    if not more:
+                        for tid in pending:
+                            try:
+                                await main.gmail_call('archive_retry_one',tid)
+                            except LostLease:
+                                raise
+                            except Exception as exc:
+                                await asyncio.to_thread(archive.repair,tid,phase,type(exc).__name__)
+                recovery_progress.update(recovery_required=bool(more),recovery_pending=pending if more else [])
             state=await commit(token=more,error=None,failure_count=0,last_success=time.time(),
                  pages=state.get('pages',0)+1,synced_threads=state.get('synced_threads',0)+result['count'],
                  phase='recent' if more else 'incremental',next_sync=0,
-                 token_reset=bool(more and state.get('token_reset')),history_id=state['initial_history'])
+                 token_reset=bool(more and state.get('token_reset')),history_id=state['initial_history'],
+                 **recovery_progress)
         else:
             result=await main.gmail_call('archive_history_changes',state['history_id'],state.get('token',''))
             more=result['token']

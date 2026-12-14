@@ -60,6 +60,23 @@ class MessageDisposition(unittest.TestCase):
         self.assertEqual(self.client.put('/review/threads/t1/messages/m-t1/disposition',json={'action':'no_reply'}).status_code,401)
         self.assertFalse(self.gmail.created)
 
+    def test_mark_rejects_newer_live_customer_message_before_mirror_sync(self):
+        s = store()
+        ts = int(time.time() * 1000)
+        first = view('m-t1', ts)
+        mirror(s, first)
+        newer = view('m-newer', ts + 1)
+        self.gmail.read_review_thread.return_value = {**newer, 'turns': first['turns'] + newer['turns']}
+
+        response = self.change('m-t1', 'no_reply', 0)
+
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.headers['X-Reply-State'], 'newer_customer_message')
+        self.gmail.read_review_thread.assert_called_once_with('t1')
+        self.assertEqual(s.get('t1', include_state=True)['reply_state'], 'pending')
+        self.assertEqual(s.search('no_reply')['total'], 0)
+        self.assertEqual(mail_disposition.audit(s, 't1'), [])
+
     def test_late_mirror_cannot_replace_raw_or_displayed_message(self):
         s=store()
         ts=int(time.time()*1000)

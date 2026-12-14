@@ -134,6 +134,53 @@ class TestCustomerArchiveFallback(TestHistoryAPI):
         self.assertEqual(store().state()['history_id'],'123')
         self.runner.process_ticket.assert_not_called()
 
+    def test_expired_history_reconciles_pending_threads_missing_from_recent_sweep(self):
+        from app.mail_sync import retry_one
+
+        class NotFound(Exception):
+            resp = type('Response', (), {'status': 404})()
+
+        archive = store()
+        for tid in ('t-kept', 't-stale'):
+            archive.save(
+                {'thread_id': tid, 'subject': 'Question',
+                 'turns': [{'id': tid, 'received_ms': CUTOFF_MS}]},
+                {'reply_state': 'pending'}, [],
+            )
+        archive.update_state(phase='incremental', history_id='90')
+        self.gmail.archive_history_changes = MagicMock(side_effect=NotFound())
+
+        asyncio.run(tick(force=True))
+
+        self.gmail.archive_history_changes.assert_called_once_with('90', '')
+        expired = archive.state()
+        self.assertEqual(expired['error'], 'history_expired')
+        self.assertEqual(expired['phase'], 'recent')
+        self.assertIs(expired['recovery_required'], True)
+
+        captured = []
+
+        def recent_page(query, token):
+            captured.append(archive.state()['recovery_pending'])
+            return {'count': 1, 'thread_ids': ['t-kept'], 'next_page_token': ''}
+
+        self.gmail.archive_sync_page = MagicMock(side_effect=recent_page)
+        self.gmail.service = MagicMock()
+        threads = self.gmail.service.users.return_value.threads.return_value
+        threads.get.return_value.execute.side_effect = NotFound()
+        self.gmail.archive_retry_one = MagicMock(wraps=lambda tid: retry_one(self.gmail, tid))
+
+        asyncio.run(tick(force=True))
+
+        self.assertEqual(captured, [['t-kept', 't-stale']])
+        self.gmail.archive_retry_one.assert_called_once_with('t-stale')
+        self.assertIsNone(archive.get('t-stale'))
+        self.assertEqual([row['id'] for row in archive.search('pending')['threads']], ['t-kept'])
+        recovered = archive.state()
+        self.assertEqual(recovered['phase'], 'incremental')
+        self.assertIs(recovered['recovery_required'], False)
+        self.assertEqual(recovered['recovery_pending'], [])
+
     def test_graceful_worker_restart_does_not_leave_a_fifteen_minute_running_job(self):
         async def scenario():
             started=asyncio.Event()

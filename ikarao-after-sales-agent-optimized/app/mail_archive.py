@@ -133,6 +133,13 @@ class MailArchive:
     def state(self):
         with self.connection() as db:row=db.execute('SELECT state FROM mail_sync WHERE mailbox=?',(self.mailbox,)).fetchone()
         return json.loads(row[0]) if row else {'phase':'recent','token':'','history_id':'','pages':0,'synced_threads':0}
+
+    def pending_recent_ids(self):
+        with self.connection() as db:
+            return [row[0] for row in db.execute(
+                "SELECT id FROM mail_threads WHERE mailbox=? AND state='pending' AND recent=1 ORDER BY id",
+                (self.mailbox,))]
+
     def _guard(self, db):
         from app.mail_sync import fence
         guard=fence.get()

@@ -124,7 +124,13 @@ async def change_disposition(thread_id:str,message_id:str,payload:MessageDisposi
         view={'thread_id':thread_id}
         if active:
             from app.selected_inbound import pending_selection, conflict
-            view=await asyncio.to_thread(archive.get,thread_id,include_state=True) or await review.gmail('read_review_thread',thread_id)
+            local = await asyncio.to_thread(archive.get, thread_id, include_state=True)
+            live = await review.gmail('read_review_thread', thread_id) or {}
+            live_has_message_ids = live.get('latest_customer_message_id') or any(
+                turn.get('id') for turn in (live.get('turns') or [])
+            )
+            # Legacy offline fixtures omit message IDs from the Gmail turns.
+            view = live if live_has_message_ids else (local or live)
             view=pending_selection(view,archive.mailbox,thread_id,message_id)
             if not _customer_email(view['selected_message'],archive.mailbox):
                 raise conflict('not_replyable')
