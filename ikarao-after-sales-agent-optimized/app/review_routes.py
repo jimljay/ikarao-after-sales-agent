@@ -974,13 +974,16 @@ async def send(draft_id: str, payload: Confirm, request: Request):
                 receipt=await main.gmail_call('send_review_snapshot',draft_id,source_revision,approval['thread_revision'],intent['raw'])
         except BaseException as exc:
             dispatched=boundary['phase']=='dispatch' or (boundary['phase']=='adapter' and not isinstance(exc,ReviewConflict))
-            await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'unknown' if dispatched else 'blocked')
-            if boundary['phase']=='rejected' and boundary.get('activation'):
-                try:
-                    await asyncio.to_thread(feature_store.deactivate_selection,draft_id,upload_ids,
-                                            bool(view.get('tracking_enabled')),boundary['activation'])
-                except Exception as cleanup_exc:
-                    logger.warning('Rejected send attachment rollback failed (%s)', type(cleanup_exc).__name__)
+            try:
+                await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token,
+                                        'unknown' if dispatched else 'blocked')
+            finally:
+                if boundary['phase']=='rejected' and boundary.get('activation'):
+                    try:
+                        await asyncio.to_thread(feature_store.deactivate_selection,draft_id,upload_ids,
+                                                bool(view.get('tracking_enabled')),boundary['activation'])
+                    except Exception as cleanup_exc:
+                        logger.warning('Rejected send attachment rollback failed (%s)', type(cleanup_exc).__name__)
             if isinstance(exc,asyncio.CancelledError):raise
             if not dispatched:
                 detail=exc.detail if isinstance(exc,HTTPException) else str(exc) if isinstance(exc,ReviewConflict) else None
@@ -1304,9 +1307,9 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
     selected_id=getattr(payload,'message_id',None)
     def local_view():
         return local.get(thread_id,include_state=True) if selected_id else local.get(thread_id)
-    view = await asyncio.to_thread(local_view)
-    cold=view is None
-    if cold or manual_generate:
+    view = None if manual_generate else await asyncio.to_thread(local_view)
+    from_gmail=view is None
+    if from_gmail:
         view=await gmail('read_review_thread',thread_id)
     def ignored(snapshot):
         return {'status':'no_reply','thread':snapshot,'disposition':snapshot['disposition'],'job_id':None}
@@ -1316,7 +1319,7 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
         selected=pending_selection(snapshot,main.get_settings().support_email,thread_id,selected_id)
         recheck()
         decision=selected.get('disposition')
-        if cold and not decision:
+        if from_gmail and not decision:
             from app.mail_disposition import current
             with local.connection() as db:
                 decision=current(db,local.mailbox,thread_id,selected_id)
@@ -1337,6 +1340,10 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
         if limited:
             return limited
     def current_disposition():
+        if manual_generate:
+            # The live view establishes the current turn. Read its disposition
+            # directly because the mirror may still describe an older turn.
+            return check_selection(view)
         newest=local_view()
         if selected_id and newest and (limited:=check_selection(newest)):
             return limited
@@ -1344,7 +1351,7 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
             raise HTTPException(409,detail='该线程已收到新来信，请刷新后再处理。')
         if newest and newest.get('reply_state')=='no_reply':
             return ignored(newest)
-        if cold and not newest:
+        if from_gmail and not newest:
             from app.mail_disposition import current
             with local.connection() as db:
                 decision=current(db,local.mailbox,thread_id,(view.get('turns') or [{}])[-1].get('id'))
@@ -1353,7 +1360,7 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
         return None
     if view.get('reply_state')=='no_reply':
         return ignored(view)
-    if (cold or manual_generate) and (blocked:=await asyncio.to_thread(current_disposition)):
+    if from_gmail and not manual_generate and (blocked:=await asyncio.to_thread(current_disposition)):
         return blocked
 
     turns = view.get('turns') or []

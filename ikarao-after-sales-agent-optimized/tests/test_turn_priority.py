@@ -36,13 +36,29 @@ class TurnEvidence(unittest.TestCase):
     def test_historical_hazard_stays_historical_after_reported_recovery(self):
         for body in (
             'Yesterday it got hot; no issues today.',
+            'It got hot yesterday; no issues today.',
             'It caught fire last week, works fine now.',
             'Yesterday, it smoked and it works fine now.',
+            'Yesterday it smoked and works fine now.',
             'It used to spark while charging.',
+            'It sparked again yesterday following the repair.',
+            'It sparked following yesterday’s repair.',
         ):
             with self.subTest(body=body):
                 self.assertEqual(hazards(body), (False, True, False))
                 self.assertEqual(rate(body)['priority_safety'], 'history')
+
+    def test_current_hazard_after_past_repair_stays_active(self):
+        for body in (
+            'The speaker is smoking again today following yesterday’s repair.',
+            'The speaker is smoking today following the repair yesterday.',
+            'The speaker is smoking now following yesterday’s repair.',
+            'The speaker is smoking now as previously reported.',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(hazards(body), (True, False, False))
+                result = rate(body)
+                self.assertEqual((result['priority'], result['priority_safety']), (5, 'active'))
 
     def test_past_event_and_current_wait_are_separate(self):
         waiting=rate("I'm still waiting for the return label after last week's spark.")

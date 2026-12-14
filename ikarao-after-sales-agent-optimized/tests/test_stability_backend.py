@@ -213,6 +213,49 @@ class Backend(unittest.TestCase):
         self.assertEqual(states_at_rollback, ['blocked'])
         self.assertEqual((state, retry_status), ('blocked', 200))
 
+    def test_rejected_send_revokes_links_and_pixel_when_status_write_fails(self):
+        from app.feature_routes import store
+        draft = self.create()
+        uploaded = self.post('/uploads?filename=proof.zip', content=b'PK sample')
+        self.assertEqual(uploaded.status_code, 200, uploaded.text)
+        upload_id = uploaded.json()['id']
+        features = store()
+        path = '/review/public/files/' + features.file(upload_id)['token']
+        approval = self.post('/prepare-send', json=self.fields(draft, upload_ids=[upload_id], tracking=True))
+        self.assertEqual(approval.status_code, 200, approval.text)
+        token = approval.json()['token']
+        self.transport.send.return_value.execute.side_effect = error()
+
+        def fail_finish(*_):
+            self.assertTrue(features.file(upload_id)['active'])
+            self.assertTrue(features.tracking_status(draft['id'])['active'])
+            raise sqlite3.OperationalError('database is locked')
+
+        with patch.object(self.ops, 'finish_human_send', side_effect=fail_finish) as finish:
+            with self.assertRaisesRegex(sqlite3.OperationalError, 'database is locked'):
+                self.post('/send', json={'confirmed': True, 'token': token})
+        finish.assert_called_once_with(self.settings.support_email, draft['id'], token, 'blocked')
+        self.transport.send.return_value.execute.assert_called_once()
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.assertFalse(features.tracking_status(draft['id'])['active'])
+
+    def test_upload_keeps_committed_file_when_lock_release_fails(self):
+        from app.feature_routes import store
+        draft = self.create()
+        lock = MagicMock()
+        lock.__aexit__.side_effect = RuntimeError('synthetic lock release failure')
+        content = b'attachment contents'
+
+        with patch.object(main, 'draft_create_lock', return_value=lock):
+            with self.assertRaisesRegex(RuntimeError, 'synthetic lock release failure'):
+                self.post('/uploads?filename=proof.txt', content=content)
+
+        lock.__aexit__.assert_awaited_once_with(None, None, None)
+        features = store()
+        rows = features.upload_rows(draft['id'])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((features.folder / rows[0]['id']).read_bytes(), content)
+
     def test_upload_added_after_preview_blocks_send(self):
         from app.feature_routes import store
         draft = self.create()

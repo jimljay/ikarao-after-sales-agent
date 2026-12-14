@@ -34,7 +34,7 @@ HAZARD_CLAUSE = re.compile(
     rf'|\b(?:after|before|since|while|when)\s+(?={_CLAUSE_SUBJECT}|{_TIME_FRAME})'
     rf'|\band\s+(?={_CLAUSE_START})'
     rf'|(?P<comma>[,，])\s*(?:and\s+)?(?={_CLAUSE_START})'
-    r'|(?P<activity>\b(?:after|before|since|while|when)\s+)(?=\w+ing\b)',
+    r'|(?P<activity>\b(?:after|before|since|while|when)\s+(?=\w+ing\b)|\bfollowing\s+)',
     re.I,
 )
 SAFE_HANDOVER = re.compile(r'\b(?:safely (?:returned|disposed of)|(?:old (?:unit|device)|it) (?:was |has been )?(?:collected|picked up|returned)|handed (?:it|the unit) over)\b|已安全(?:退回|处理)|旧机已(?:回收|退回)',re.I)
@@ -86,7 +86,7 @@ def hazards(text):
                     continue
                 # Recurrence alone can also be historical ("sparked again yesterday").
                 present = (re.search(r'\b(?:still|currently|just started)\s*$|(?:正在|仍在)\s*$',before,re.I)
-                           or re.match(r'\s*(?:(?:right now|currently)\b|正在|仍在)',after,re.I))
+                           or re.match(rf'\s*(?:again\s+)?(?:{CURRENT_TIME.pattern}|正在|仍在)',after,re.I))
                 if PAST.search(clause) and not present:
                     history=True
                 else:

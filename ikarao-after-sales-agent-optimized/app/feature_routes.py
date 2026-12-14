@@ -311,6 +311,7 @@ async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,ma
     if usage[1]>=20:raise HTTPException(413,detail='每封最多 20 个附件。')
     check_upload_space(s.folder)
     identifier=uuid.uuid4().hex;path=s.folder/identifier;size=0
+    committed=False
     try:
         with path.open('xb') as file:
             os.chmod(path,0o600)
@@ -335,8 +336,10 @@ async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,ma
                     raise HTTPException(507,detail='附件存储配额已满，请联系管理员。')
                 db.execute('INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                            (identifier,s.mailbox,draft_id,uid,name,mime,size,secrets.token_urlsafe(32),time.time(),0,0,time.time()+LINK_SECONDS))
+            committed=True
     except BaseException as exc:
-        path.unlink(missing_ok=True)
+        if not committed:
+            path.unlink(missing_ok=True)
         if isinstance(exc,OSError) and exc.errno in (errno.ENOSPC,errno.EDQUOT):
             raise HTTPException(507,detail='服务器存储不足，暂不能上传。') from None
         raise

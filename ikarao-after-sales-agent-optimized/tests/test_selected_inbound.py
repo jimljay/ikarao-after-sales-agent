@@ -194,6 +194,26 @@ class ManualGenerate(unittest.TestCase):
             mailboxes.current.reset(binding)
         self.runner.process_ticket.assert_not_called()
 
+    def test_manual_generate_queues_live_message_ahead_of_mirror(self):
+        self.create_accounts()
+        self.login(self.client)
+        mirror = store()
+        mirror.save(self.thread, {'latest_customer_message_id': 'c', 'reply_state': 'pending'}, [])
+        self.gmail.read_review_thread.return_value = {
+            **self.thread,
+            'turns': [*self.thread['turns'], turn('c2', 'a@example.test', 'Here is my new question.')],
+            'latest_rfc_id': '<new-customer@example.test>',
+        }
+
+        response = self.client.post(self.base + '/generate',
+                                    params={**self.params, 'selected_message_id': 'c2'}, headers=self.origin)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        job_id = response.json()['job_id']
+        self.assertEqual(self.ops.get('job:' + job_id)['payload']['message_id'], 'c2')
+        self.assertEqual(mirror.get('thread', include_state=True)['latest_customer_message_id'], 'c')
+        self.start_job.assert_called_once_with(job_id)
+
     def test_existing_draft_is_ready_even_without_worker_or_model(self):
         self.create_accounts()
         self.login(self.client)
