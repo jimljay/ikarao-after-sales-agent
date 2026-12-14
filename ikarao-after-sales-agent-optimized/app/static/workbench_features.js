@@ -175,6 +175,7 @@ updateSend=()=>{
   $('send').disabled=!!routeBlock(selected)||busy||bindingDraft||!!savePromise||waiting||(!editableDraft&&!local)||!hasReplyContent($('editor').value)||selected?.stale||(!demo&&!status.send_enabled);
   $('send').title='预览当前正文和附件，确认后发送';
   $('rewrite').disabled=busy||waiting||rewritePending||!!savePromise||selected?.stale||!editableDraft;
+  $('language-rewrite').disabled=$('rewrite').disabled;
   $('add-upload').disabled=busy||waiting||!!savePromise||!editableDraft;
   for(const b of document.querySelectorAll('[data-upload-remove],[data-restore-upload]'))b.disabled=editorLocked();
   $('track-mail').disabled=busy||waiting||!editableDraft;
@@ -192,7 +193,8 @@ cleanToLeave=async(waitForSave=true)=>{
   clearReplyCopies();
   stopPresence();cancelSkip();composerFailed=false;
   if($('opening-conflict').open)$('opening-conflict').close();
-  ++previewVersion;rewriteSnapshot=null;rewriteResult=null;rewritePending=false;$('view-rewrite').classList.add('hidden');
+  if($('attachment-dialog').open)closeAttachment();else ++previewVersion;
+  rewriteSnapshot=null;rewriteResult=null;rewritePending=false;$('view-rewrite').classList.add('hidden');
   bindingDraft=false;composerState=null;composerBaseline='';composerLoading=false;
   $('upload-list').innerHTML='';
   return result;
@@ -318,7 +320,13 @@ async function stagedFiles(view,state,staged){
     updateSend();
   }catch{if(composerState===state)$('upload-status').textContent='暂存附件暂时无法读取，可重新打开核对。'}
 }
-function markChanged(){count();updateSend();$('save-state').textContent=dirty()?'未保存 · 切换会丢弃修改':'已保存'}
+function markChanged(){
+  count();updateSend();
+  const trackingOnly=selected?.composer_saved===false&&composerState?.tracking&&!selected.tracking_enabled&&
+    !copiesDirty()&&$('editor').value===draftText(selected)&&!selected.legacy_machine_placeholder&&
+    JSON.stringify({ids:composerState.uploads.map(r=>r.id),tracking:false})===composerBaseline;
+  $('save-state').textContent=trackingOnly?'正文已保存 · 追踪设置未保存':dirty()?'未保存 · 切换会丢弃修改':'已保存';
+}
 showDraft=function(view){
   composerFailed=false;$('staged-files').innerHTML='';$('staged-files').classList.add('hidden');$('upload-status').textContent='';
   composerState=null;composerBaseline='';bindCopies(view);originalShowDraft(view);
@@ -367,17 +375,26 @@ save=async function(){
       selected={...view,...Object.fromEntries(metadataKeys.map(k=>[k,Object.hasOwn(view,k)?view[k]:current[k]]))};
       selectDraftLanguage(selected);composerBaseline=savedFingerprint;
       // Do not overwrite text typed while the save request was in flight.
-      if($('editor').value===body)$('editor').value=draftText(view);
+      const changedLanguage=view.language_mismatch===true&&draftText(view).trim()!==body.trim();
+      if(!changedLanguage&&$('editor').value===body)$('editor').value=draftText(view);
       detailCache.set('drafts:'+view.thread_id,selected);
       $('attachments').textContent=(view.attachments||[]).filter(r=>!r.managed_id).map(r=>r.filename).join('、');
       $('attachments-row').classList.toggle('hidden',!(view.attachments||[]).some(r=>!r.managed_id));
-      $('draft-quote-body').textContent=view.quoted_body||'';showQuality(selected);markChanged();return true;
+      $('draft-quote-body').textContent=view.quoted_body||'';showQuality(selected);markChanged();
+      if(changedLanguage){
+        $('save-state').textContent='回读草稿语言不符，已保留当前编辑，请核对。';
+        return false;
+      }
+      return true;
     }catch(e){if(selected!==current)return false;flagDisposition(e,current);$('save-state').textContent='保存失败：'+e.message;$('save-state').classList.add('error');notify(e.message);return false}
     finally{savePromise=null;updateSend()}
   })();updateSend();return savePromise;
 };
 modal=function(view){
   originalModal({...view,body:personalMode?view.reply_body??view.body:view.body});
+  const warning=$('confirm-language-warning');
+  warning.classList.toggle('hidden',view.language_mismatch!==true);
+  warning.textContent=view.language_mismatch===true?languageNotice(view,'待发送正文')+'，请核对后再确认。':'';
   const names=(view.attachments||[]).map(a=>a.filename);
   $('confirm-files').textContent=names.join('、')||'无普通附件';
   $('confirm-files-row').classList.toggle('hidden',!names.length);
@@ -515,8 +532,10 @@ const signatureRevision=(prefs=settingsData)=>personalMode&&signatureReady(prefs
 function showSignature(node,body){
   const prefs=node===$('write-signature')?writeSettings():settingsData;
   const sig=personalMode&&signatureReady(prefs)?prefs.personal.signature:'';
-  node.textContent=sig;
-  node.classList.toggle('hidden',!sig||!body.trim()||body===sig||body.endsWith('\n\n'+sig));
+  // Match reply_format.signed_reply. Keep the original Gmail text editable.
+  const signed=node===$('reply-signature')&&!selected?.new_mail&&/(?:^|\n)[ \t]*(?:此致(?:[，,]?[ \t]*敬礼)?|祝好|顺祝商祺|(?:best|kind|warm) regards|regards|sincerely)[ \t]*(?:[,，][ \t]*(?:\r?\n[ \t]*)?|\r?\n[ \t]*)ikarao[ \t]*(?:团队|團隊|客户支持团队|客服团队|客户服务团队|(?:support )?team)[ \t.。!！]*\s*$/i.test(body);
+  node.textContent=signed?'':sig;
+  node.classList.toggle('hidden',signed||!sig||!body.trim()||body===sig||body.endsWith('\n\n'+sig));
 }
 function renderPersonalTail(){
   const editor=$('editor');
@@ -550,9 +569,7 @@ function renderContact(){
   $('thread-priority').classList.toggle('hidden',!hit);
   $('thread-priority').textContent=hit?'此来信匹配到电话联系记录':'';
   $('contact-evidence').textContent=[source?'来信渠道 · '+source:'',due?'截止 '+due:'',hit?'电话联系记录命中':''].filter(Boolean).join('　');
-  const a=data?.activation;
-  $('activation-status').textContent=a?.status==='found'&&a.first_activated_at?'首次激活 · '+a.first_activated_at:
-    ({conflict:'激活信息存在冲突，请人工核对。',error:'激活信息读取失败。',not_found:'未找到匹配的激活记录。'})[a?.status]||'';
+
 }
 // The address displayed here is never used to infer a fallback account.
 let mbFetch=0,mbEdit=null,mbBusy=false,mbUsers=[],oauth=null,mbAction=0;
@@ -1593,6 +1610,7 @@ function compareRewrite(){
   $('view-rewrite').classList.add('hidden');$('rewrite-preview').showModal();
 }
 $('view-rewrite').onclick=compareRewrite;
+$('language-rewrite').onclick=()=>{if(!$('rewrite').disabled)$('rewrite').click()};
 $('rewrite').onclick=async()=>{
   if(demo)return notify('演示不会调用模型');
   if(!selected?.revision||editorLocked()||rewritePending||composerLoading||composerFailed)return;
@@ -1605,7 +1623,8 @@ $('rewrite').onclick=async()=>{
     const job=await api('/review/drafts/'+encodeURIComponent(selected.id)+'/rewrite-jobs','POST',{revision:selected.revision,reply_language:snapshot.language,confirmed:true});
     const result=await waitRewrite(job,snapshot);
     if(!result||!sameRewrite(snapshot))return;
-    if(result.language_mismatch===true||(snapshot.language!=='auto'&&result.target_reply_language&&result.target_reply_language!==snapshot.language))
+    const expected=snapshot.language==='auto'?snapshot.draft.customer_language||result.customer_language:snapshot.language;
+    if(result.language_mismatch===true||(expected&&result.target_reply_language&&result.target_reply_language!==expected))
       throw Error('回复语言未通过核对，原文已保留。');
     if(result.customer_language){selected.customer_language=result.customer_language;selectDraftLanguage(selected)}
     rewriteResult=result;$('save-state').textContent='新回复已生成，可比较后采用';
@@ -1618,6 +1637,7 @@ $('rewrite-keep').onclick=()=>{$('rewrite-preview').close();rewriteResult=null;m
 $('rewrite-apply').onclick=()=>{
   if(!rewriteResult||!sameRewrite(rewriteSnapshot)){$('rewrite-preview').close();return notify('当前邮件已切换，未替换正文。')}
   $('editor').value=draftText(rewriteResult);selected={...selected,evidence:rewriteResult.evidence,learning_references:rewriteResult.learning_references,rag_status:rewriteResult.rag_status,...Object.fromEntries(['image_evidence','knowledge_references','knowledge_status','knowledge_models','knowledge_requires_version','erp_evidence','erp_status','support_plan','reviewed_preview_id'].map(k=>[k,rewriteResult[k]])),internal_summary:rewriteResult.internal_summary,attachment_readings:rewriteResult.attachment_readings};
+  selected.checkedRewriteApplied=true;
   showQuality({...selected,...rewriteResult},'重新起草预览 · 尚未保存');$('rewrite-preview').close();rewriteResult=null;markChanged();
 };
 
@@ -1631,6 +1651,7 @@ const customerCurrent=(request,thread)=>request===customerRequest&&customerThrea
 const textField=value=>typeof value==='string'?value:'';
 const factText=value=>value===undefined||value===null||String(value).trim()===''?'<span class="customer-empty">—</span>':esc(String(value));
 function resetCustomer(){
+  clearActivation();
   $('thread-priority').classList.add('hidden');$('contact-evidence').textContent='';$('activation-status').textContent='';
   clearTimeout(customerPollTimer);photoWatch=null;++erpReadVersion;++erpOpVersion;erpBusy=false;erpError='';erpLinkEdits.clear();
   if(customerStaleMessage)customerCache.delete(customerTurnKey);
@@ -1651,7 +1672,7 @@ function resetCustomer(){
 function sourceText(source={}){
   const stamp=typeof source.date==='number'?date(source.date):source.date||'';
   const snOrigin={customer_mail:'客户来信',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',manual:'人工修改',selected_fact:'相关会话资料'}[source.evidence_method];
-  const methods={sn_prefix:snOrigin||'本次会话资料',llm_inquiry:'AI 识别本次咨询',customer_attachment_context:'客户提供的附件',manual_inquiry:'客服更正',current_customer_message:'本次客户来信',same_conversation_customer_context:'本次会话较早来信',manual:'人工修改',lingxing_readonly:'领星核对',customer_mail:'客户自述',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',forwarded_receipt:'客户提供的转发凭证'};
+  const methods={sn_prefix:snOrigin||'本次会话资料',llm_inquiry:'AI 识别本次咨询',customer_attachment_context:'客户提供的附件',manual_inquiry:'客服更正',current_customer_message:'本次客户来信',same_conversation_customer_context:'本次会话较早来信',manual:'人工修改',lingxing_readonly:'领星核对',metabase_shipment:'出货报表 · SN 精确匹配',customer_mail:'客户自述',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',forwarded_receipt:'客户提供的转发凭证'};
   return [methods[source.method]||(source.attachment?'客户凭证 / OCR':'邮件线索'),['manual','manual_inquiry'].includes(source.method)?source.actor||'':'',stamp,source.message_id&&source.method!=='lingxing_readonly'?'邮件 '+source.message_id:'',source.attachment||''].filter(Boolean).join(' · ');
 }
 function fieldSourceBadge(source){return source?'<small class="customer-origin">'+esc(sourceText(source))+'</small>':''}
@@ -1690,6 +1711,7 @@ function serialState(){
     (!profile.product_summary?.serial_number&&currentPhotoClues(customerData).length>0));
   return {conflict,uncertain};
 }
+const shipmentChannels=new Set(['线下','亚马逊','独立站','沃尔玛']);
 function conversationValues(){
   const profile=customerData.profile, inquiry=currentInquiry();
   const summary=inquiry&&profile.summary_scope==='current_inquiry'?profile.product_summary:{};
@@ -1699,10 +1721,17 @@ function conversationValues(){
     const source=profile.product_summary_sources?.[key];
     if(source?.thread_id!==customerThread)continue;
     if(source.method!=='manual'&&(profile.ambiguous_fields?.includes(key)||source.review_only))continue;
+    if(key==='channel'&&source.method==='metabase_shipment'){
+      const report=customerData.shipment_channel,serial=values.serial_number,mid=latestMessageId(selected);
+      if(serial&&mid&&report?.status==='found'&&report.serial_number===serial&&report.message_id===mid&&
+         source.serial_number===serial&&source.message_id===mid&&shipmentChannels.has(summary.channel)&&report.channel===summary.channel)
+        values.channel=summary.channel;
+      continue;
+    }
     if(source.image_method&&(!['ocr','barcode'].includes(source.image_method)||
       (source.index==null?source.message_id!==latestMessageId(selected):!customerImage(source))))continue;
     if(key==='serial_number'&&source.method!=='manual'&&(serialState().conflict||uncertainSerial(source)))continue;
-    if((key==='serial_number'&&source.method==='customer_subject'&&source.message_id&&source.message_id===latestMessageId(selected))||
+    if((['serial_number','order_number'].includes(key)&&source.method==='customer_subject'&&source.message_id&&source.message_id===latestMessageId(selected))||
        ['customer_mail','forwarded_receipt','manual'].includes(source.method)||
        (source.method==='attachment_ocr'&&source.reading_status==='read'&&['text','high_confidence_ocr'].includes(source.reading_reliability)))values[key]=summary[key];
   }
@@ -1730,8 +1759,43 @@ function renderCompactProduct(){
   $('inquiry-pending').classList.toggle('hidden',!message);
   if(photo.failed)$('customer-retry').classList.remove('hidden');
   renderDeviceFields(models,values);
+  syncActivation(values.serial_number);
   $('customer-edit').textContent='编辑';
   reflectSerialReading(values.serial_number?customerData.profile.product_summary_sources.serial_number:null);
+}
+// Activation is a read-only lookup for this customer turn's confirmed serial.
+const activationNotes={
+  changed:'来信或 SN 已变化，请重新载入核对。',disabled:'公司激活查询尚未对这个收件邮箱启用。',serial_conflict:'有冲突的编号需要先由客服核对。',no_sn:'请先核对本次咨询的设备 SN。',loading:'正在查询公司后台。',
+  not_found:'未匹配到该 SN 的记录，设备激活状态未知。',conflict:'同一 SN 匹配到不同记录，请先在公司后台核对。',
+  missing_auth:'服务器缺少正式后台的只读授权，尚未查询设备。',demo_offline:'当前选择了 Demo 配置，请核对工作台的正式服务配置。',unconfigured:'当前工作台尚未连接公司激活表。',forbidden:'当前查询没有获得查看这条记录的权限。',
+  timeout:'后台查询超时，本次未取得结果。',rate_limited:'后台暂时限制查询频率。',error:'本次查询未取得结果。'
+};
+const activationEnvironments={test:'Demo',demo:'Demo',production:'生产环境'};
+function clearActivation(){
+  $('activation-time').textContent='—';
+  $('activation-status').textContent='';
+}
+function syncActivation(serial){
+  const lookup=customerData?.activation,mid=latestMessageId(selected);
+  if(!lookup||!customerTurnKey||inquiryViewKey(selected)!==customerTurnKey)return clearActivation();
+  let state=lookup.status;
+  if((lookup.message_id&&lookup.message_id!==mid)||(lookup.serial_number&&lookup.serial_number!==serial)||
+      (['found','not_found'].includes(state)&&(lookup.message_id!==mid||lookup.serial_number!==serial)))state='changed';
+  else if(['found','not_found'].includes(state)&&!Object.hasOwn(activationEnvironments,lookup.environment))state='changed';
+  else if(lookup.reason==='changed')state='changed';
+  else if(lookup.reason==='serial_conflict')state='serial_conflict';
+  else if(lookup.reason==='mailbox_not_enabled')state='disabled';
+  else if(!serial||lookup.reason==='no_confirmed_serial')state='no_sn';
+  else if(lookup.reason==='missing_service_authorization')state='missing_auth';
+  else if(lookup.reason==='demo_offline_only')state='demo_offline';
+  else if(lookup.reason==='permission_denied')state='forbidden';
+  else if(state==='pending')state='loading';
+  const time=state==='found'?textField(lookup.first_activated_at).trim():'';
+  $('activation-time').textContent=time||'—';
+  const reason=state==='error'&&['rate_limited','timeout'].includes(lookup.reason)?lookup.reason:state;
+  const note=state==='found'?(time||'记录中没有激活时间'):activationNotes[reason]||activationNotes.error;
+  $('activation-status').textContent='激活时间 · '+note;
+  if(state==='error'||state==='changed')$('customer-retry').classList.remove('hidden');
 }
 function customerEditMode(enabled){
   $('consultation-models').classList.toggle('hidden',enabled);
@@ -1943,6 +2007,8 @@ function observePhotos(view){
   if(!statuses.length)return;
   const read=statuses.filter(s=>s==='read').length;
   if(!photoWatch)photoWatch={read,attempt:0};
+  photoWatch.indices=[...new Set([...files.keys()].filter(i=>imageFile(files[i])).concat(
+    readings.filter(imageFile).map(r=>r.index).filter(Number.isInteger)))];
   if(read>photoWatch.read)photoWatch.refresh=true;
   photoWatch.read=read;
   // A saved draft may already report a completed photo while the profile
@@ -1954,7 +2020,7 @@ function observePhotos(view){
 }
 function deviceSnapshot(data){
   const p=data.profile,i=data.inquiry;
-  return JSON.stringify([p.product_summary,p.product_summary_sources,
+  return JSON.stringify([p.product_summary,p.product_summary_sources,data.shipment_channel,
     p.ambiguous_fields,data.image_evidence,i?.sn_conflict,i?.sn_manual,i?.sn_reading_pending,i?.models,currentPhotoClues(data)]);
 }
 function inquiryViewKey(view){
@@ -1965,7 +2031,8 @@ function inquiryViewKey(view){
 }
 function rememberCustomer(){
   if(!customerData||!customerTurnKey)return;
-  customerCache.set(customerTurnKey,JSON.parse(JSON.stringify(customerData)));
+  const cached={...customerData};delete cached.activation;delete cached.shipment_channel;
+  customerCache.set(customerTurnKey,JSON.parse(JSON.stringify(cached)));
   if(customerCache.size>50)customerCache.delete(customerCache.keys().next().value);
 }
 function viewEmail(view){
@@ -2040,6 +2107,9 @@ async function reconcileErpProfile(request,thread,readVersion=erpReadVersion){
   if(photoWatch&&customerData.inquiry?.sn_reading_pending&&!value.inquiry?.sn_reading_pending)photoWatch.waiting=false;
   const changed=value.profile&&(value.profile.revision>customerData.profile.revision||value.inquiry?.revision>(customerData.inquiry?.revision??-1)||
     value.inquiry?.resolution_status!==customerData.inquiry?.resolution_status||deviceSnapshot(value)!==deviceSnapshot(customerData));
+  if(!customerEditing&&!customerSaving){
+    customerData.activation=value.activation;customerData.shipment_channel=value.shipment_channel;
+  }
   if(changed&&!customerEditing&&!customerSaving)customerData={...customerData,profile:value.profile,inquiry:value.inquiry,image_evidence:value.image_evidence,candidates:value.candidates||customerData.candidates};
   else if(changed){
     if(photoWatch)photoWatch.deferred=true;
@@ -2047,19 +2117,28 @@ async function reconcileErpProfile(request,thread,readVersion=erpReadVersion){
   }
   if(value.erp){erpError='';acceptErp(value.erp)}
   if(changed&&!customerEditing&&!customerSaving)fillCustomer();
+  else if(!customerEditing&&!customerSaving)syncActivation(conversationValues().serial_number);
   return true;
 }
 function scheduleProfilePoll(request,thread,attempt=0){
   if(!customerCurrent(request,thread)||customerStaleMessage)return;
   clearTimeout(customerPollTimer);
   const readingPhoto=customerData?.inquiry?.sn_reading_pending===true||imageRows(customerData?.image_evidence?.images).some(r=>r.status==='pending'&&customerImage(r));
+  const pendingActivation=customerData?.activation?.status==='pending'&&attempt<6&&!customerEditing&&!customerSaving;
   const pendingInquiry=readingPhoto||customerData?.inquiry?.resolution_status==='pending';
   const watch=photoWatch;
-  const awaitingLabel=watch&&(watch.waiting?watch.attempt<7:watch.unused&&watch.attempt<2);
+  // A draft's old pending snapshot must not keep polling a finished profile.
+  const images=imageRows(customerData?.image_evidence?.images).filter(customerImage);
+  const complete=watch?.indices?.length&&watch.indices.every(index=>images.some(row=>
+    row.message_id===latestMessageId(selected)&&row.index===index&&['read','partial','failed','unsupported'].includes(row.status)));
+  const awaitingLabel=watch&&!complete&&(watch.waiting?watch.attempt<7:watch.unused&&watch.attempt<2);
   const missingSerial=!customerData.inquiry?.sn_manual&&!conversationValues().serial_number&&!serialState().conflict&&!serialState().uncertain;
   const pendingPhoto=watch&&!watch.deferred&&(watch.refresh||(awaitingLabel&&(missingSerial||
     (customerData.image_evidence?.version===1&&watch.attempt<2))));
-  if((watch?.deferred||!pendingInquiry&&!pendingPhoto)&&customerData?.erp?.status!=='loading')return;
+  if(customerData?.activation?.status==='pending'&&attempt>=6&&!customerEditing&&!customerSaving){
+    customerData.activation={status:'error',reason:'timeout'};syncActivation(conversationValues().serial_number);
+  }
+  if((watch?.deferred||!pendingInquiry&&!pendingPhoto&&!pendingActivation)&&customerData?.erp?.status!=='loading')return;
   if(pendingInquiry&&attempt>=8&&customerData.erp?.status!=='loading'){
     $('inquiry-pending').classList.add('hidden');const photo=photoStatus();
     $('customer-error').textContent=photo.failed?(photo.timedOut?'图片读取超时，可重新载入核对。':'图片读取失败，可重新载入核对。'):
@@ -2074,8 +2153,9 @@ function scheduleProfilePoll(request,thread,attempt=0){
     if(watch){watch.busy=true;watch.refresh=false;if(pendingPhoto)watch.attempt++}
     try{if(await reconcileErpProfile(request,thread,readVersion))scheduleProfilePoll(request,thread,attempt+1);
     }catch(e){if(customerCurrent(request,thread)&&readVersion===erpReadVersion&&!customerStaleMessage){
+      if(customerData?.activation){customerData.activation={status:'error',reason:e.status===403?'permission_denied':''};syncActivation(conversationValues().serial_number)}
       if(pendingPhoto||readingPhoto){$('customer-error').textContent='图片资料更新失败，已保留现有资料。';$('customer-retry').classList.remove('hidden')}
-      else{erpError='更新失败，保留现有资料：'+e.message;renderErp()}
+      else if(!pendingActivation){erpError='更新失败，保留现有资料：'+e.message;renderErp()}
     }}finally{if(watch)watch.busy=false}
   },watch?.refresh?120:customerData?.erp?.status==='loading'?1500:Math.min(1500*(attempt+1),6000));
 }
@@ -2099,6 +2179,16 @@ async function linkErp(id,action){
   finally{if(operation===erpOpVersion){erpBusy=false;renderErp()}}
 }
 
+function matchesFormProfile(view,value,message){
+  const inquiry=value.inquiry;
+  if(!message||!value.form_sender||!value.email||inquiry?.thread_id!==view.thread_id||
+      inquiry.latest_message_id!==message||inquiry.email!==value.email)return false;
+  const turn=(view.turns||[]).find(t=>t.id===message&&!t.is_support&&t.role!=='support');
+  if(!turn||value.form_sender!==(turn.sender||turn.from))return false;
+  const row=currentRow(view);
+  const listed=row?.latest_customer_message_id===message?viewEmail({to:row.customer}):'';
+  return !listed||listed===viewEmail({turns:[turn]})||listed===value.email.toLowerCase();
+}
 async function loadCustomer(view,force=false){
   const thread=view.thread_id;if(!thread){resetCustomer('此记录没有可关联的客户线程');$('customer-profile-panel').setAttribute('aria-busy','false');return}
   const message=latestMessageId(view);
@@ -2111,6 +2201,10 @@ async function loadCustomer(view,force=false){
   }
   const reload=force&&customerData&&viewKey&&customerTurnKey===viewKey;
   if(reload){
+    delete customerData.activation;clearActivation();
+    delete customerData.shipment_channel;
+    if(!customerEditing&&!customerSaving&&customerData.profile.product_summary_sources?.channel?.method==='metabase_shipment')
+      renderDeviceFields(consultationModels(),conversationValues());
     clearTimeout(customerPollTimer);if(!customerSaving)++customerRequest;
     $('customer-error').textContent='';$('customer-retry').disabled=true;
     if(photoWatch){photoWatch.attempt=0;photoWatch.busy=false}
@@ -2131,13 +2225,13 @@ async function loadCustomer(view,force=false){
     const value=await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile');
     if(!customerCurrent(request,thread)||customerStaleMessage)return;
     if(preserveCustomerEdit(message,value.inquiry?.latest_message_id))return;
-    if((expected&&expected!==value.email?.toLowerCase())||(message&&value.inquiry?.latest_message_id&&message!==value.inquiry.latest_message_id)){
+    if((expected&&expected!==value.email?.toLowerCase()&&!matchesFormProfile(view,value,message))||(message&&value.inquiry?.latest_message_id&&message!==value.inquiry.latest_message_id)){
       resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');
       $('customer-error').textContent='当前来信已变化，请重新打开核对。';return;
     }
     if(readVersion!==erpReadVersion&&customerData)value.erp=customerData.erp;
-    if(customerData&&value.profile.revision<customerData.profile.revision)value.profile=customerData.profile;
-    if(customerData?.inquiry&&value.inquiry?.revision<customerData.inquiry.revision)value.inquiry=customerData.inquiry;
+    if(customerData&&value.profile.revision<customerData.profile.revision){value.profile=customerData.profile;value.activation=customerData.activation;value.shipment_channel=customerData.shipment_channel}
+    if(customerData?.inquiry&&value.inquiry?.revision<customerData.inquiry.revision){value.inquiry=customerData.inquiry;value.activation=customerData.activation;value.shipment_channel=customerData.shipment_channel}
     if(customerEditing||customerSaving){
       customerData={...customerData,erp:value.erp};renderErp();rememberCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');
       const deviceChanged=deviceSnapshot(value)!==deviceSnapshot(customerData);
@@ -2148,18 +2242,18 @@ async function loadCustomer(view,force=false){
       if(deviceChanged||value.profile.revision!==customerData.profile.revision)$('customer-error').textContent='资料已有更新，当前编辑保留；保存时将核对版本，或取消并重新载入。';
     }else{customerData=value;fillCustomer()}
     scheduleProfilePoll(request,thread);
-  }catch(e){if(customerCurrent(request,thread)&&!customerStaleMessage){$('inquiry-pending').classList.add('hidden');$('customer-auto-status').textContent=customerData?'更新失败，保留本页缓存资料':'资料暂未载入';$('customer-error').textContent=reload?'重新载入失败，已保留当前资料。':e.message;$('customer-retry').classList.remove('hidden');$('customer-profile-panel').setAttribute('aria-busy','false')}}
+  }catch(e){if(customerCurrent(request,thread)&&!customerStaleMessage){if(customerData){customerData.activation={status:'error',reason:e.status===403?'permission_denied':''};syncActivation(conversationValues().serial_number)}$('inquiry-pending').classList.add('hidden');$('customer-auto-status').textContent=customerData?'更新失败，保留本页缓存资料':'资料暂未载入';$('customer-error').textContent=reload?'重新载入失败，已保留当前资料。':e.message;$('customer-retry').classList.remove('hidden');$('customer-profile-panel').setAttribute('aria-busy','false')}}
   finally{if(request===customerRequest){customerReading=false;$('customer-retry').disabled=!!customerStaleMessage&&customerSaving}}
 }
 async function retryAttachments(view,reading,button){
   const thread=view.thread_id,request=opening,message=latestMessageId(view);
   button.disabled=true;button.textContent='正在重试';button.removeAttribute('title');
   try{
-    const value=await api('/review/threads/'+encodeURIComponent(thread)+'/retry-attachments','POST',{
+    const value=await mailRead('/review/threads/'+encodeURIComponent(thread)+'/retry-attachments',message,'POST',{
       confirmed:true,message_id:reading.message_id,index:reading.index
     });
     if(request!==opening||selected?.thread_id!==thread||latestMessageId(selected)!==message)return;
-    updateIncomingReadings({...view,attachment_readings:value.attachment_readings});
+    updateIncomingReadings({...selected,attachment_readings:value.attachment_readings});
   }catch(e){
     button.title=e.message;
   }finally{button.textContent='重试';button.disabled=false}
@@ -2419,6 +2513,13 @@ openRow=async function(id,rowHint=null,afterMissing=false){
     explicitMailboxPick=false;rowHint=target;
   }
   const sameTurn=!target?.latest_customer_message_id||target.latest_customer_message_id===latestMessageId(selected);
+  const active=pendingOriginal;
+  if(!afterMissing&&target?.latest_customer_message_id&&active?.thread_id===id&&sameTurn&&currentOriginal(active)&&
+      !active.conflict&&!active.error&&!selected.stale&&!target.disposition?.active&&
+      (!target.reply_state||target.reply_state==='pending')&&target.gmail_history_id===active.history&&
+      active.language===replyLanguageChoice(selected)&&(active.preparing||active.retryAt>Date.now())){
+    $('board').classList.add('mobile-open');return;
+  }
   if(selected?.thread_id===id&&sameTurn&&selected.verifying){if(selected.verificationError)return $('verify-draft').click();return}
   if(selected?.thread_id===id&&(protectEditor()||customerEditing||sameTurn&&rewritePending)){
     $('board').classList.add('mobile-open');return;
@@ -2434,10 +2535,14 @@ changeTab=async function(value){
   ++selectionVersion;clearDraftDetails();resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');return originalChangeTab(value);
 };
 const originalRefresh=$('refresh').onclick;
+let refreshingList=false;
 $('refresh').onclick=async()=>{
-  if(busy||paging)return;
-  if(protectEditor()||customerEditing||rewritePending)return load(false,true);
-  return originalRefresh();
+  if(busy||paging||refreshingList)return;
+  refreshingList=true;
+  try{
+    const list=protectEditor()||customerEditing||rewritePending?load(false,true):originalRefresh();
+    await Promise.all([list,mailboxDirectory&&currentBox()?refreshAutomation():null]);
+  }finally{refreshingList=false}
 };
 
 showRecord=function(view){
@@ -2453,13 +2558,29 @@ showRecord=function(view){
 openAttachment=async function(thread,message,index,button){
   if(demo)return notify('示例不包含真实附件');const version=++previewVersion;button.disabled=true;
   const base=thread==='upload'?'/review/uploads/'+encodeURIComponent(message):'/review/threads/'+encodeURIComponent(thread)+'/messages/'+encodeURIComponent(message)+'/attachments/'+index;
-  try{const value=await api(base+'/preview');if(version!==previewVersion)return;
+  const filename=(button.textContent||'').trim();
+  const incomingVideo=thread!=='upload'&&(['video/mp4','video/quicktime','video/webm'].includes(button.dataset?.mime)||
+    (/\.(mp4|mov|webm)$/i.test(filename)));
+  try{const value=incomingVideo?{kind:'video',filename,url:base+'?inline_video=true'}:await mailRead(base+'/preview',message);
+    if(version!==previewVersion)return;
     button.closest?.('.inbound-file')?.querySelector('.preview-feedback')?.replaceChildren();
     $('attachment-name').textContent=value.filename;$('attachment-download').href=mailboxUrl(base);$('attachment-download').download=value.filename;
     for(const key of ['attachment-text','attachment-image','attachment-pager','attachment-video'])$(key).classList.add('hidden');
-    $('attachment-video').pause();$('attachment-video').removeAttribute('src');
+    releasePreviewVideo();
     if(value.kind==='pdf'){pdfPreview={base,pages:value.pages,page:0};$('attachment-pager').classList.remove('hidden');showPdfPage()}
-    else if(value.kind==='video'){$('attachment-video').src=mailboxUrl(value.url);$('attachment-video').classList.remove('hidden')}
+    else if(value.kind==='video'){
+      const play=$('attachment-play'),video=$('attachment-video'),url=mailboxUrl(value.url);
+      play.classList.remove('hidden');
+      play.onclick=()=>{
+        if(version!==previewVersion)return;
+        play.classList.add('hidden');video.classList.remove('hidden');video.src=url;
+        video.play().catch(e=>{
+          if(version===previewVersion&&e.name!=='AbortError'){
+            $('attachment-text').textContent='视频无法播放，可下载原文件。';$('attachment-text').classList.remove('hidden');
+          }
+        });
+      };
+    }
     else if(['image','raster'].includes(value.kind)){
       $('attachment-image').src=mailboxUrl(base+(value.kind==='raster'?'/preview?page=0':''));$('attachment-image').classList.remove('hidden');
       // The preview may make a previously missing original available locally.
@@ -2479,8 +2600,17 @@ openAttachment=async function(thread,message,index,button){
     }else notify(e.message);
   }finally{button.disabled=false}
 };
+function releasePreviewVideo(){
+  const video=$('attachment-video');
+  const play=$('attachment-play');play.onclick=null;play.classList.add('hidden');
+  if(video.src){
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
+}
 const originalCloseAttachment=closeAttachment;
-closeAttachment=()=>{$('attachment-video').pause();$('attachment-video').removeAttribute('src');originalCloseAttachment()};
+closeAttachment=()=>{releasePreviewVideo();originalCloseAttachment()};
 $('attachment-close').onclick=closeAttachment;
 
 $('tracking-help').onclick=()=>$('tracking-dialog').showModal();$('tracking-close').onclick=()=>$('tracking-dialog').close();

@@ -30,7 +30,7 @@ _STRONG = {
     'pt': 'olá obrigado obrigada não gostaria preciso',
 }
 _STRONG = {k: frozenset(v.split()) for k, v in _STRONG.items()}
-_SHORT = {'thank you':'en','yes':'en','no':'en','hello':'en','vielen dank':'de',
+_SHORT = {'thank you':'en','yes':'en','no':'en','hello':'en','cancel order':'en','cancel my order':'en','order cancellation':'en','vielen dank':'de',
           'dank u':'nl','dank je':'nl','dank je wel':'nl','dank u wel':'nl',
           'goedemorgen':'nl','graag gedaan':'nl','merci beaucoup':'fr','muchas gracias':'es',
           'sehr gerne':'de','avec plaisir':'fr','you re welcome':'en','ja danke':'de'}
@@ -93,11 +93,36 @@ def identify(text):
     return western
 
 
+# Customer preferences must be in authored content, never in a forwarded
+# receipt, UI setting, old support turn, email footer or product description.
+_LANGUAGE_NAMES = {
+    'english':'en','chinese':'zh','mandarin':'zh','中文':'zh','英文':'en','英语':'en',
+    'dutch':'nl','nederlands':'nl','german':'de','deutsch':'de','french':'fr','français':'fr',
+    'spanish':'es','español':'es','italian':'it','italiano':'it','portuguese':'pt','português':'pt',
+    'japanese':'ja','korean':'ko','日语':'ja','韩语':'ko','德语':'de','法语':'fr','西班牙语':'es','荷兰语':'nl',
+}
+_REQUEST_LANGUAGE = re.compile(
+    r"(?i)(?:^|[.!?。！？，,\n]\s*|\b(?:please|kindly|could you|can you|would you)\s+)"
+    r"(?:please\s+)?(?:reply|respond|answer|write(?: back)?|email)(?:\s+to)?(?:\s+me)?\s+in\s+"
+    r"([a-zÀ-ž]+)\b|(?:^|[。！？,，\n]\s*)(?:请|麻烦)?(?:使?用|以)([一-鿿]{2,5})(?:回答|回复|回信|答复)")
+_RECEIPT_START = re.compile(
+    r'(?im)^[ \t]*(?:[-=]{3,}\s*(?:forwarded message|original message|原始邮件|转发邮件).*|'
+    r'(?:on|于) [^\n]{1,250}(?:wrote|写道)[:：]|'
+    r'(?:订单摘要|订单概览|查看您的订单|感谢您的购买|order summary|view your order|thank you for your purchase)[!！:：.。 ]*|'
+    r'(?:from|发件人)[:：][^\n]+\n[ \t]*(?:sent|date|发送时间|日期)[:：].*)$')
+
+
+def authored_language_text(value):
+    text = _RECEIPT_START.split(without_history(value),1)[0]
+    return _SIGNATURE.split(text,1)[0]
+
+
 def customer_samples(turns):
     """Walk backwards only within the same customer, excluding form labels and quotes."""
     identity = None
     for turn in reversed(turns or []):
-        if turn.get('is_support') or turn.get('role') == 'support' or turn.get('profile_eligible') is False:
+        if (turn.get('is_support') or turn.get('role') in ('support','draft') or turn.get('is_draft')
+                or turn.get('profile_eligible') is False or turn.get('human_reply') is False):
             continue
         raw = (turn.get('body') or '').replace('\r\n','\n')
         headers = {'from':turn.get('sender') or turn.get('from',''), 'subject':turn.get('subject','')}
@@ -108,7 +133,7 @@ def customer_samples(turns):
             break
         identity = sender
         raw = form.get('problem_description','') if gateway else raw
-        raw = _SIGNATURE.split(without_history(raw),1)[0]
+        raw = authored_language_text(raw)
         value = clean(raw)
         if not value and re.fullmatch(r'(?i)\s*(?:thank(?:s| you)|谢谢(?:您|你)?|多谢)[.!,！。 ]*\s*',raw):
             value = raw.strip()
@@ -116,9 +141,13 @@ def customer_samples(turns):
 
 
 def customer_language(turns):
-    for sample in customer_samples(turns):
+    for index,sample in enumerate(customer_samples(turns)):
         # Ignore English product/UI labels embedded in a substantive request.
         text = re.sub(r'["“«][^"”»\n]{1,100}["”»]', ' ', sample)
+        if index == 0:
+            requested = {_LANGUAGE_NAMES.get((m[1] or m[2]).casefold()) for m in _REQUEST_LANGUAGE.finditer(text)} - {None}
+            if len(requested)==1:
+                return requested.pop()
         # A greeting in another language is weaker evidence than the request.
         request = re.sub(r'(?i)^\s*(?:hi|hello|hallo|bonjour|hola|ciao|olá|beste|dear)(?: +(?:support|team|ikarao))*[ ,!:.\n]+', '', text)
         language = identify(request) or identify(text)

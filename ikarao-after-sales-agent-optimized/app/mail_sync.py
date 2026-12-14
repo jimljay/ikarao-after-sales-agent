@@ -10,6 +10,7 @@ import shutil
 import time
 import uuid
 import json
+import hashlib
 from email.utils import getaddresses
 from pathlib import Path
 from app.mail_archive import MailArchive, CUTOFF_MS
@@ -101,40 +102,101 @@ def fetch_thread(client,tid):
 
 
 def sync_page(client,query,token='',changed=None):
-    response=({'threads':[{'id':tid} for tid in changed]} if changed is not None else
+    response=({'threads':[{'id':tid, 'historyId':changed[tid] if isinstance(changed,dict) else ''} for tid in changed]} if changed is not None else
               client.service.users().threads().list(userId='me',q=query,maxResults=20,pageToken=token or None).execute())
-    rows,removed,errors=[],[],[]
+    items=response.get('threads',[])
+    archive=store()
+    listed={item['id'] for item in items}
+    versions={item['id']:int(item['historyId']) for item in items
+              if str(item.get('historyId','')).isdigit() and int(item['historyId'])>0}
+    unversioned=listed-versions.keys()
+    resume={}
+    if changed is None:
+        # Only threads.list pages use receipts. history.list must always process newer events.
+        # The initial profile high-water is sampled before the sweep, so updates during a
+        # retry are subsequently consumed by changes(), including changes to skipped rows.
+        anchor=archive.state().get('initial_history','')
+        page=hashlib.sha256(json.dumps([query,token,anchor]).encode()).hexdigest()
+        scope=(archive.mailbox,stage.get(),page)
+        with archive.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            archive._guard(db)
+            db.execute('DELETE FROM mail_sync_page_done WHERE mailbox=? AND stage=? AND page<>?',scope)
+            rows=db.execute('SELECT thread_id,revision FROM mail_sync_page_done WHERE mailbox=? AND stage=? AND page=?',scope)
+            for tid,revision in rows.fetchall():
+                if tid in unversioned:
+                    resume[tid]=revision
+                elif tid not in listed:
+                    db.execute('DELETE FROM mail_sync_page_done WHERE mailbox=? AND stage=? AND page=? AND thread_id=?',(*scope,tid))
+        versions.update(resume)
+    if versions:
+        with archive.connection() as db:
+            marks=','.join('?' for _ in versions)
+            committed={r[0]:int(r[1] or 0) for r in db.execute(
+                f"""SELECT t.id,json_extract(t.summary,'$.gmail_history_id') FROM mail_threads t
+                    JOIN mail_raw r ON t.mailbox=r.mailbox AND t.id=r.id
+                    WHERE t.mailbox=? AND t.id IN ({marks})""",(archive.mailbox,*versions))}
+        items=[item for item in items if item['id'] not in versions
+               or committed.get(item['id'],0)<versions[item['id']]]
+    expected={item['id'] for item in items}
+    saved,removed,errors=set(),set(),[]
     def received(request_id,result,exception):
+        if request_id not in expected:
+            raise RuntimeError('unexpected_gmail_batch_item')
         if exception:
-            if getattr(getattr(exception,'resp',None),'status',None)==404:removed.append(request_id)
+            if getattr(getattr(exception,'resp',None),'status',None)==404:
+                store().remove(request_id)
+                store().repair(request_id)
+                removed.add(request_id)
             else:errors.append(exception)
-        else:rows.append(result)
+            return
+        if not result or result.get('id')!=request_id:
+            raise RuntimeError('invalid_gmail_batch_item')
+        # Persist completed items even if a sibling or a later batch is refused.
+        # The caller advances the history/page cursor only after all items finish.
+        view=save_raw(client,result,isolate=True)
+        revision=str(result.get('historyId',''))
+        if changed is None and request_id in unversioned and view and revision.isdigit() and int(revision)>0:
+            with archive.connection() as db:
+                db.execute('BEGIN IMMEDIATE')
+                archive._guard(db)
+                db.execute('INSERT OR REPLACE INTO mail_sync_page_done VALUES (?,?,?,?,?)',
+                           (*scope,request_id,int(revision)))
+        saved.add(request_id)
     from app.gmail_batch import read_many
-    read_many(client,response.get('threads',[]),
+    read_many(client,items,
               lambda item:client.service.users().threads().get(userId='me',id=item['id'],format='full'),received)
     if errors:raise errors[0]
-    expected={t['id'] for t in response.get('threads',[])}
-    thread_ids={r['id'] for r in rows} | set(removed)
-    if expected!=thread_ids:
+    if expected!=saved|removed:
         raise RuntimeError('incomplete_gmail_batch')
-    for raw in rows:save_raw(client,raw,isolate=True)
-    for tid in removed:
-        store().remove(tid)
-        store().repair(tid)
-    return {'count':len(rows),'next_page_token':response.get('nextPageToken',''),
-            'thread_ids':sorted(thread_ids)}
+    if changed is None:
+        with archive.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            archive._guard(db)
+            db.execute('DELETE FROM mail_sync_page_done WHERE mailbox=? AND stage=? AND page=?',scope)
+    return {'count':len(saved)+len(resume.keys()-expected),'next_page_token':response.get('nextPageToken',''),
+            'thread_ids':sorted(listed)}
 
 
 def changes(client,history_id,token=''):
     response=client.service.users().history().list(userId='me',startHistoryId=history_id,
                                                   pageToken=token or None,maxResults=20).execute()
-    ids=set()
+    versions={}
     for entry in response.get('history',[]):
+        revision=int(entry.get('id') or 0)
+        messages=list(entry.get('messages',[]))
         for key in ('messagesAdded','messagesDeleted','labelsAdded','labelsRemoved'):
-            ids.update(x['message']['threadId'] for x in entry.get(key,[]) if x.get('message',{}).get('threadId'))
-        ids.update(x['threadId'] for x in entry.get('messages',[]) if x.get('threadId'))
-    # Whole event page is committed before advancing its cursor. Gmail caps each page.
-    for start in range(0,len(ids),20):sync_page(client,'',changed=sorted(ids)[start:start+20])
+            messages.extend(x.get('message',{}) for x in entry.get(key,[]))
+        for message in messages:
+            tid=message.get('threadId')
+            if tid:
+                # Older records may lack an event ID. Such a change must be fetched.
+                previous=versions.get(tid,revision)
+                versions[tid]=max(previous,revision) if previous and revision else 0
+    # Whole event page is committed before advancing its cursor.
+    ordered=sorted(versions)
+    for start in range(0,len(ordered),20):
+        sync_page(client,'',changed={tid:versions[tid] for tid in ordered[start:start+20]})
     return {'history_id':response.get('historyId',history_id),'token':response.get('nextPageToken','')}
 
 
@@ -152,7 +214,8 @@ def retry_one(client,tid):
     save_raw(client,row,isolate=True,retry=True)
 
 
-def recovery(state,phase,exc):
+def recovery(state,phase,exc,shared_delay=0):
+    from app.gmail_quota import retry_after
     code=getattr(getattr(exc,'resp',None),'status',None)
     content=getattr(exc,'content',b'')
     try:
@@ -169,14 +232,13 @@ def recovery(state,phase,exc):
     if phase=='older':
         count=state.get('older_failures',0)+1
         result=dict(older_error=type(exc).__name__,older_failures=count,
-                    older_next=time.time()+min(3600,30*2**min(count,7)))
+                    older_next=time.time()+max(shared_delay,retry_after(exc),min(3600,30*2**min(count,7))))
         if (bad_token or code==404) and state.get('older_token') and not state.get('older_reset'):
             result.update(older_token='',older_reset=True)
         return result
     count=state.get('failure_count',0)+1
     delay=min(900,30*2**min(count,5))
-    try:delay=max(delay,min(3600,int(exc.resp.get('retry-after',0))))
-    except (AttributeError,TypeError,ValueError):pass
+    delay=max(delay,retry_after(exc),shared_delay)
     limited=code==429 or (code==403 and any(r in ('rateLimitExceeded','userRateLimitExceeded','quotaExceeded') for r in reasons))
     result=dict(error='gmail_rate_limited' if limited else type(exc).__name__,
                 failure_count=count,next_sync=time.time()+delay)
@@ -186,11 +248,13 @@ def recovery(state,phase,exc):
 
 
 async def tick(force=False):
-    from app import main
+    from app import main, gmail_quota
     s=main.get_settings()
     if s.state_backend!='sqlite' or not all([s.gmail_client_id,s.gmail_client_secret,s.gmail_refresh_token]):return
     archive=await asyncio.to_thread(store)
-    if not force and time.time()<(await asyncio.to_thread(archive.state)).get('next_sync',0):return
+    previous=await asyncio.to_thread(archive.state)
+    if (not force or previous.get('error')=='gmail_rate_limited') and time.time()<previous.get('next_sync',0):return
+    if await asyncio.to_thread(gmail_quota.remaining):return
     owner=uuid.uuid4().hex
     ops=await asyncio.to_thread(main.get_operations)
     key='mail-archive-sync'
@@ -207,13 +271,16 @@ async def tick(force=False):
                 return
     async def commit(**values):
         return await asyncio.to_thread(archive.update_state,**values)
+    async def recover(phase,exc):
+        delay=await asyncio.to_thread(gmail_quota.remaining) if gmail_quota.scope(exc) else 0
+        return await commit(**recovery(state,phase,exc,delay))
     heartbeat=asyncio.create_task(renew())
     token=fence.set(check)
     mark=stage.set('profile')
     state={}
     try:
         state=await asyncio.to_thread(archive.state)
-        if not force and time.time()<state.get('next_sync',0):return
+        if (not force or state.get('error')=='gmail_rate_limited') and time.time()<state.get('next_sync',0):return
         free=(await asyncio.to_thread(shutil.disk_usage,Path(archive.path).parent)).free
         if free < int(os.getenv('MAIL_ARCHIVE_MIN_FREE_BYTES',str(2*1024**3))):
             await commit(error='storage_low',next_sync=time.time()+60)
@@ -246,6 +313,10 @@ async def tick(force=False):
                  phase='recent' if more or reconcile else 'incremental',next_sync=0,
                  token_reset=bool(more and state.get('token_reset')),history_id=state['initial_history'],
                  **recovery_progress)
+        elif (phase=='incremental' and not force and not state.get('token') and state.get('history_id')
+              and profile.get('historyId')==state['history_id']):
+            # The authenticated profile is already a fresh mailbox high-water mark.
+            state=await commit(error=None,failure_count=0,last_success=time.time(),next_sync=time.time()+30)
         elif phase!='recent':
             result=await main.gmail_call('archive_history_changes',state['history_id'],state.get('token',''))
             more=result['token']
@@ -264,7 +335,8 @@ async def tick(force=False):
                 except LostLease:
                     raise
                 except Exception as exc:
-                    failure=recovery(state,'recent',exc)
+                    delay=await asyncio.to_thread(gmail_quota.remaining) if gmail_quota.scope(exc) else 0
+                    failure=recovery(state,'recent',exc,delay)
                     if failure['error']=='gmail_rate_limited':
                         outcome=failure
                         alert('sync_failed')
@@ -287,7 +359,7 @@ async def tick(force=False):
             except LostLease:raise
             except Exception as exc:
                 alert('older_sync_failed')
-                await commit(**recovery(state,'older',exc))
+                await recover('older',exc)
         stage.set('repair')
         for item in await asyncio.to_thread(archive.failures,True,3):
             try:
@@ -302,7 +374,7 @@ async def tick(force=False):
     except Exception as exc:
         alert('sync_failed')
         try:
-            await commit(**recovery(state,stage.get(),exc))
+            await recover(stage.get(),exc)
         except LostLease:
             alert('sync_lease_lost')
     finally:

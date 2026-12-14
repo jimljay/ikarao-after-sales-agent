@@ -272,4 +272,4 @@ class TestBusinessAPI(unittest.TestCase):
         response=self.client.get('/review/drafts/r1',headers=test_api.HEADERS)
         self.assertEqual(response.status_code,429,response.text)
         self.assertIn('限流',response.json()['detail'])
-        self.assertEqual(response.headers['retry-after'],'60')
+        self.assertIn(int(response.headers['retry-after']),range(60,67))

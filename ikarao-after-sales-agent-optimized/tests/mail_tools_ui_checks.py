@@ -83,6 +83,44 @@ with synthetic_page(out,viewport={'width':1440,'height':900},timezone_id='Asia/S
         wait("s=>!paging&&fixture.operations.filter(c=>c.path==='/review/mailbox').at(-1).url.includes('sort='+s)",arg=sort)
         assert loc('#draft-list .draft').first.get_attribute('data-id')==('case01' if sort=='oldest' else 'case20')
     assert '12/08 17:01' in loc('[data-id=case02] time').inner_text()
+    # Existing Gmail text can differ from the generated draft. Preserve it verbatim,
+    # warn on language, and do not duplicate an existing closing in the editor.
+    from app.reply_quality import review_quality
+    from app.reply_format import format_reply, generated_content
+    subject='Re: Order #IKA9088 confirmed'
+    turns=[dict(id='message04',sender='case04@example.test',subject=subject,
+                body='Please cancel the order before it ships. I selected the wrong item.\n\nOn Monday, Shop wrote:\n> Order #IKA9088 confirmed')]
+    inquiry=dict(models=[],latest_message_id='message04',relevant_facts=[])
+    values,ambiguous,sources=product_summary(dict(thread_id='case04',subject=subject,turns=turns),
+                'case04@example.test',inquiry,{},'support@example.test',True)
+    assert values.get('order_number')=='IKA9088',values
+    profile=dict(summary_scope='current_inquiry',product_summary=values,ambiguous_fields=ambiguous,product_summary_sources=sources)
+    old='您好，\n\n已收到您取消订单的请求，需要先核实订单状态。\n\n此致，\nIkarao团队'
+    new=format_reply(generated_content('We received your cancellation request. We will check the order status first.'),{},'en')
+    def quality(text):
+        return dict(review_quality(dict(body=text,turns=turns),'auto'),editor_body=text)
+    js("""([turns,profile,inquiry,flags,rewrite])=>{
+        const v=fixture.inbox[3];
+        Object.assign(v.thread,{subject:turns[0].subject,turns});
+        Object.assign(v,{profile,inquiry,flags,body:flags.editor_body,rewrite});
+    }""",[turns,profile,inquiry,quality(old),dict(quality(new),body=new)])
+    loc('[data-id=case04]').click()
+    wait("selected?.id==='d-case04'&&!$('rewrite').disabled")
+    wait("$('customer-profile-view').innerText.includes('IKA9088')")
+    assert loc('#editor').input_value()==old and loc('#reply-signature').is_hidden()
+    assert loc('#reply-language-warning').is_visible() and loc('#reply-language').input_value()=='auto'
+    assert '英语' in loc('#reply-language-auto').text_content()
+    shot('cancel-order-existing')
+    open_reply_options(page)
+    click('rewrite')
+    loc('#rewrite-preview').wait_for()
+    assert loc('#editor').input_value()==old
+    assert js("fixture.operations.filter(c=>c.path.endsWith('/rewrite-jobs')).at(-1).data.reply_language==='auto'")
+    click('rewrite-apply')
+    assert loc('#editor').input_value()==new and loc('#reply-signature').inner_text()=='My Team'
+    assert not loc('#reply-language-warning').is_visible()
+    shot('cancel-order-adopted')
+    print('PASS title-only order, existing Chinese text and single closing, explicit adoption of English rewrite')
     loc('[data-id=case02]').click()
     wait("selected?.id==='d-case02'&&!$('send').disabled")
     assert loc('#editor').input_value()=='This is the original answer.'

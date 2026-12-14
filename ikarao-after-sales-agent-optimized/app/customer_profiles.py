@@ -21,7 +21,8 @@ def store():
 
 
 def _customer_email(turn,mailbox):
-    if turn.get('is_support') or turn.get('role')=='support' or turn.get('profile_eligible') is False:return ''
+    if (turn.get('is_support') or turn.get('is_draft') or turn.get('role') in ('support','draft')
+            or turn.get('profile_eligible') is False):return ''
     from app.email_parser import should_skip_message
     if should_skip_message({'from':turn.get('sender') or turn.get('from',''),'subject':turn.get('subject','')},mailbox)[0]:return ''
     email=identity({'turns':[turn]},mailbox)
@@ -31,7 +32,15 @@ def _customer_email(turn,mailbox):
 
 def scoped_view(view,email,mailbox):
     """A thread/CC relationship is not proof that every turn belongs to this buyer."""
-    return {**view,'turns':[t for t in view.get('turns',[]) if _customer_email(t,mailbox)==email]}
+    turns = view.get('turns', [])
+    scoped = [t for t in turns if _customer_email(t,mailbox)==email]
+    result = {**view, 'turns':scoped}
+    # A thread-level header may belong to a removed sender. Resolve the fallback
+    # while the original scope is still available, before appending OCR turns.
+    if scoped and len(scoped) != len(turns) and not scoped[-1].get('subject'):
+        from app.customer_inquiry import message_subject
+        result['subject'] = message_subject(view, scoped[-1], mailbox, email)
+    return result
 
 
 def _upgrade(profile):
@@ -77,7 +86,7 @@ def _merge_customer_once(s,email,candidates,thread_id):
             target.setdefault('evidence',[])
             if evidence not in target['evidence']:target['evidence'].append(evidence)
         old=target.get(key,'')
-        if old==incoming:return
+        if old==incoming or (key=='phone' and old and re.sub(r'\D','',old)==re.sub(r'\D','',incoming)):return
         if old or key in locks:
             entry={'field':path,'current':old,'suggested':incoming,'source':candidate}
             if not any(c['field']==path and c['suggested']==incoming for c in value['conflicts']):value['conflicts'].append(entry)
@@ -197,10 +206,15 @@ def ingest(view,summary=None,s=None):
         if email:groups.setdefault(email,[]).append(turn)
     count=0
     for email,turns in groups.items():
-        scoped={**view,'turns':turns}
+        from app.customer_inquiry import order_subject
+        scoped={**view,'turns':[{**t,'profile_order_subject':order_subject(view,t,s.mailbox,email,mixed_senders=len(groups)>1)}
+                                if not t.get('profile_file') else t for t in turns]}
         candidates=extract_candidates(scoped)
+        from app.profile_evidence import augment
+        augment(candidates, turns, view.get('thread_id'), s.mailbox,
+                {t.get('id'):t.get('profile_order_subject') for t in scoped['turns']})
         from app import sn_device
-        from app.customer_inquiry import models_in
+        from app.customer_inquiry import models_in,clean
         for c in candidates:
             if c.get('method')!='attachment_ocr' or c['field']!='serial_number':
                 continue
@@ -208,8 +222,8 @@ def ingest(view,summary=None,s=None):
             names=models_in(origin.get('body',''))
             hints=sn_device.hints(c['value'],c.get('message_id'),'attachment_ocr')
             different=any(x['field']=='serial_number' and x['message_id']==c['message_id']
-                          and x['value'].casefold()!=c['value'].casefold() for x in candidates)
-            if (different or hints and names and (len(names)!=1 or not sn_device.compatible(names[0],hints[0]['model']))
+                          and x['value']!=c['value'] for x in candidates)
+            if (different or sn_device.multiple_devices(clean(origin.get('body',''))) or hints and names and (len(names)!=1 or not sn_device.compatible(names[0],hints[0]['model']))
                     or c.get('reading_reliability')=='needs_review' and (hints or c.get('attachment','').lower().endswith(('.png','.jpg','.jpeg','.webp','.heic')))):
                 c['review_only']=True
         for t in turns:

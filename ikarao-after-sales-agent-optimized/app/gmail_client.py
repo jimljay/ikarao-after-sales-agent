@@ -5,6 +5,7 @@ import re
 from email.message import EmailMessage
 from email.utils import formataddr
 from typing import Any, Dict, List, Optional, Set, Tuple
+from app.gmail_quota import counted_request
 
 from app.email_parser import (
     extract_email_address,
@@ -65,7 +66,8 @@ class GmailServiceClient:
         self._sync_reader=None
         self._document_credentials=copy.copy(creds)
         self._document_reader=None
-        self.service = build("gmail", "v1", http=AuthorizedHttp(creds, http=httplib2.Http(timeout=30)), cache_discovery=False)
+        self.service = build("gmail", "v1", http=AuthorizedHttp(creds, http=httplib2.Http(timeout=30)),
+                             requestBuilder=counted_request,cache_discovery=False)
         self.support_email = support_email.lower()
         self.min_attachment_bytes = min_attachment_bytes
         self.label_map: Dict[str, str] = {
@@ -136,8 +138,12 @@ class GmailServiceClient:
             userId="me", q=query,
             maxResults=max_results, pageToken=page_token or None,
         ).execute()
-        return {"thread_ids": [item["id"] for item in response.get("threads", [])],
-                "next_page_token": response.get("nextPageToken", "")}
+        result = {"thread_ids": [item["id"] for item in response.get("threads", [])],
+                  "next_page_token": response.get("nextPageToken", "")}
+        if received_after_ms is not None:
+            result["thread_versions"] = {item["id"]:item["historyId"] for item in response.get("threads", [])
+                                         if item.get("historyId")}
+        return result
 
     def list_all_candidate_threads(self) -> List[str]:
         """Full paginated bootstrap. Fail explicitly rather than silently truncate."""
@@ -204,9 +210,12 @@ class GmailServiceClient:
         self.service.users().threads().modify(userId="me", id=thread_id,
                                             body={"addLabelIds": [label_id]}).execute()
 
-    def fetch_thread_context(self, thread_id: str) -> Dict[str, Any]:
+    def fetch_thread_context(self, thread_id: str, listed_revision=None) -> Dict[str, Any]:
         """Fetch full thread history, run anti-loop pre-filters, clean bodies, and extract images/videos."""
-        thread = self.service.users().threads().get(userId="me", id=thread_id, format="full").execute()
+        from app.review_attachments import mirrored_thread
+        thread = mirrored_thread(self.support_email, thread_id, listed_revision) if listed_revision else None
+        if thread is None:
+            thread = self.service.users().threads().get(userId="me", id=thread_id, format="full").execute()
         messages = [
             m for m in thread.get("messages", [])
             if "DRAFT" not in set(m.get("labelIds") or [])
@@ -260,6 +269,7 @@ class GmailServiceClient:
                 {
                     "id": msg["id"],
                     "role": role,
+                    "human_reply": msg_headers.get("auto-submitted", "no").lower() in ("", "no"),
                     "to":msg_headers.get("to",""),
                     "from": msg_headers.get("from", ""),
                     "reply_to":msg_headers.get("reply-to",""),
@@ -534,7 +544,7 @@ class GmailServiceClient:
             from googleapiclient.discovery import build
             reader=copy.copy(self)
             http=AuthorizedHttp(self._sync_credentials,http=httplib2.Http(timeout=30))
-            reader.service=build('gmail','v1',http=http,cache_discovery=False)
+            reader.service=build('gmail','v1',http=http,requestBuilder=counted_request,cache_discovery=False)
             self._sync_reader=reader
         return self._sync_reader
 
@@ -561,7 +571,7 @@ class GmailServiceClient:
             from types import SimpleNamespace
             http=AuthorizedHttp(self._document_credentials,http=httplib2.Http(timeout=30))
             self._document_reader=SimpleNamespace(support_email=self.support_email,
-                service=build('gmail','v1',http=http,cache_discovery=False))
+                service=build('gmail','v1',http=http,requestBuilder=counted_request,cache_discovery=False))
         return prepare_context(self._document_reader, context)
 
     def search_customer_threads(self, thread_id, page_token=''):

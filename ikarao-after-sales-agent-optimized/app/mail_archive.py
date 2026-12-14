@@ -33,12 +33,18 @@ def _customer_ms(turns, mid):
     return 0
 
 
-def _listed_summary(raw):
+def _listed_summary(raw, *, rating_at=None):
     # Project legacy pending notices on read. Never rewrite history or discard draft metadata.
     row = json.loads(raw)
     if row.get('reply_state') == 'pending' and seel_statement(
             row.get('sender') or row.get('customer'), row.get('subject')):
         row.update(reply_state='notice', notice_reason='seel_weekly_statement')
+    if rating_at is not None or row.get('reply_state')=='pending':
+        from app.mail_priority import fields
+        row.update(fields(row,*(rating_at or (row.get('latest_customer_message_id'),None))))
+    # Evidence pointers, extraction status and cache keys are server-internal.
+    row.pop('ticket_triage',None)
+    row.pop('triage_input_hash',None)
     row['customer_received_ms']=row.get('latest_customer_ms') or None
     row.update(channel='official',channel_label='官网邮箱',channel_reason='',channel_url=None,
                can_send=os.getenv('HUMAN_SEND_ENABLED','').lower()=='true',phone_hit=None,deadline_ms=None)
@@ -83,6 +89,9 @@ class MailArchive:
               filename TEXT,engine TEXT,status TEXT,value BLOB,PRIMARY KEY(mailbox,thread_id,message_id,part_index,filename,engine));
             CREATE TABLE IF NOT EXISTS file_readings(mailbox TEXT,hash TEXT,engine TEXT,value BLOB,
               PRIMARY KEY(mailbox,hash,engine));
+            CREATE TABLE IF NOT EXISTS mail_sync_page_done(
+              mailbox TEXT NOT NULL, stage TEXT NOT NULL, page TEXT NOT NULL,
+              thread_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(mailbox,stage,thread_id));
             CREATE TABLE IF NOT EXISTS mail_raw(mailbox TEXT,id TEXT,value BLOB,PRIMARY KEY(mailbox,id));''')
             db.executescript(mail_disposition.SCHEMA)
             db.execute('CREATE TABLE IF NOT EXISTS mail_migrations(mailbox TEXT,name TEXT,PRIMARY KEY(mailbox,name))')
@@ -203,6 +212,11 @@ class MailArchive:
             # historyId also orders equal-timestamp changes (labels, deletions).
             version=int((raw or {}).get('historyId') or 0)
             old_summary=json.loads(old['summary']) if old else {}
+            summary.pop('ticket_triage',None)
+            previous_triage=old_summary.get('ticket_triage') or {}
+            if (mid and previous_triage.get('mid')==mid and previous_triage.get('input_hash')
+                    and previous_triage['input_hash']==summary.get('triage_input_hash')):
+                summary['ticket_triage']=previous_triage
             previous=int(old_summary.get('gmail_history_id') or 0)
             # Only transport an explicit override for the identical inbound turn.
             summary.pop('priority_override',None)
@@ -252,6 +266,8 @@ class MailArchive:
             with self.connection() as db:
                 db.execute('BEGIN IMMEDIATE')
                 self._guard(db)
+                if summary.get('triage_input_hash') != values.get('triage_input_hash'):
+                    summary.pop('ticket_triage',None)
                 count+=db.execute("UPDATE mail_threads SET summary=? WHERE mailbox=? AND id=? AND updated=? AND summary=?",
                                   (json.dumps({**summary,**values},ensure_ascii=False),self.mailbox,tid,updated,raw)).rowcount
         return count
@@ -343,6 +359,8 @@ class MailArchive:
 
     def pending_page(self, query, draft_filter, cursor=None, limit=100,sort='newest'):
         """Pending work is always recent, including requests from older archive-scope clients."""
+        if not cursor and not self.read_only:
+            self.backfill_priorities(limit=16)
         where,args = self.list_filter('pending', query, 'recent')
         if draft_filter != 'all':
             where += " AND COALESCE(json_extract(t.summary,'$.has_agent_draft'),0)=?"

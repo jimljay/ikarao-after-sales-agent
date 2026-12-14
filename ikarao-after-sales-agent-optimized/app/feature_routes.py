@@ -181,14 +181,14 @@ async def retry_attachments(thread_id:str,payload:AttachmentRetry):
     from app.customer_profiles import scoped_view
     if payload.index is not None and payload.message_id is None:
         raise HTTPException(422,detail='指定附件序号时需要提供邮件标识。')
-    view,email=await customer_view(thread_id,include_readings=payload.message_id is None)
+    view,email=await customer_view(thread_id,include_readings=False)
     turns=scoped_view(view,email,store().mailbox)['turns']
     files=[{**a,'message_id':t['id'],'index':i}
            for t in turns if payload.message_id is None or t['id']==payload.message_id
            for i,a in enumerate(t.get('attachments',[])) if payload.index is None or i==payload.index]
     if payload.message_id is not None and not files:
         raise HTTPException(404,detail='未找到该客户来信中的附件。')
-    value=await enrich({**view,'turns':turns,'attachments':files})
+    value=await enrich({**view,'turns':turns,'attachments':files,'refresh_image_readings':True})
     return {'attachment_readings':[{k:v for k,v in r.items() if k!='text'} for r in value['attachment_readings']]}
 
 
@@ -435,14 +435,16 @@ def compose_options(payload,request,previous):
 async def customer_view(thread_id,*,include_readings=True):
     from app.mail_sync import store as mail_store
     from app.customer_history import identity
-    view=mail_store().get(thread_id) or await review.gmail('read_review_thread',thread_id)
+    mirror=mail_store()
+    view=await asyncio.to_thread(mirror.get,thread_id) or await review.fill_mirror(mirror,thread_id)
     from app.email_parser import thread_notice
     if thread_notice(view):
         raise HTTPException(409,detail='该邮件是平台自动通知，无客户咨询资料。')
     email=identity(view,review.services().get_settings().support_email)
     if not email:raise HTTPException(409,detail='无法确认客户邮箱，请核查真实发件人。')
-    if not include_readings:return view,email
-    # Read local extraction results only. Old mirrors may predate automatic SN indexing.
+    if not include_readings:
+        return view,email
+    # Repair the selected sender's image readings, using a bound part ID only on a local miss.
     from app.document_reading import profile_readings
     from app.customer_profiles import scoped_view
     archive=mail_store()
@@ -503,10 +505,34 @@ async def customer(thread_id:str):
         if unclear:
             profile['product_summary_sources']['serial_number']={k:v for k,v in unclear.items()
                 if k in {'method','thread_id','message_id','reading_status','reading_reliability','attachment'}}
-    from app.workbench_channels import activation
+    from app.company_device_lookup import lookup,result as lookup_status
     from app.image_evidence import aggregate
     images=aggregate(view.get('attachment_readings',[]),{t.get('id') for t in scoped['turns']},thread_id)
-    return {'image_evidence':images,'activation':activation(),'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
+    from app import shipment_channel
+    activation,shipment=await asyncio.gather(asyncio.to_thread(lookup,store(),view,email),
+        asyncio.to_thread(shipment_channel.lookup,store(),view,email))
+    if shipment.get('status')=='found':
+        # Staff can change or explicitly clear the channel while the report is running.
+        fresh_profile=store().customer(email)
+        if fresh_profile['revision']!=profile['revision']:
+            profile=fresh_profile
+            profile['product_summary'],profile['ambiguous_fields'],profile['product_summary_sources']=product_summary(view,email,inquiry,profile,store().mailbox,True)
+            profile['summary_scope']='current_inquiry'
+    if shipment.get('serial_number') and (shipment['serial_number']!=profile['product_summary'].get('serial_number')
+            or shipment.get('message_id')!=inquiry.get('latest_message_id')):
+        shipment=shipment_channel.result('unavailable','changed')
+    shipment_channel.supplement(profile,inquiry,thread_id,shipment)
+    if activation.get('serial_number') and (activation['serial_number']!=profile['product_summary'].get('serial_number')
+            or activation.get('message_id')!=inquiry.get('latest_message_id')):
+        activation=lookup_status('unavailable','changed')
+    response={'image_evidence':images,'shipment_channel':shipment,'activation':activation,'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
+    # scoped_view has already verified each turn belongs to this customer.
+    from app.email_parser import is_website_support_form
+    latest = scoped['turns'][-1] if scoped['turns'] else {}
+    sender = latest.get('sender') or latest.get('from','')
+    if latest.get('id') and latest['id'] == inquiry.get('latest_message_id') and is_website_support_form({'from':sender,'subject':latest.get('subject','')}):
+        response['form_sender'] = sender
+    return response
 
 
 class ERPRefresh(BaseModel):
@@ -553,7 +579,11 @@ async def put_customer(thread_id:str,payload:CustomerEdit,request:Request):
         raise HTTPException(422,detail='资料字段过长或无效。')
     from app.customer_profiles import manual_save
     s=store();result=conflict(manual_save,s,email,payload.fields,payload.purchases,payload.revision,request.state.actor['name'],thread_id,payload.inquiry.model_dump() if payload.inquiry else None,payload.inquiry_revision);s.audit(actor(request),'customer_confirmed',email)
-    return result
+    from app.company_device_lookup import lookup
+    from app import shipment_channel
+    activation,shipment=await asyncio.gather(asyncio.to_thread(lookup,s,view,email),
+        asyncio.to_thread(shipment_channel.lookup,s,view,email))
+    return {**result,'activation':activation,'shipment_channel':shipment}
 
 
 @router.post('/threads/{thread_id}/customer-profile/extract')

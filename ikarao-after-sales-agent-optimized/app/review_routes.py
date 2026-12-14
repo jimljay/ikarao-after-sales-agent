@@ -26,8 +26,8 @@ from app.workbench_users import UserStore, AccountError
 logger = logging.getLogger('ikarao.review')
 router = APIRouter()
 COOKIE = 'ikarao_workbench'
-_profile_owner = None
-_profile_checked = 0.0
+_verified_readers = {}
+_identity_reads = {}
 _read_cache = {}
 
 _selected_jobs = set()
@@ -141,22 +141,40 @@ async def writer():
         yield
 
 
+async def reader_identity(main):
+    """Share a read-only identity check for the same credential and mailbox."""
+    key = main.get_gmail_client(), main.get_settings().support_email
+    if _verified_readers.get(key, 0) > time.monotonic():
+        return {'emailAddress': key[1]}
+    flight = asyncio.get_running_loop(), key
+    task = _identity_reads.get(flight)
+    if task is None:
+        async def verify():
+            try:
+                profile = await main.verify_mailbox()
+                if len(_verified_readers) >= 32:
+                    _verified_readers.pop(min(_verified_readers, key=_verified_readers.get))
+                _verified_readers[key] = time.monotonic() + 60
+                return profile
+            finally:
+                _identity_reads.pop(flight, None)
+        task = _identity_reads[flight] = asyncio.create_task(verify())
+        task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+    return await asyncio.shield(task)
+
+
 async def gmail(method, *args):
-    global _profile_owner, _profile_checked
     main = services()
     try:
-        owner = (main.get_gmail_client(), main.get_settings().support_email)
         # Cache identity only for reads. All mutation/prepare/send paths and
         # generation recheck the real profile; draft/conversation revisions
         # used for sending are never served from this cache.
         read_only = method in ('list_review_drafts', 'read_review_draft', 'search_review_threads', 'read_review_thread', 'get_profile', 'list_workbench_threads', 'find_workbench_draft', 'read_workbench_attachment', 'read_archived_thread', 'search_customer_threads')
-        if not read_only or _profile_owner != owner or time.monotonic() - _profile_checked > 60:
-            profile = await main.verify_mailbox()
-            _profile_owner, _profile_checked = owner, time.monotonic()
-            if method == 'get_profile':
-                return profile
-        elif method == 'get_profile':
-            return {'emailAddress': owner[1]}
+        profile = await reader_identity(main) if read_only else await main.verify_mailbox()
+        if method == 'get_profile':
+            from app import mailboxes
+            await asyncio.to_thread(mailboxes.recheck)
+            return profile
         return await main.gmail_call(method, *args)
     except AttachmentError as exc:
         raise HTTPException(exc.status_code, detail=str(exc)) from None
@@ -174,7 +192,9 @@ async def gmail(method, *args):
                 quota_reason=any(e.get('reason') in {'rateLimitExceeded','userRateLimitExceeded','quotaExceeded'} for e in errors)
             except (ValueError,TypeError,AttributeError):pass
         if code==429 or (code==403 and (quota_reason or any(word in str(exc) for word in ('rateLimitExceeded','userRateLimitExceeded','quotaExceeded')))):
-            raise HTTPException(429,detail='Gmail 暂时限流，请稍后重试；原草稿未修改。',headers={'Retry-After':'60'}) from None
+            from app import gmail_quota
+            delay = await asyncio.to_thread(gmail_quota.remaining)
+            raise HTTPException(429,detail='Gmail 暂时限流，请稍后重试；原草稿未修改。',headers={'Retry-After':str(delay or gmail_quota.retry_after(exc) or 60)}) from None
         if code == 404:
             raise HTTPException(404, detail='邮件或草稿已不存在，请刷新列表。')
         logger.warning('Workbench Gmail operation failed (%s)', type(exc).__name__)
@@ -238,8 +258,21 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
     # A historical operator choice describes that draft. A new reply selection
     # follows its own target; final send review uses the saved draft's provenance.
     language=requested_language
-    if language=='auto' and (explicit_preview or value.get('new_mail')):
+    if language=='auto' and value.get('new_mail'):
         language=knowledge.get('requested_language','auto')
+    elif language=='auto' and replacement is None and knowledge.get('requested_language') not in ('auto','',None):
+        # A draft id can survive an external Gmail edit. Reuse an explicit choice
+        # only for the exact committed text and parent; never for a later rewrite.
+        committed=next((e['data'] for e in (record or {}).get('events',[])
+                        if e.get('draft_id')==value['id'] and e.get('action') in ('generated','edited')), {})
+        from app.mail_display import DEFAULT_SIGNOFF, without_footer
+        def comparable(text, signature):
+            return without_footer((text or '').replace('\r\n','\n').strip(), signature).strip()
+        saved=comparable(committed.get('after') or committed.get('draft_reply'),DEFAULT_SIGNOFF)
+        actual=comparable(value.get('body'),value.get('managed_signature',DEFAULT_SIGNOFF))
+        if (saved and committed.get('parent_message_id')==score_message(value)
+                and (saved==actual or committed.get('after') and committed['after']==value.get('body'))):
+            language=knowledge['requested_language']
     generation=knowledge.get('attachment_readings',reading)
     latest=generation
     if generation or any(t.get('attachments') for t in value.get('turns',[])):
@@ -264,7 +297,8 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
     from app.image_evidence import aggregate
     display['image_evidence']=aggregate(generation,tid=value['thread_id'])
     display['editor_body']=editor_body({**display,'reply_body':original_author})
-    if display.get('managed_signature') and not explicit_preview:
+    # Evaluate the actual editable Gmail text even if an external save dropped all app headers.
+    if not explicit_preview and (not display.get('new_mail') or display.get('managed_signature')):
         display.update(review_quality({**value,'body':display['editor_body'],'quote_chars':0,'managed_footer':''},language))
     display.pop('managed_signature',None)
     if display.get('stale'):
@@ -277,7 +311,7 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
         from app.mail_sync import archive_path
         mailbox=services().get_settings().support_email
         current=await asyncio.to_thread(local_rating,archive_path(),mailbox,value['thread_id'],mid)
-        if current is None and (display.get('support_plan') or {}).get('priority_version')!=2 and value.get('turns'):
+        if current is None and value.get('turns'):
             source=await asyncio.to_thread(projection,value,dict(reply_state='pending',latest_customer_message_id=mid),mailbox)
             current=fields(source,mid)
         if current:
@@ -695,7 +729,12 @@ def compose_edit(previous,payload,request):
         options['signature']=signature(request.state.actor['id'],payload.signature_revision)
         if options['signature'].strip() and body.strip()==options['signature'].strip():
             raise HTTPException(422,detail='请填写邮件正文，不能只有个人签名。')
-        body=join_signature(body,options['signature'])
+        from app.reply_format import signed_reply
+        if not previous.get('new_mail') and signed_reply(body):
+            # Keep the author's complete closing in the editable text on reopen.
+            options['signature']=''
+        else:
+            body=join_signature(body,options['signature'])
     options['quote_chars']=len(quote)
     body = with_attachment_links(body,options['footer']) + quote
     if len(body)>200000:raise HTTPException(422,detail='完整草稿过长，请在 Gmail 中编辑。')
@@ -781,16 +820,21 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
                                result['draft_reply'], count=1, flags=re.S)
         if customer_body.lstrip().startswith('[INTERNAL NOTE') or not customer_body.strip():
             raise HTTPException(502, detail='回复含有未能分离的内部备注，请人工处理。原草稿未修改。')
-        from app.mail_display import generated_reply_body, initial_reply_body
-        customer_body=generated_reply_body(customer_body)
+        from app.mail_display import initial_reply_body
+        from app.reply_format import generated_content, format_reply
+        content = generated_content(customer_body)
         from app.reply_quality import target_language
-        if draft_readiness_error(customer_body,target_language(ctx.get('turns',[]),payload.reply_language)):
+        language = target_language(ctx.get('turns', []), payload.reply_language)
+        problem=draft_readiness_error(content, language)
+        if problem in ('reply_language_unverified','internal_chinese_in_customer_reply'):
+            raise HTTPException(502,detail='回复语言核对未通过，请检查目标语言。原草稿未修改。')
+        if problem:
             raise HTTPException(502, detail='模型只生成了简短备注、签名或混入内部文字，未将其作为完成的草稿保存。请重试。')
         from app.mail_display import closing_from_signature, existing_closing
         prior_body=await asyncio.to_thread(editable_draft_body,before)
         old_template=closing_from_signature(before.get('saved_signature',''))
-        editor_body=customer_body
-        customer_body=initial_reply_body(customer_body,existing_closing(prior_body,old_template))
+        editor_body = format_reply(content, ctx, language)
+        customer_body = initial_reply_body(editor_body, existing_closing(prior_body, old_template))
         await stage(request,'正在核对期间是否有新来信')
         fresh = await gmail('read_review_draft', draft_id)
         if fresh['revision'] != before['revision'] or fresh['thread_revision'] != before['thread_revision']:
@@ -1179,11 +1223,62 @@ async def download_export(key:str,request:Request):
     return status(key,request.state.actor['id'],services().get_settings().support_email.lower(),download=True)
 
 
+_thread_fills = {}
+
+
+async def fill_mirror(mirror, thread_id, *, include_state=False):
+    """Share a cold read across detail, profile and prepare without caching write authority."""
+    from app import mailboxes
+    key=(asyncio.get_running_loop(), mirror.mailbox, mirror.path, thread_id)
+    async def fetch():
+        existing=await asyncio.to_thread(mirror.get,thread_id)
+        if existing is not None:return existing
+        client=services().get_gmail_client()
+        method='read_archived_thread' if callable(getattr(client,'read_archived_thread',None)) else 'read_review_thread'
+        return await gmail(method,thread_id)
+    task=_thread_fills.get(key)
+    if task is None:
+        task=asyncio.create_task(fetch())
+        _thread_fills[key]=task
+        def clear(done):
+            if _thread_fills.get(key) is done:_thread_fills.pop(key,None)
+            if not done.cancelled():done.exception()
+        task.add_done_callback(clear)
+    fetched=await asyncio.shield(task)
+    value=await asyncio.to_thread(mirror.get,thread_id,include_state=include_state)
+    await asyncio.to_thread(mailboxes.recheck)
+    return value or fetched
+
+
+async def _attachment_value(thread_id, message_id, index):
+    from app import mailboxes
+    from app.review_attachments import local_attachment
+    await asyncio.to_thread(mailboxes.recheck)
+    mailbox=services().get_settings().support_email
+    try:
+        value=await asyncio.to_thread(local_attachment,mailbox,thread_id,message_id,index)
+    except AttachmentError as exc:
+        raise HTTPException(exc.status_code,detail=str(exc)) from None
+    if value is None:
+        value=await gmail('read_workbench_attachment',thread_id,message_id,index)
+    await asyncio.to_thread(mailboxes.recheck)
+    return value
+
+
 @api.get('/threads/{thread_id}/messages/{message_id}/attachments/{index}')
-async def attachment(thread_id: str, message_id: str, index: int, inline_video: bool=False):
+async def attachment(thread_id: str, message_id: str, index: int, inline_video: bool=False, request: Request=None):
     if len(thread_id) > 128 or len(message_id) > 128 or index < 0:
         raise HTTPException(422, detail='无效附件请求。')
-    value = await gmail('read_workbench_attachment', thread_id, message_id, index)
+    if inline_video and request is not None:
+        from app import mailboxes, video_preview
+        await asyncio.to_thread(mailboxes.recheck)
+        binding = mailboxes.current.get()
+        key = (binding.box['id'] if binding else 'default', services().get_settings().support_email,
+               thread_id, message_id, index)
+        data, mime, etag = await video_preview.source(key, lambda: _attachment_value(thread_id, message_id, index))
+        await asyncio.to_thread(mailboxes.recheck)
+        return video_preview.media_response(data, mime, etag, request)
+    value = await _attachment_value(thread_id,message_id,index)
     filename = re.sub(r'[\x00-\x1f\x7f/\\]', '_', value['filename'])[:180] or 'attachment'
     safe_video=inline_video and value['mime_type'] in {'video/mp4','video/quicktime','video/webm'}
     mime = value['mime_type'] if value['mime_type'] in IMAGE_TYPES or safe_video else 'application/octet-stream'
@@ -1199,9 +1294,11 @@ async def attachment(thread_id: str, message_id: str, index: int, inline_video: 
 async def attachment_preview(thread_id: str, message_id: str, index: int, page: int | None = Query(None,ge=0)):
     from app.document_reading import preview, DocumentError
     if len(thread_id)>128 or len(message_id)>128 or index<0:raise HTTPException(422,detail='无效附件请求。')
-    value=await gmail('read_workbench_attachment',thread_id,message_id,index)
+    value=await _attachment_value(thread_id,message_id,index)
     if value['mime_type'] in {'video/mp4','video/quicktime','video/webm'}:
         return {'kind':'video','filename':value['filename'],'url':f'/review/threads/{quote(thread_id,safe="")}/messages/{quote(message_id,safe="")}/attachments/{index}?inline_video=true'}
+    if page is None and value['mime_type'] in IMAGE_TYPES:
+        return {'kind':'image','filename':value['filename']}
     try:
         result=await asyncio.to_thread(preview,value['data'],value['filename'],value['mime_type'],page)
     except DocumentError as exc:raise HTTPException(409,detail=str(exc)) from None
@@ -1241,11 +1338,11 @@ async def _read_current_draft(tid,parent,mid,hint):
     return found
 
 
-def draft_lookup(tid,parent,mid,hint):
-    key=(asyncio.get_running_loop(),services().get_gmail_client(),services().get_settings().support_email,tid,parent,mid)
+def shared_draft_read(operation,identity,reader,*args):
+    key=(asyncio.get_running_loop(),services().get_gmail_client(),services().get_settings().support_email,operation,*identity)
     task=_draft_reads.get(key)
     if not task or task.done():
-        task=asyncio.create_task(_read_current_draft(tid,parent,mid,hint))
+        task=asyncio.create_task(reader(*args))
         _draft_reads[key]=task
         def clear(done):
             if _draft_reads.get(key) is done:_draft_reads.pop(key,None)
@@ -1254,12 +1351,15 @@ def draft_lookup(tid,parent,mid,hint):
     return task
 
 
-@api.get('/threads/{thread_id}/verified-draft')
-async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_length=256)):
+def draft_lookup(tid,parent,mid,hint):
+    return shared_draft_read('lookup',(tid,parent,mid),_read_current_draft,tid,parent,mid,hint)
+
+
+async def verify_current_snapshot(thread_id,message_id):
     from app.mail_sync import store
     from app.mail_disposition import active
     mirror=store()
-    view=await asyncio.to_thread(mirror.get,thread_id) or await gmail('read_review_thread',thread_id)
+    view=await asyncio.to_thread(mirror.get,thread_id) or await fill_mirror(mirror,thread_id)
     parent=view.get('latest_rfc_id')
     if not parent or score_message(view)!=message_id:
         raise HTTPException(409,detail='来信已有变化，请刷新。')
@@ -1272,8 +1372,21 @@ async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_len
     if not found:
         if hint:await asyncio.to_thread(archive().forget_hint,thread_id,message_id,hint['draft_id'])
         return {'status':'missing'}
-    saved=await draft_details(found)
-    if saved.get('legacy_machine_placeholder') and not saved.get('reply_body'):return {'status':'missing'}
+    return {'status':'found','raw':found,'hint':hint}
+
+
+@api.get('/threads/{thread_id}/verified-draft')
+async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_length=256)):
+    from app import mailboxes
+    result=await asyncio.shield(shared_draft_read('verify',(thread_id,message_id),
+                               verify_current_snapshot,thread_id,message_id))
+    await asyncio.to_thread(mailboxes.recheck)
+    if result['status']!='found':return result
+    saved=await draft_details(result['raw'])
+    if saved.get('legacy_machine_placeholder') and not saved.get('reply_body'):
+        hint=result['hint']
+        if hint:await asyncio.to_thread(archive().forget_hint,thread_id,message_id,hint['draft_id'])
+        return {'status':'missing'}
     return {'status':'ready','draft':saved}
 
 
@@ -1309,8 +1422,10 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
         return local.get(thread_id,include_state=True) if selected_id else local.get(thread_id)
     view = None if manual_generate else await asyncio.to_thread(local_view)
     from_gmail=view is None
-    if from_gmail:
+    if manual_generate:
         view=await gmail('read_review_thread',thread_id)
+    elif from_gmail:
+        view=await fill_mirror(local,thread_id,include_state=bool(selected_id))
     def ignored(snapshot):
         return {'status':'no_reply','thread':snapshot,'disposition':snapshot['disposition'],'job_id':None}
     def check_selection(snapshot):
@@ -1376,6 +1491,14 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
     preparing={'status':'preparing','thread':view,'provisional':first,'job_id':None}
     # Bound the lookup so a slow Gmail read cannot hold the composer.
     hint=await asyncio.to_thread(archive().draft_hint,thread_id,turns[-1]['id'])
+    if hint and not manual_generate:
+        if blocked:=await asyncio.to_thread(current_disposition):
+            return blocked
+        from app import gmail_quota
+        delay=await asyncio.to_thread(gmail_quota.remaining)
+        first.update(hint,**review_quality({'turns':turns, 'body':hint['body']},payload.reply_language))
+        return {'status':'preparing','thread':view,'provisional':first,'job_id':None,
+                'verification_required':True,'verification_retry_after':delay}
     lookup=draft_lookup(thread_id,parent,turns[-1]['id'],hint)
     done,_=await asyncio.wait({lookup},timeout=.85)
     if done and not lookup.exception() and (existing:=lookup.result()):
@@ -1387,10 +1510,6 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
         raise lookup.exception()
     if blocked:=await asyncio.to_thread(current_disposition):
         return blocked
-    if not done and hint and not manual_generate:
-        from app.reply_quality import mismatched_generated_language
-        first.update(hint,language_mismatch=mismatched_generated_language(hint['body'],first['language']))
-        return {**preparing,'verification_required':True}
     if manual_generate:
         main.require_llm()
         if not main.get_settings().worker_enabled:
@@ -1469,15 +1588,14 @@ async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=
         from app.workbench_channels import attributes
         value=await asyncio.to_thread(mirror.get,thread_id,include_state=True)
         if value is None:
-            value=await gmail('read_review_thread',thread_id)
+            value=await fill_mirror(mirror,thread_id,include_state=True)
         selected=select(with_display_fields(value),mirror.mailbox,thread_id,message_id)
         binding=current.get()
         await asyncio.to_thread(recheck)
         return {**selected,**attributes(selected),'mailbox_id':binding.box['id'] if binding else 'default'}
     value=await asyncio.to_thread(mirror.get,thread_id)
     if not value:
-        fetched=await gmail('read_archived_thread',thread_id)
-        value=await asyncio.to_thread(mirror.get,thread_id) or fetched
+        value=await fill_mirror(mirror,thread_id)
     from app.workbench_channels import attributes
     return {**with_display_fields(value),**attributes(value)}
 

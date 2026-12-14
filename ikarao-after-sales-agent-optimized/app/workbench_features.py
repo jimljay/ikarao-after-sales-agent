@@ -398,15 +398,44 @@ _CUSTOMER_PHONE = re.compile(
     r'\s*(?:[:：]|\bis\b)\s*(\+?[\d(][\d .()\-]{5,}\d)',re.I)
 
 
+_PHONE_VALUE=r'(\+?[\d(][\d \t.\-()‐‑–]{5,27}\d)(?![\w-])'
+_CALLBACK=re.compile(r'(?:\b(?:call|reach|contact|phone|text)\s+(?:me|us)(?:\s+(?:back|directly))?(?:\s+(?:at|on))?'
+                     r'|\b(?:my|our)\s+(?:callback|call[- ]?back|mobile|cell|contact|phone)\s+number(?:\s+is)?'
+                     r'|(?:请)?(?:致电我|打给我|联系我|给我回电)(?:的号码是|的电话是)?)[\t :：]*'+_PHONE_VALUE,re.I)
+_RECIPIENT=re.compile(r"\b(?:recipient|consignee|ship to|deliver to|(?:shipping|delivery) address|my (?:son|daughter|friend|wife|husband)(?:['’]s)? (?:address|details|phone|number))\b|收件人|收货人|送货地址",re.I)
+_ORDER_ID=re.compile(r'\b\d{3}-\d{7}-\d{7}\b|\bIKA\d{3,12}\b',re.I)
+_ORDER_HEADER=re.compile(r'\border(?:\s+(?:return\s+request|confirmation|number|no\.?|id))?[\t #＃:：-]*'
+                         r'(?:IKA\d{3,12}|\d{3}-\d{7}-\d{7})\b|订单(?:号|编号)?[\t #＃:：-]*(?:IKA\d{3,12}|\d{3}-\d{7}-\d{7})\b',re.I)
+
+
+def consult_order_header(subject,body):
+    ids={m[0].upper() for m in _ORDER_ID.finditer(subject)}
+    if len(ids)!=1 or not _ORDER_HEADER.search(subject):
+        return ''
+    if re.search(r"(?i)\b(?:(?:different|another|unrelated|wrong) (?:order|purchase|device)|new (?:topic|question)|not (?:my|our) order)\b|另一(?:个订单|单)|新问题|并非我的订单",body):
+        return ''
+    authored_ids={m[0].upper() for m in _ORDER_ID.finditer(body)}
+    return subject if not authored_ids or authored_ids==ids else ''
+
+
 def _customer_contact(text,match):
+    if not 7<=len(re.sub(r'\D','',match[1]))<=15 or _ORDER_ID.fullmatch(match[1]):
+        return False
     prefix=text[text.rfind('\n',0,match.start())+1:match.start()].strip()
+    if prefix.startswith('>'):return False
+    if match.re is _CALLBACK:
+        return not re.search(r"(?i)\b(?:do not|don['’]t|never|cannot|can['’]t|unable to)\s*$|不要$",prefix)
+    # Address forms often leave a blank line between the recipient and telephone.
+    preceding=text[max(0,match.start()-400):match.start()]
+    block='\n'.join(preceding.splitlines()[-8:])
+    if _RECIPIENT.search(block) and not re.search(r'(?i)\b(?:my|our|my personal)\s*$',prefix):
+        return False
     if not prefix:
         previous=text[max(0,match.start()-120):match.start()].rstrip().split('\n')[-1].strip()
         if re.search(r'(?i)^(?:(?:amazon|ikarao|shopify) )?(?:support|merchant|seller|customer (?:service|support)|contact us|hotline|客服|商家)[:： ]*$',previous):return False
     prefix=re.split(r'[.!?。！？;；]',prefix)[-1].strip()
     if re.search(r'(?i)\b(?:support|customer service|merchant|seller|store|contact us|hotline|office|fax|carrier|amazon|shopify|ikarao|service|company)\b|商家|客服|卖家',prefix):
         return False
-    if not 7<=len(re.sub(r'\D','',match[1]))<=15 or re.fullmatch(r'\d{3}-\d{7}-\d{7}',match[1]):return False
     return not prefix or bool(re.search(r'(?i)\b(?:my|our|contact|personal|customer|buyer|shipping)\s*$',prefix)
                               or re.search(r'(?:^|[.,;，。；:：])\s*$',prefix)
                               or re.search(r'(?:我的|本人|联系)$',prefix))
@@ -422,7 +451,7 @@ def extract_candidates(view):
     """Conservative facts with message and (when unambiguous) order provenance."""
     result=[];seen=set()
     patterns={
-        'order_number':r'\b\d{3}-\d{7}-\d{7}\b|\bIKA\d{3,12}\b',
+        'order_number':_ORDER_ID,
         'serial_number':r'(?:serial\s*(?:number|no\.?|#)?|\bS\s*/?\s*N|序列[号號])\s*[:：#]?\s*(?:is\s+)?([A-Z0-9][A-Z0-9-]{4,50})',
         'phone':_CUSTOMER_PHONE,
         'address':r'(?:shipping\s*address|delivery\s*address|address)\s*[:：]\s*([^\n]{8,250})',
@@ -435,8 +464,10 @@ def extract_candidates(view):
         from app.email_parser import customer_evidence_body
         body=customer_evidence_body(t.get('body',''))
         forwarded=body.find('[Customer-provided forwarded receipt;')
-        text=body+'\n'+t.get('subject','')
-        order_matches=[m for m in re.finditer(patterns['order_number'],text,re.I) if _order_token(text,m)]
+        text=body+'\n'+(t.get('subject') or t.get('profile_order_subject') or '')
+        order_matches=[m for m in _ORDER_ID.finditer(text) if _order_token(text,m)]
+        if 'profile_order_subject' in t:
+            order_matches=[m for m in order_matches if m.start()<len(body) or t['profile_order_subject']]
         order_values={m.group().upper() for m in order_matches}
         model_matches=list(re.finditer(patterns['product'],body,re.I))
         # An English word after “S/N” (e.g. “S/N attached”) is not a label
@@ -458,7 +489,7 @@ def extract_candidates(view):
             if field=='serial_number':matches=serial_matches
             elif field=='order_number':matches=order_matches
             elif field=='channel':matches=sorted([*pattern.finditer(body),*_AMAZON_ORDER.finditer(body)],key=lambda m:m.start())
-            elif field=='phone':matches=pattern.finditer(body)
+            elif field=='phone':matches=sorted([*pattern.finditer(body),*_CALLBACK.finditer(body)],key=lambda m:m.start())
             else:matches=re.finditer(pattern,body if field=='product' else text,re.I)
             for m in matches:
                 is_forwarded=forwarded>=0 and forwarded<=m.start()<len(body)
@@ -504,7 +535,8 @@ def extract_candidates(view):
                                'thread_id':view.get('thread_id',''),'date':t.get('date',''),'status':'待确认',
                                **({'purchase_order':order} if order else {}),
                                **({'explicit_order_channel':True} if m.re is _AMAZON_ORDER else {}),
-                               'method':'customer_subject' if field=='serial_number' and m.start()>len(body) else 'forwarded_receipt' if is_forwarded else 'attachment_ocr' if t.get('profile_file') else 'customer_mail',
+                               **({'contact_role':'callback'} if m.re is _CALLBACK else {}),
+                               'method':'customer_subject' if field in ('serial_number','order_number') and m.start()>len(body) else 'forwarded_receipt' if is_forwarded else 'attachment_ocr' if t.get('profile_file') else 'customer_mail',
                                'verification':'customer_provided',
                                **({'product_role':product_role} if field=='product' else {}),
                                **({'device_serial':device_serial} if device_serial else {}),

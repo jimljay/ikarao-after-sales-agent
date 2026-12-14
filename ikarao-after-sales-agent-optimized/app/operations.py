@@ -293,6 +293,16 @@ class OperationsStore:
             return old, True
         return self._atomic("job:" + job_id, update)
 
+    def defer_quota(self, job_id, owner, delay):
+        def update(old):
+            if not old or old['owner'] != owner or old['status'] != 'running':
+                return None, None
+            old.update(status='queued', owner='', lease_until=0, attempts=max(0, old['attempts']-1),
+                       error={'code':'gmail_rate_limited'}, available_at=time.time()+max(1, delay),
+                       updated_at=time.time())
+            return old, None
+        self._atomic('job:'+job_id, update)
+
     def fail(self, job_id: str, owner: str, error: dict, max_attempts: int) -> None:
         def update(old):
             if not old or old["owner"] != owner or old["status"] != "running":

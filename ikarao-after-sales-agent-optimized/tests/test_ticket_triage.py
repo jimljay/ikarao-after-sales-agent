@@ -1,0 +1,131 @@
+"""Synthetic mirror → structured provider → normal score, with no mail transport."""
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from app import ticket_triage as tt, ticket_triage_worker as worker
+from app.mail_archive import MailArchive
+from app.mail_priority import fields
+from test_inbox_priority_language_v3 import msg, BOX, START, HOUR
+
+class Model:
+    def __init__(self,reply):
+        self.reply=reply
+        self.inputs=[]
+    async def generate_with_tools(self,**kw):
+        assert kw['tools']==kw['attachments']==[]
+        rows=json.loads(kw['user_prompt'])
+        self.inputs.append(rows)
+        return SimpleNamespace(raw_text=json.dumps(self.reply(rows)))
+
+def returns(rows):
+    return {k:{'value':v,'quote':rows[ix]['text'].split('\n')[0],'turn':ix}
+            for k,v,ix in [('goal','decide_keep_or_return',len(rows)-1),
+                           ('impact','return_decision_pending',len(rows)-1),
+                           ('fact','ordered_vs_received',0)]}
+
+class TicketTriage(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store=MailArchive(str(Path(tmp.name)/'archive.db'),BOX)
+        self.settings=SimpleNamespace(llm_api_key='synthetic',llm_model='fixture')
+        self.provider=Model(returns)
+    def save(self,*turns,store=None,tid='t'):
+        store=store or self.store
+        view={'thread_id':tid,'subject':'Re: Order','turns':list(turns)}
+        s={'latest_customer_message_id':turns[-1]['id'],'reply_state':'pending'}
+        store.save(view,s,[])
+    def summary(self):
+        with self.store.connection() as db:
+            return json.loads(db.execute('select summary from mail_threads where mailbox=? and id=?',(BOX,'t')).fetchone()[0])
+    def run_worker(self):
+        return asyncio.run(worker.process(self.store,self.settings,self.provider))
+    def test_semantic_decision_changes_rating_and_survives_repeat_sync(self):
+        a=msg('I bought the larger model. The carton carries a different name.')
+        b=msg('Which one did you receive?',.12,'support')
+        c=msg('Votre réponse déterminera si je le garde ou si je vous le renvoie.',.25)
+        self.save(a,b,c)
+        self.assertEqual(fields(self.summary(),c['id'],START+HOUR)['business_priority'],2)
+        def indirect(rows):
+            evidence=returns(rows)
+            evidence['goal']['value']='ask_information'
+            return evidence
+        self.provider=Model(indirect)
+        self.assertTrue(self.run_worker())
+        s=self.summary()
+        self.assertEqual(s['ticket_triage']['evidence']['fact']['message_id'],a['id'])
+        self.assertNotIn('carton', json.dumps(s['ticket_triage']))
+        self.assertEqual(fields(s,c['id'],START+HOUR)['business_priority'],4)
+        self.assertEqual(fields(s,c['id'],START+HOUR)['priority_reason'],'')
+        from app.mail_archive import _listed_summary
+        listed=_listed_summary(json.dumps(s),rating_at=(c['id'],START+HOUR))
+        self.assertEqual(listed['business_priority'],4)
+        self.assertNotIn('ticket_triage',listed)
+        self.assertNotIn('triage_input_hash',listed)
+        self.assertEqual(fields(s,c['id'],START+100*HOUR)['business_priority'],5)
+        self.save(a,b,c)
+        self.assertFalse(self.run_worker())
+        self.assertEqual(self.summary()['ticket_triage']['kind'],'return_decision')
+    def test_changed_message_and_mailbox_isolation(self):
+        a=msg('Compare our models please.')
+        self.save(a)
+        tid,_,mark=worker.claim(self.store,0)
+        b=msg('Thanks, everything is resolved.',2)
+        self.save(a,b)
+        self.assertFalse(worker.finish(self.store,tid,mark,{'kind':'return_decision'}))
+        newstore=MailArchive(self.store.path,'second@example.test')
+        self.save(a,store=newstore)
+        self.assertEqual(fields(self.summary(),b['id'],START+100*HOUR)['business_priority'],1)
+        self.assertTrue(worker.claim(newstore,0))
+    def test_bad_evidence_is_bounded_and_preserves_score(self):
+        m=msg('Which cable can I use?')
+        self.save(m)
+        self.provider=Model(lambda rows:{k:{'value':v,'turn':0,'quote':'No such words'} for k,v in
+                                         [('goal','decide_keep_or_return'),('fact','ordered_vs_received'),('impact','return_decision_pending')]})
+        for i in range(3):
+            self.run_worker()
+            with self.store.connection() as db:
+                db.execute("update mail_threads set summary=json_set(summary,'$.ticket_triage.next',0)")
+        self.assertFalse(self.run_worker())
+        self.assertEqual(len(self.provider.inputs),3)
+        self.assertEqual(self.summary()['ticket_triage']['status'],'exhausted')
+        self.assertEqual(fields(self.summary(),m['id'],START)['business_priority'],2)
+    def test_product_difference_needs_actual_item_and_pending_decision(self):
+        for report,expected in [
+                ('I opened the package. The label reads Base.', 'return_decision'),
+                ('If the package says Base what would it mean?', ''),
+                ('I want to compare the two models online.', '')]:
+            rows=[{'role':'customer','turn':0,'text':report},
+                  {'role':'customer','turn':1,'text':'I will decide whether to send it back after your answer.'}]
+            raw=returns(rows)
+            raw['goal']['value']='ask_information'
+            raw['fact']['value']='product_difference'
+            self.assertEqual(tt.classification(tt.verified(json.dumps(raw),rows)),expected)
+    def test_general_return_information_is_not_a_pending_decision(self):
+        for event,impact in [('ordered_vs_received','information_only'),('unknown','return_decision_pending')]:
+            self.assertEqual(tt.classification({k:{'value':v} for k,v in
+                [('goal','ask_information'),('fact',event),('impact',impact)]}),'')
+    def test_quoted_text_and_unrelated_customer_excluded(self):
+        a=msg('confidential first customer notes');a['sender']='another@example.test'
+        b=msg('Which edition is suitable?\n\nOn Friday someone wrote:\n> confidential quoted notes',1)
+        self.save(a,b)
+        self.run_worker()
+        encoded=json.dumps(self.provider.inputs)
+        self.assertNotIn('confidential',encoded)
+        self.assertNotIn('another@example',encoded)
+    def test_duplicate_claim_and_manual_override(self):
+        m=msg('Original customer request')
+        self.save(m)
+        _,_,mark=worker.claim(self.store,100)
+        self.assertIsNone(worker.claim(self.store,110))
+        _,_,later=worker.claim(self.store,250)
+        self.assertFalse(worker.finish(self.store,'t',mark,{}))
+        with self.store.connection() as db:
+            db.execute("update mail_threads set summary=json_set(summary,'$.priority_override',json(?))",
+                       (json.dumps({'priority':2,'message_id':m['id'],'reason':'人工核对'}),))
+        self.assertTrue(worker.finish(self.store,'t',later,{**later,'status':'ready','kind':'return_decision'}))
+        self.assertEqual(fields(self.summary(),m['id'],START+100*HOUR)['priority_reason'],'人工核对')

@@ -138,6 +138,10 @@ async function openDraft(extra={}){
   // Video can be viewed in place, and filename markup remains escaped.
   handler=async()=>({kind:'video',filename:'<video>.mp4',url:'/review/uploads/example/video'});
   await run("openAttachment('upload','file1',0,document.getElementById('test-preview'))");
+  assert.equal(element('attachment-video').src,undefined);
+  element('attachment-video').play=()=>Promise.resolve();
+  element('attachment-video').load=()=>{};
+  element('attachment-play').onclick();
   assert.equal(element('attachment-video').src,'/review/uploads/example/video');
   assert.equal(element('attachment-name').textContent,'<video>.mp4');assert.equal(element('attachment-dialog').open,true);
   element('attachment-close').onclick();assert.equal(element('attachment-video').src,undefined);

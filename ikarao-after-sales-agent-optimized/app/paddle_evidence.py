@@ -1,0 +1,120 @@
+"""Bounded offline text/layout passes. Only typed, corroborated clues enter the normal projection."""
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+from app import document_worker, sn_device
+
+
+def enabled():
+    return bool(os.getenv('PADDLE_LOCAL_PYTHON') and os.getenv('PADDLE_LOCAL_MODELS'))
+
+
+def infer(data, branch):
+    python = os.environ['PADDLE_LOCAL_PYTHON']
+    models = os.environ['PADDLE_LOCAL_MODELS']
+    if not Path(python).is_absolute() or not Path(models).is_absolute() or len(data)>20*1024**2:
+        raise ValueError('local configuration or size')
+    command = [python, '-I', '-B', str(Path(__file__).with_name('paddle_local.py')), models, branch]
+    with document_worker.slot(), tempfile.TemporaryDirectory(prefix='paddle-local-') as work:
+        env = dict(HOME=work, TMPDIR=work, PATH=os.defpath, PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK='True',
+                   OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', HF_HUB_OFFLINE='1')
+        path = Path(work)/'result'
+        try:
+            document_worker.run(command, data, 65 if branch == 'pair' else 45, env, work)
+        except TimeoutError:
+            if branch != 'pair' or not path.is_file():
+                raise
+        if path.stat().st_size > 512*1024:
+            raise ValueError('output limit')
+        return json.loads(path.read_text(encoding='utf-8'))
+
+
+def identifiers(rows):
+    from app.image_evidence import INSTRUCTION, PATTERNS, _private, _valid
+    lines = []
+    scores = []
+    blocked = False
+    for value, score in rows:
+        for line in value.splitlines():
+            blocked |= _private(line)
+            if INSTRUCTION.search(line):
+                continue
+            lines.append(sn_device.normalize_label(line.strip()))
+            scores.append(score)
+    body = '\n'.join(lines)
+    output = {}
+    labels = r'(?:\bserial\s*(?:number|no\.?)|\bs\s*/?\s*n|序列[号號])\s*[:：#]?\s*'
+    for field, pattern in [('serial_number', labels + r'([A-Z0-9-]+)(?![\w-])'),
+                           *((k,PATTERNS[k]) for k in ('order_number','product','version','error_code','screen_text'))]:
+        for hit in re.finditer(pattern, body, re.I):
+            value = hit[1]
+            if not _valid(field, value):
+                continue
+            start = body.count('\n', 0, hit.start())
+            end = body.count('\n', 0, hit.end())
+            grade = min((v or 0 for v in scores[start:end+1]), default=0)
+            output[(field, value)] = grade
+    return output, blocked
+
+
+def combine(data, reading):
+    from app import image_evidence
+    passes = {}
+    statuses = {}
+    blocked = False
+    pair = None
+    if os.getenv('PADDLE_LOCAL_PAIR') == '1':
+        try:
+            pair = infer(data, 'pair')
+            if not isinstance(pair, dict):
+                pair = {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, TimeoutError):
+            pair = {}
+    for branch in ('text', 'layout'):
+        try:
+            rows = infer(data, branch) if pair is None else pair[branch]
+            passes[branch], sensitive = identifiers(rows)
+            blocked |= sensitive
+            statuses[branch] = 'read' if rows else 'empty'
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, TimeoutError):
+            statuses[branch] = 'unavailable'
+            passes[branch] = {}
+    reading = {**reading, 'paddle_passes':statuses}
+    text = reading.get('text', '')
+    native = {m[0] for m in sn_device.matches(text, complete=True)}
+    sn_scores = dict(reading.get('sn_scores', {}))
+    line_scores = dict(reading.get('line_scores', {}))
+    barcode=reading.get('unverified_code128')
+    serials = set(native)
+    if barcode:serials.add(barcode)
+    for field, value in sorted(set(passes['text']) | set(passes['layout'])):
+        score = passes['text'].get((field,value), 0)
+        agreed = (field,value) in passes['layout'] and .90 <= score <= 1
+        if field == 'serial_number':
+            serials.add(value)
+            if barcode==value and .90<=score<=1 and not reading.get('barcode_conflict'):
+                agreed=True
+        elif field not in ('order_number',) and not agreed:
+            continue
+        if not agreed and value in native:
+            continue
+        index = str(text.count('\n')+1 if text else 0)
+        label='' if field in ('screen_text','version') else image_evidence.LABELS[field]+': '
+        text += ('\n' if text else '') + label+value
+        line_scores[index] = score if agreed else 0
+        if field == 'serial_number':
+            sn_scores[index] = line_scores[index]
+            if agreed and barcode==value:
+                reading.update(verified_code128=value,barcode_line=int(index))
+                reading.pop('unverified_code128',None)
+    if len(serials)>1:
+        reading['serial_conflict'] = True
+        reading.pop('verified_code128',None)
+    if text and not reading.get('text'):
+        reading.update(kind='image',engine='paddle-local',status='read',confidence=None)
+        reading.pop('error', None)
+    return {**reading,'text':text,'sn_scores':sn_scores,'line_scores':line_scores,
+            'vision_blocked':blocked or reading.get('vision_blocked',False)}

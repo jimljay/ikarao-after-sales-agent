@@ -521,3 +521,25 @@ with ExitStack() as stack:
     assert page.locator('#draft-list .business-priority').all_text_contents()==['优先级 4/5']*4
     assert not errors,errors
     print('PASS Equal scores across four real mirror rows sort by deadline, uninterrupted wait, and missing deadline last')
+
+    cases={
+        'triage-return': 'I ordered a Shell S3 Pro. The box says Shell S3. Should I keep it or return it?',
+        'triage-compare': 'Before I buy, what is the difference between the Shell S3 and Shell S3 Pro?',
+        'triage-closed': 'Thank you, the issue is resolved.',
+    }
+    for tid,body in cases.items():
+        archive,view=fixture.seed(primary,tid,stamp)
+        view['turns'][0]['body']=body
+        archive.save(view,dict(latest_customer_message_id='incoming',reply_state='pending',
+                               subject=view['subject'],customer='customer@example.test'),[])
+    page.fill('#search','triage-')
+    until("!paging && rows.length===3 && rows.every(r=>r.thread_id.startsWith('triage-'))")
+    for index,(tid,score) in enumerate(zip(cases,(4,2,1))):
+        card=row(index)
+        assert card.get_attribute('data-id')==tid
+        assert card.locator('.business-priority').inner_text()==f'优先级 {score}/5'
+        result=pool.submit(actor.get,f'/review/threads/{tid}/priority',headers=fixture.h(primary),
+                           params={'message_id':'incoming'}).result()
+        assert result.status_code==200 and result.json()['business_priority']==score
+    assert not errors,errors
+    print('PASS Return decision, presale comparison and resolved issue show the expected scores in priority order')

@@ -29,6 +29,9 @@ class Upgrade(unittest.TestCase):
         self.fail=None
         self.unready=False
         self.commands=[]
+        self.candidate='sha256:'+'1'*64
+        self.probe_output='RECOGNITION_OK 1.8.0'
+        self.created_image=self.candidate
         for mock in [patch.object(u,'CURRENT',root/'current'),patch.object(u,'docker',self.docker),
                      patch.object(u,'protected_https'),patch.object(u,'probe',self.probe),
                      patch.object(u.time,'sleep'),patch.object(u.subprocess,'run',self.run_local),
@@ -38,6 +41,14 @@ class Upgrade(unittest.TestCase):
             self.addCleanup(mock.stop)
 
     def run_local(self,cmd,**kwargs):
+        if cmd[:2]==['docker','run'] and 'IKARAO_ISOLATED_GATE=1' in cmd:
+            self.assertEqual(cmd[cmd.index('--network')+1],'none')
+            self.assertIn('--read-only',cmd)
+            self.assertNotIn('--env-file',cmd)
+            self.assertNotIn('--mount',cmd)
+            self.assertIn(self.candidate,cmd)
+            self.assertIn('customer-profile',kwargs['input'])
+            return SimpleNamespace(stdout=self.probe_output,returncode=0)
         if cmd[0]=='tar' and '-czf' in cmd:(self.backup/'private-data.tar.gz').write_bytes(b'synthetic')
         return SimpleNamespace(returncode=0,stdout='',stderr='')
 
@@ -51,6 +62,7 @@ class Upgrade(unittest.TestCase):
             return next(r for r in self.rows.values() if name in (r['Id'],r['Name'].lstrip('/')))
         value=''
         if op=='ps':value=' '.join(k for k,r in self.rows.items() if args[0]=='-aq' or r['State']['Running'])
+        elif op=='image':value=self.candidate
         elif op=='inspect':value=json.dumps([lookup(a) for a in args])
         elif op=='stop':lookup(args[-1])['State']['Running']=False
         elif op=='start':lookup(args[-1])['State']['Running']=True
@@ -58,7 +70,7 @@ class Upgrade(unittest.TestCase):
         elif op=='update':lookup(args[-1])['HostConfig']['RestartPolicy']['Name']=args[0].split('=')[1]
         elif op=='create':
             new=copy.deepcopy(self.old)
-            new.update(Id='new',Name='/ikarao-agent')
+            new.update(Id='new',Name='/ikarao-agent',Image=self.created_image)
             new['Config']['Labels']=dict([args[args.index('--label')+1].split('=')])
             self.rows['new']=new
             value='new'
@@ -79,6 +91,20 @@ class Upgrade(unittest.TestCase):
     def lost(self,op):
         self.fail=op
         with self.assertRaises(subprocess.TimeoutExpired):u.upgrade()
+        self.check_restore()
+
+    def test_missing_gate_receipt_keeps_live_writer_and_skips_backup(self):
+        self.probe_output='PASS about'
+        with self.assertRaisesRegex(RuntimeError,'recognition gate'):
+            u.upgrade()
+        self.assertNotIn('stop',self.commands)
+        self.assertFalse(self.backup.exists())
+        self.assertTrue(self.old['State']['Running'])
+
+    def test_different_image_cannot_start_after_verification(self):
+        self.created_image='sha256:'+'2'*64
+        with self.assertRaisesRegex(RuntimeError,'image changed'):
+            u.upgrade()
         self.check_restore()
 
     def test_lost_stop(self):self.lost('stop')

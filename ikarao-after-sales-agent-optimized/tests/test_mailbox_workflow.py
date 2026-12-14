@@ -70,6 +70,7 @@ class TestSelectedPreparation(unittest.TestCase):
         self.ops.configure_auto_scan(main.get_settings().support_email,True,60,3,True)
         self.gmail.read_review_thread.return_value={**self.data,'latest_rfc_id':'<t1@example.com>',
             'turns':[{'id':'m-t1','sender':'customer@example.com','body':'Please help','is_support':False}]}
+        self.gmail.read_archived_thread.return_value=self.gmail.read_review_thread.return_value
         self.gmail.find_workbench_draft=MagicMock(return_value=None)
         self.gmail.list_workbench_threads=MagicMock(return_value={'threads':[{'id':'t1','reply_state':'pending'}],'next_page_token':''})
     def test_paused_scan_starts_selected_thread_without_filling_a_generic_reply(self):

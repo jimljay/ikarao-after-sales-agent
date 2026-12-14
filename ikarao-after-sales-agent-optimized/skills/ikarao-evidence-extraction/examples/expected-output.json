@@ -1,0 +1,313 @@
+{
+  "version": 1,
+  "scope": {
+    "mailbox": "demo-box",
+    "thread": "demo-thread",
+    "message": "m4"
+  },
+  "entities": [
+    {
+      "id": "client",
+      "type": "customer",
+      "fields": {
+        "customer_phone": {
+          "status": "cleared",
+          "value": null,
+          "evidence": [
+            {
+              "source": "earlier",
+              "message": "m1",
+              "kind": "body",
+              "value": "+1 202-555-0146",
+              "strength": "observed",
+              "start": 23,
+              "end": 38,
+              "location": ""
+            },
+            {
+              "source": "hidden-phone",
+              "message": "m4",
+              "kind": "manual",
+              "value": null,
+              "strength": "manual",
+              "start": null,
+              "end": null,
+              "location": "manual rev 8"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "purchase",
+      "type": "order",
+      "fields": {
+        "recipient_phone": {
+          "status": "observed",
+          "value": "+1 202-555-0118",
+          "evidence": [
+            {
+              "source": "form-ship",
+              "message": "m2",
+              "kind": "form",
+              "value": "+1 202-555-0118",
+              "strength": "observed",
+              "start": 6,
+              "end": 21,
+              "location": "verified form/recipient_phone"
+            }
+          ]
+        },
+        "order_number": {
+          "status": "verified",
+          "value": "IKA120345",
+          "evidence": [
+            {
+              "source": "orig-title",
+              "message": "m1",
+              "kind": "subject",
+              "value": "IKA120345",
+              "strength": "observed",
+              "start": 5,
+              "end": 14,
+              "location": ""
+            },
+            {
+              "source": "erp-order",
+              "message": "m2",
+              "kind": "lingxing",
+              "value": "IKA120345",
+              "strength": "verified",
+              "start": null,
+              "end": null,
+              "location": "matching store and order"
+            }
+          ]
+        },
+        "tracking_number": {
+          "status": "observed",
+          "value": "IKA908765",
+          "evidence": [
+            {
+              "source": "form-tracking",
+              "message": "m2",
+              "kind": "form",
+              "value": "IKA908765",
+              "strength": "observed",
+              "start": 17,
+              "end": 26,
+              "location": "verified form/tracking"
+            }
+          ]
+        },
+        "purchase_channel": {
+          "status": "verified",
+          "value": "独立站",
+          "evidence": [
+            {
+              "source": "erp-order",
+              "message": "m2",
+              "kind": "lingxing",
+              "value": "独立站",
+              "strength": "verified",
+              "start": null,
+              "end": null,
+              "location": "matching store and order"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "unit",
+      "type": "device",
+      "fields": {
+        "inquiry_model": {
+          "status": "unknown",
+          "value": null,
+          "evidence": []
+        },
+        "expected_model": {
+          "status": "observed",
+          "value": "S3 Pro",
+          "evidence": [
+            {
+              "source": "body-model",
+              "message": "m2",
+              "kind": "body",
+              "value": "S3 Pro",
+              "strength": "observed",
+              "start": 14,
+              "end": 20,
+              "location": ""
+            }
+          ]
+        },
+        "packaging_model": {
+          "status": "observed",
+          "value": "S3",
+          "evidence": [
+            {
+              "source": "body-model",
+              "message": "m2",
+              "kind": "body",
+              "value": "S3",
+              "strength": "observed",
+              "start": 35,
+              "end": 37,
+              "location": ""
+            }
+          ]
+        },
+        "device_model": {
+          "status": "unknown",
+          "value": null,
+          "evidence": []
+        },
+        "serial_number": {
+          "status": "verified",
+          "value": "DEMO-SN-1042",
+          "evidence": [
+            {
+              "source": "phone-label",
+              "message": "m2",
+              "kind": "device_label",
+              "value": "DEMO-SN-1042",
+              "strength": "verified",
+              "start": null,
+              "end": null,
+              "location": "attachment-A / label print and Code128"
+            }
+          ]
+        },
+        "shipment_channel": {
+          "status": "verified",
+          "value": "亚马逊",
+          "evidence": [
+            {
+              "source": "dispatch",
+              "message": "m2",
+              "kind": "metabase_210",
+              "value": "亚马逊",
+              "strength": "verified",
+              "start": null,
+              "end": null,
+              "location": "question 210/channel"
+            }
+          ]
+        },
+        "first_activated_at": {
+          "status": "verified",
+          "value": "2026-01-03 09:10:11",
+          "evidence": [
+            {
+              "source": "activation",
+              "message": "m2",
+              "kind": "aika_production",
+              "value": "2026-01-03 09:10:11",
+              "strength": "verified",
+              "start": null,
+              "end": null,
+              "location": "sysDevice/list actAt"
+            }
+          ]
+        },
+        "visual_observations": {
+          "status": "observed",
+          "value": [
+            "灰色环形部件可见"
+          ],
+          "evidence": [
+            {
+              "source": "img-obj",
+              "message": "m2",
+              "kind": "visual",
+              "value": "灰色环形部件可见",
+              "strength": "observed",
+              "start": null,
+              "end": null,
+              "location": "synthetic-object.png / center"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "unit-b",
+      "type": "device",
+      "fields": {
+        "inquiry_model": {
+          "status": "unknown",
+          "value": null,
+          "evidence": []
+        },
+        "expected_model": {
+          "status": "unknown",
+          "value": null,
+          "evidence": []
+        },
+        "packaging_model": {
+          "status": "unknown",
+          "value": null,
+          "evidence": []
+        },
+        "device_model": {
+          "status": "unknown",
+          "value": null,
+          "evidence": []
+        },
+        "serial_number": {
+          "status": "conflict",
+          "value": null,
+          "evidence": [
+            {
+              "source": "serial-b",
+              "message": "m2",
+              "kind": "device_label",
+              "value": "DEMO-SN-1043",
+              "strength": "candidate",
+              "start": null,
+              "end": null,
+              "location": "attachment-C / label right edge blurred"
+            },
+            {
+              "source": "device-b-ocr",
+              "message": "m2",
+              "kind": "attachment_text",
+              "value": "DEMO-SN-1048",
+              "strength": "candidate",
+              "start": 20,
+              "end": 32,
+              "location": "attachment-C / OCR row 2"
+            }
+          ]
+        },
+        "shipment_channel": {
+          "status": "unknown",
+          "value": null,
+          "evidence": []
+        },
+        "first_activated_at": {
+          "status": "unknown",
+          "value": null,
+          "evidence": []
+        },
+        "visual_observations": {
+          "status": "unknown",
+          "value": null,
+          "evidence": []
+        }
+      }
+    }
+  ],
+  "review": [
+    {
+      "source": "img-obj",
+      "reason": "连接点被遮挡，无法从图判断故障原因"
+    },
+    {
+      "source": "wrong-receipt",
+      "reason": "unmatched_authority_serial"
+    }
+  ]
+}

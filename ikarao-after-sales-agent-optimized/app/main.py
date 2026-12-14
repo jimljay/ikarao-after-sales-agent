@@ -21,6 +21,7 @@ from app.agent_runner import AfterSalesAgentRunner, apply_safety_guardrails
 from app.config import Settings
 from app.diagnostics import check_connection, configuration_status, safe_error, valid_secret
 from app.gmail_client import GmailServiceClient
+from app import gmail_quota
 from app.operations import OperationsStore
 from app.simulation import EXAMPLES, SimulateTicketRequest, build_context
 from app.state_store import build_state_store
@@ -216,6 +217,7 @@ async def gmail_call(method: str, *args, **kwargs):
             await asyncio.to_thread(verify_leases)
         def invoke():
             mailboxes.recheck()
+            gmail_quota.check(method)
             client=get_gmail_client()
             if mirror and isinstance(client,GmailServiceClient) and '_sync_credentials' in vars(client):
                 client=client.sync_reader()
@@ -234,6 +236,8 @@ async def gmail_call(method: str, *args, **kwargs):
                             raise HTTPException(409,'会话参与人已变更，请先核对收件人。')
                 return value
             except Exception as exc:
+                if gmail_quota.record(exc, method):
+                    raise
                 if getattr(getattr(exc,'resp',None),'status',None)==401 or (type(exc).__name__=='RefreshError' and 'invalid_grant' in str(exc)):
                     mailboxes.invalidate('revoked' if type(exc).__name__=='RefreshError' else 'temporary')
                     raise HTTPException(503,detail='邮箱授权已失效，请管理员重新授权。',headers={'X-Mailbox-State':'unavailable'}) from None
@@ -289,7 +293,11 @@ def automatic_scan_active(payload: dict) -> bool:
 
 async def handle_thread(thread_id: str, dry_run: bool = False, auto_payload: dict | None = None,
                         workbench_prepare: bool = False, expected_message_id: str = '', requested_language: str='auto') -> dict:
-    ctx = await gmail_call("fetch_thread_context", thread_id)
+    version = (auto_payload or {}).get('thread_versions', {}).get(thread_id)
+    if version:
+        ctx = await gmail_call("fetch_thread_context", thread_id, version)
+    else:
+        ctx = await gmail_call("fetch_thread_context", thread_id)
     if ctx.get("skip"):
         return {"thread_id": thread_id, "action": "skipped", "reason": ctx.get("reason")}
     if auto_payload:
@@ -377,15 +385,18 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
                     "status_label":"AI-Escalation", "reason":"回复语言核对未通过，请人工处理。"}
         raise RuntimeError("model_generation_failed")
     from app.reply_quality import draft_readiness_error
-    from app.mail_display import generated_reply_body, initial_reply_body
-    result['draft_reply']=generated_reply_body(result.get('draft_reply', ''))
-    problem = draft_readiness_error(result['draft_reply'], reply_language)
-    if problem == 'reply_language_unverified':
+    from app.mail_display import initial_reply_body
+    from app.reply_format import generated_content, format_reply
+    content = generated_content(result.get('draft_reply', ''))
+    problem = draft_readiness_error(content, reply_language)
+    if problem == 'reply_language_unverified' or (problem == 'internal_chinese_in_customer_reply' and (auto_payload or workbench_prepare)):
         return {"thread_id":thread_id, "message_id":message_id, "action":"needs_manual",
                 "status_label":"AI-Escalation", "reason":"回复语言核对未通过，请人工处理。"}
     if problem:
         raise RuntimeError(problem)
-    result['draft_reply']=initial_reply_body(result['draft_reply'])
+    # Persist the server decision even if a provider omitted its language metadata.
+    result.update(requested_language=requested,target_reply_language=reply_language)
+    result['draft_reply'] = initial_reply_body(format_reply(content, ctx, reply_language))
     # Do not attach an outdated reply after a customer/support reply arrives.
     if auto_payload and not automatic_scan_active(auto_payload):
         return {"thread_id": thread_id, "action": "skipped", "reason": "automatic_scan_paused"}
@@ -452,6 +463,8 @@ async def scan_unprocessed_inbox(payload: dict | None = None) -> dict:
             else:
                 raise
         thread_ids, next_page = page["thread_ids"], page["next_page_token"]
+        if automatic and page.get("thread_versions"):
+            payload = {**payload,"thread_versions":page["thread_versions"]}
     results = []
     for thread_id in dict.fromkeys(thread_ids):
         try:
@@ -459,6 +472,10 @@ async def scan_unprocessed_inbox(payload: dict | None = None) -> dict:
             results.append(await handle_thread(thread_id, dry_run=payload.get("dry_run", True),
                                                auto_payload=payload if automatic else None))
         except Exception as exc:
+            if gmail_quota.scope(exc):
+                # Retry the same page after the shared deadline. Completed messages
+                # remain protected by their normal per-message deduplication.
+                raise
             # Log exception class only; provider bodies can contain credentials/PII.
             stability.alert("generation_failed")
             logger.warning("Thread processing failed (%s)", type(exc).__name__)
@@ -552,6 +569,8 @@ async def _run_one_job(selected_id: str='') -> bool:
     ops = get_operations()
     if not selected_id and not await asyncio.to_thread(ops.has_due_jobs):
         return False
+    if await asyncio.to_thread(gmail_quota.remaining):
+        return False
     mailbox_ops = get_mailbox_operations()
     owner = uuid.uuid4().hex
     # Gate acquisition against old workers. Keep only a scan-specific lease during OCR and inference.
@@ -620,7 +639,11 @@ async def _run_one_job(selected_id: str='') -> bool:
         stability.alert("job_failed")
         logger.warning("Job processing failed (%s)", type(exc).__name__)
         if job:
-            await asyncio.to_thread(ops.fail, job["id"], owner, safe_error(exc), get_settings().job_max_attempts)
+            delay=await asyncio.to_thread(gmail_quota.remaining) if gmail_quota.scope(exc) else 0
+            if delay:
+                await asyncio.to_thread(ops.defer_quota, job["id"], owner, delay)
+            else:
+                await asyncio.to_thread(ops.fail, job["id"], owner, safe_error(exc), get_settings().job_max_attempts)
     finally:
         for task in (heartbeat, execution):
             if task is not None:
@@ -662,6 +685,8 @@ async def automatic_scan_tick() -> dict | None:
     # must not cause two writes on every wakeup.
     preview = await asyncio.to_thread(ops.auto_scan, s.support_email)
     if not preview.get("enabled") or time.time() < (preview.get("next_run_at") or 0):
+        return None
+    if await asyncio.to_thread(gmail_quota.remaining):
         return None
     owner = uuid.uuid4().hex
     if not await asyncio.to_thread(ops.acquire, "auto-scan-scheduler:" + s.support_email, owner, 30):
@@ -718,8 +743,13 @@ async def lifespan(app):
     from app.customer_profiles import loop as profile_loop
     profiles=asyncio.create_task(profile_loop()) if s.worker_enabled else None
     maintenance=asyncio.create_task(stability.maintenance()) if s.worker_enabled and s.state_backend=='sqlite' else None
+    from app.ticket_triage_worker import loop as triage_loop
+    triage_task=asyncio.create_task(triage_loop()) if s.worker_enabled and s.state_backend=='sqlite' else None
     stability.watch(worker=worker,scheduler=scheduler,sync=mirror,profiles=profiles,maintenance=maintenance)
     yield
+    if triage_task:
+        triage_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):await triage_task
     if maintenance:
         maintenance.cancel()
         with contextlib.suppress(asyncio.CancelledError):await maintenance

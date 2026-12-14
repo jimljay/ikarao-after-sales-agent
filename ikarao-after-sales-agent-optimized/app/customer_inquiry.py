@@ -47,11 +47,39 @@ def canonical(raw):
     return re.sub(r'(?i)\bsense\b', 'Sense', value)
 
 
+def catalog_model(raw):
+    """Recognize a whole model label. Descriptive prose is never a model alias."""
+    label = re.sub(r'(?i)\s+karaoke (?:machine|system)$', '', raw.strip())
+    name = re.sub(r'(?i)^ikarao\s+', '', sn_device.model_without_finish(label))
+    if MODEL.fullmatch(name):
+        return canonical(name)
+    hardware = re.fullmatch(r'(Break\s*X0?[12])\s+(WBT\d+[A-Z]?)', name, re.I)
+    if hardware:
+        return canonical(hardware[1]) + ' ' + hardware[2].upper()
+    return ''
+
+
+def validated_inquiry(row):
+    """Correct old automatic results on read, leaving staff decisions untouched."""
+    if row.get('manual'):
+        return row
+    protected = {s['model'] for s in row.get('model_sources', []) if s.get('method') == 'staff_correction'}
+    old = row.get('models', [])
+    names = {m: m if m in protected else catalog_model(m) for m in old}
+    models = list(dict.fromkeys(n for n in names.values() if n))
+    if models == old:
+        return row
+    sources = [{**s, 'model': names[s['model']]} for s in row.get('model_sources', []) if names.get(s['model'])]
+    return {**row, 'models': models, 'model_sources': sources, 'source_message_ids': list(dict.fromkeys(
+        s['message_id'] for s in sources)), 'resolution_key': '',
+        'status': 'comparison' if len(models)>1 else 'identified' if models else 'unknown'}
+
+
 def message_subject(view, turn, mailbox, email):
     """Some older snapshots only carry the final turn's header at thread level."""
     if turn.get('subject'):
         return turn['subject'].strip()
-    turns = view.get('turns') or []
+    turns = [t for t in view.get('turns', []) if not t.get('profile_file')]
     if not turns or turns[-1] is not turn:
         return ''
     from app.customer_profiles import _customer_email
@@ -60,6 +88,19 @@ def message_subject(view, turn, mailbox, email):
     if any(identity and identity!=email for t in turns if (identity:=_customer_email(t,mailbox))):
         return ''
     return (view.get('subject') or '').strip()
+
+
+def order_subject(view,turn,mailbox,email,*,mixed_senders=None):
+    from app.customer_profiles import _customer_email
+    from app.workbench_features import consult_order_header
+    subject=message_subject(view,turn,mailbox,email)
+    subject=consult_order_header(subject,clean(turn.get('body','')))
+    if re.match(r'(?i)^\s*(?:re|fw|fwd|aw|回复)\s*:',subject):
+        if mixed_senders is None:
+            mixed_senders=any(addr!=email for other in view.get('turns',[])
+                              if (addr:=_customer_email(other,mailbox)))
+        if mixed_senders:return ''
+    return subject
 
 
 def serial_subject(view,turn,mailbox,email):
@@ -126,7 +167,7 @@ def receipt_fields(view, turns):
 def read(s,thread_id,email):
     initialize(s)
     with s.db() as db:row=db.execute('SELECT value,revision FROM customer_inquiries WHERE mailbox=? AND thread_id=? AND email=?',(s.mailbox,thread_id,email)).fetchone()
-    return {'sn_color':'','sn_conflict':False,**(json.loads(row[0]) if row else {'models':[],'status':'unknown','manual':False,'history':[],'source':{}}),
+    return {'sn_color':'','sn_conflict':False,**(validated_inquiry(json.loads(row[0])) if row else {'models':[],'status':'unknown','manual':False,'history':[],'source':{}}),
             'revision':row[1] if row else 0,'thread_id':thread_id,'email':email}
 
 
@@ -139,7 +180,8 @@ def ensure(s,view,email):
     subject=serial_subject(view,latest,s.mailbox,email)
     serial_hints=sn_device.serial_context(view,latest,profile,clean(latest.get('body','')),subject)
     selected=last_models;origin=latest
-    reset=bool(re.search(r'(?i)different (?:device|product|model)|another (?:device|product)|new (?:topic|question)|换个|另一个(?:设备|型号|问题)',clean(latest.get('body',''))))
+    several=sn_device.multiple_devices(clean(latest.get('body','')))
+    reset=several or bool(re.search(r'(?i)different (?:device|product|model)|another (?:device|product)|new (?:topic|question)|换个|另一个(?:设备|型号|问题)',clean(latest.get('body',''))))
     if not selected and not reset and not serial_hints:
         for turn in reversed(turns[:-1]):
             selected=models_in(turn.get('body',''))
@@ -158,8 +200,8 @@ def ensure(s,view,email):
             for item in record.get('evidence',[]):
                 if item.get('field')=='product' and item.get('method')=='attachment_ocr' and item.get('reading_status')=='read' and item.get('reading_reliability') in {'text','high_confidence_ocr'} and item.get('thread_id')==tid and item.get('message_id') in ids:
                     attachment_context.append(item)
-        options=list(dict.fromkeys(i['value'] for i in attachment_context if i.get('value')))
-        if len(options)==1:
+        options=list(dict.fromkeys(catalog_model(i['value']) for i in attachment_context if i.get('value')))
+        if len(options)==1 and options[0]:
             selected=options;origin={'id':attachment_context[-1].get('message_id',''),'attachment':attachment_context[-1].get('attachment','')}
             topic_start=attachment_context[0].get('message_id','')
     source=profile.get('sources',{}).get('serial_number',{})
@@ -168,12 +210,12 @@ def ensure(s,view,email):
                     bool(selected) and source.get('inquiry_models')==selected and not reset))
     if manual_sn:
         serial_hints=sn_device.hints(profile.get('fields',{}).get('serial_number',''),latest_key,'manual')
-    fingerprint=hashlib.sha256(json.dumps([7,manual_sn,serial_hints,
+    fingerprint=hashlib.sha256(json.dumps([8,manual_sn,serial_hints,
         sorted((f['value'],f.get('attachment',''),f.get('reading_reliability','')) for f in sn_device.attachment_facts(view,latest.get('id',''),include_uncertain=True)),[(t.get('id',''),message_subject(view,t,s.mailbox,email),clean(t.get('body',''))) for t in turns],attachment_context],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
     with s.db() as db:
         db.execute('BEGIN IMMEDIATE')
         row=db.execute('SELECT value,revision FROM customer_inquiries WHERE mailbox=? AND thread_id=? AND email=?',(s.mailbox,tid,email)).fetchone()
-        current=json.loads(row[0]) if row else {'models':[],'history':[],'manual':False}
+        current=validated_inquiry(json.loads(row[0])) if row else {'models':[],'history':[],'manual':False}
         # The GET and drafting worker can hold different mirror snapshots.
         if latest_key in current.get('prior_customer_message_ids',[]):
             return {**current,'revision':row[1],'thread_id':tid,'email':email}
@@ -194,6 +236,8 @@ def ensure(s,view,email):
         value['sn_manual']=manual_sn
         value['sn_hints']=serial_hints
         sn_device.apply(value,serial_hints)
+        if several and not manual_sn:
+            value.update(sn_conflict=True,sn_color='')
         revision=(row[1] if row else 0)+1
         db.execute('INSERT OR REPLACE INTO customer_inquiries VALUES (?,?,?,?,?)',(s.mailbox,tid,email,json.dumps(value,ensure_ascii=False),revision))
     return {**value,'revision':revision,'thread_id':tid,'email':email}
@@ -226,6 +270,22 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     candidates=extract_candidates({**view,'turns':[{**t,'body':clean(t.get('body','')),'subject':''} for t in span]})
     phone_candidates=extract_candidates({**view,'turns':[{**t,'body':clean(t.get('body','')),'subject':''} for t in turns]})
     candidates.extend(c for c in phone_candidates if c['field']=='phone' and c not in candidates)
+    if turns:
+        last=turns[-1]
+        header=order_subject(view,last,mailbox,email)
+        if header:
+            candidates.extend(c for c in extract_candidates({**view,'turns':[{**last,'body':'','subject':header}]})
+                              if c['field']=='order_number')
+    if turns:
+        from app.profile_evidence import augment
+        # Phones can belong to an earlier same-customer turn. Orders must be
+        # within the current inquiry, and only the selected header is eligible.
+        added=[]
+        augment(added, turns, view['thread_id'], mailbox, {last.get('id'):header})
+        span_ids={t.get('id') for t in span}
+        existing={(c.get('message_id'),c['field'],c['value'].casefold()) for c in candidates}
+        candidates.extend(c for c in added if (c['field']=='phone' or c['message_id'] in span_ids)
+                          and (c['message_id'],c['field'],c['value'].casefold()) not in existing)
     for turn in span:
         candidates.extend(sn_device.subject_facts(serial_subject(view,turn,mailbox,email),turn,view))
     span_ids={t.get('id') for t in span}
@@ -281,7 +341,9 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
         def same_inquiry(c):
             mid=c.get('message_id')
             if c['field']=='phone':
-                return c['method']=='customer_mail' and mid in span_ids
+                return c['method']=='customer_mail' and (mid in span_ids or c.get('contact_role')=='callback')
+            if c['field']=='order_number' and c.get('method')=='customer_subject' and mid==latest:
+                return True
             # Older selections may cite only the order ID. A channel printed
             # on that exact order label belongs to the same customer evidence.
             if (c.get('explicit_order_channel') and mid in compatible_orders and c['method']=='customer_mail'
@@ -301,13 +363,16 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     presales=bool(re.search(r'(?i)\b(?:compar\w*|vs\.?|versus|consider\w*|looking to buy|interested in|which (?:one|model) (?:should|would) (?:I|we) buy|before (?:I )?buy)\b|售前|想买|对比|比较|考虑买',clean(span[-1].get('body','')) if span else ''))
     for key in ('serial_number','channel','order_number','phone'):
         vals=list(dict.fromkeys(c['value'] for c in candidates if c['field']==key)) if key=='phone' or not presales and len(models)<2 else []
+        if key=='phone':
+            # Comparisons ignore punctuation; keep the original number for display.
+            vals=list({re.sub(r'\D','',v):v for v in vals}.values())
         if key=='serial_number':
             # Current confirmed correction wins. Otherwise different complete
             # identifiers must be reviewed even when they share a model prefix.
             direct_sn=[c for c in candidates if c['field']==key and turns and c.get('message_id')==turns[-1].get('id')]
             if vals and any(c.get('device_relation')=='correction' for c in direct_sn):
                 vals=[c['value'] for c in direct_sn]
-            vals=list({v.casefold():v for v in reversed(vals) if not sn_device.prefix_only(v)}.values())
+            vals=list(dict.fromkeys(v for v in vals if not sn_device.prefix_only(v)))
             if inquiry.get('sn_conflict') or (len(models)==1 and any(
                     not sn_device.compatible(models[0],h['model']) for v in vals
                     for h in sn_device.hints(v,'','attachment_ocr'))):

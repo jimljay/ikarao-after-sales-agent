@@ -1,0 +1,233 @@
+{
+  "scope": {
+    "mailbox": "demo-box",
+    "thread": "demo-thread",
+    "message": "m4"
+  },
+  "entities": {
+    "client": "customer",
+    "purchase": "order",
+    "unit": "device",
+    "unit-b": "device"
+  },
+  "sources": [
+    {
+      "id": "orig-title",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m1",
+      "kind": "subject",
+      "bound": true,
+      "entity": "purchase",
+      "role": "customer",
+      "text": "Re: #IKA120345 — model question",
+      "order_subject_eligible": true
+    },
+    {
+      "id": "earlier",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m1",
+      "kind": "body",
+      "bound": true,
+      "entity": "client",
+      "role": "customer",
+      "text": "Please call me back at +1 202-555-0146."
+    },
+    {
+      "id": "form-ship",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "form",
+      "bound": true,
+      "entity": "purchase",
+      "role": "verified_form",
+      "text": "收件人电话：+1 202-555-0118",
+      "location": "verified form/recipient_phone"
+    },
+    {
+      "id": "form-tracking",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "form",
+      "bound": true,
+      "entity": "purchase",
+      "role": "verified_form",
+      "text": "Tracking number: IKA908765",
+      "location": "verified form/tracking"
+    },
+    {
+      "id": "body-model",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "body",
+      "bound": true,
+      "entity": "unit",
+      "role": "customer",
+      "text": "I expected an S3 Pro. The box says S3. Should I keep it?"
+    },
+    {
+      "id": "quoted-foreign",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m4",
+      "kind": "body",
+      "bound": true,
+      "entity": "client",
+      "role": "quote",
+      "text": "My phone is +1 202-555-0199"
+    },
+    {
+      "id": "platform",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "form",
+      "bound": true,
+      "entity": "client",
+      "role": "forwarder",
+      "text": "电话：+1 202-555-0169"
+    },
+    {
+      "id": "other-thread",
+      "mailbox": "demo-box",
+      "thread": "unrelated",
+      "message": "m2",
+      "kind": "body",
+      "bound": true,
+      "entity": "client",
+      "role": "customer",
+      "text": "My phone is +1 202-555-0191"
+    },
+    {
+      "id": "phone-label",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "device_label",
+      "bound": true,
+      "entity": "unit",
+      "field": "serial_number",
+      "value": "DEMO-SN-1042",
+      "cross_checked": true,
+      "location": "attachment-A / label print and Code128"
+    },
+    {
+      "id": "img-obj",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "visual",
+      "bound": true,
+      "entity": "unit",
+      "inspected": true,
+      "visible": [
+        "灰色环形部件可见"
+      ],
+      "limitation": "连接点被遮挡，无法从图判断故障原因",
+      "location": "synthetic-object.png / center"
+    },
+    {
+      "id": "serial-b",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "device_label",
+      "bound": true,
+      "entity": "unit-b",
+      "field": "serial_number",
+      "value": "DEMO-SN-1043",
+      "cross_checked": false,
+      "location": "attachment-C / label right edge blurred"
+    },
+    {
+      "id": "device-b-ocr",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "attachment_text",
+      "bound": true,
+      "entity": "unit-b",
+      "role": "customer",
+      "text": "A possible value is DEMO-SN-1048.",
+      "location": "attachment-C / OCR row 2",
+      "candidates": [
+        {
+          "field": "serial_number",
+          "value": "DEMO-SN-1048",
+          "start": 20,
+          "end": 32
+        }
+      ]
+    },
+    {
+      "id": "erp-order",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "lingxing",
+      "bound": true,
+      "entity": "purchase",
+      "status": "found",
+      "exact_order_match": true,
+      "order_number": "IKA120345",
+      "purchase_channel": "独立站",
+      "location": "matching store and order"
+    },
+    {
+      "id": "dispatch",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "metabase_210",
+      "bound": true,
+      "entity": "unit",
+      "status": "found",
+      "value": "亚马逊",
+      "matched_sn": "DEMO-SN-1042",
+      "location": "question 210/channel"
+    },
+    {
+      "id": "activation",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "aika_production",
+      "bound": true,
+      "entity": "unit",
+      "status": "found",
+      "value": "2026-01-03 09:10:11",
+      "matched_sn": "DEMO-SN-1042",
+      "location": "sysDevice/list actAt"
+    },
+    {
+      "id": "wrong-receipt",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m2",
+      "kind": "aika_production",
+      "bound": true,
+      "entity": "unit-b",
+      "status": "found",
+      "value": "2026-02-10 00:00:00",
+      "matched_sn": "DEMO-SN-1042",
+      "location": "other device"
+    },
+    {
+      "id": "hidden-phone",
+      "mailbox": "demo-box",
+      "thread": "demo-thread",
+      "message": "m4",
+      "kind": "manual",
+      "bound": true,
+      "entity": "client",
+      "field": "customer_phone",
+      "current_revision": true,
+      "value": null,
+      "location": "manual rev 8"
+    }
+  ]
+}

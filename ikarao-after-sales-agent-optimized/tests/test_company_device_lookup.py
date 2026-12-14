@@ -1,0 +1,316 @@
+"""Mock-only company backend and synthetic mailbox tests."""
+import json
+import os
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
+import httpx
+import test_api
+import test_workbench
+from app import company_device_lookup as devices, document_reading as docs, feature_routes, mail_sync
+import test_photo_serial
+
+SERIAL='BKX1f14820573619'
+SECOND='BKX1z24930684720'
+CONFIG={'environment':'test','url':'https://admin-api-test.ikarao.com/sysDevice/list','mailbox_ids':['default']}
+
+
+def page(rows,total=None):
+    return {'data':{'records':rows,'total':len(rows) if total is None else total}}
+
+
+class DeviceLookup(unittest.TestCase):
+    setUp=test_workbench.TestWorkbench.setUp
+    tearDown=test_workbench.TestWorkbench.tearDown
+    ready=test_api.TestAPI.ready
+    fixture=test_photo_serial.SerialPhoto.fixture
+    profile=test_photo_serial.SerialPhoto.profile
+
+    def configure(self, fn):
+        env=patch.dict(os.environ,COMPANY_SN_LOOKUP_CONFIG=json.dumps(CONFIG),COMPANY_SN_LOOKUP_TOKEN='synthetic-only')
+        env.start();self.addCleanup(env.stop)
+        transport=httpx.MockTransport(fn)
+        original=devices.fetch
+        mocked=patch.object(devices,'activation_provider',side_effect=lambda cfg,sn:original(cfg,sn,transport=transport))
+        fetch=mocked.start();self.addCleanup(mocked.stop)
+        return fetch
+
+    def save(self, profile, value):
+        return self.client.put('/review/threads/t1/customer-profile',headers=test_api.HEADERS,json={
+            'email':profile['email'],'fields':{'serial_number':value},'purchases':[],
+            'revision':profile['profile']['revision'],'inquiry_revision':profile['inquiry']['revision'],'confirmed':True})
+
+    def test_open_reopen_correct_and_clear_serial_use_scoped_projection_only(self):
+        def server(request):
+            self.assertEqual(request.method,'POST')
+            self.assertEqual(str(request.url),CONFIG['url'])
+            self.assertEqual(request.headers['Authorization'],'synthetic-only')
+            body=json.loads(request.content)
+            serial=body['sn']
+            self.assertEqual(body,dict(sn=serial,current=1,size=2,email='',countryFilter='',model='',actStartDate='',actEndDate=''))
+            return httpx.Response(200,json=page([{'sn':serial,
+                'actAt':'2026-02-02 07:04:37' if serial==SERIAL else '2026-01-10',
+                'updateTime':'2026-12-03','region_code':'US-CA','address':'Never disclose street','customer':'PRIVATE-NAME'}]))
+        fetch=self.configure(server)
+        self.fixture(text='My Break X1 will not turn on. Serial Number: '+SERIAL)
+        first=self.profile()
+        self.assertEqual(first['activation']['first_activated_at'],'2026-02-02 07:04:37')
+        self.assertNotIn('Never disclose street',json.dumps(first));self.assertNotIn('PRIVATE-NAME',json.dumps(first))
+        self.assertEqual(set(first['activation']),{'status','first_activated_at','environment','serial_number','message_id'})
+        self.assertNotIn('US-CA',json.dumps(first))
+        self.assertNotIn('2026-12-03',json.dumps(first))
+        with feature_routes.store().db() as db:
+            projected=json.loads(db.execute('SELECT payload FROM company_serial_cache').fetchone()[0])
+            self.assertEqual(set(projected),{'status','first_activated_at'})
+        self.assertNotIn('2026-02-02',json.dumps(first['profile']))
+        again=self.client.get('/review/threads/t1/activation',headers=test_api.HEADERS)
+        self.assertEqual(again.json(),first['activation'])
+        fetch.assert_called_once()
+        edited=self.save(first,SECOND)
+        self.assertEqual(edited.status_code,200,edited.text)
+        self.assertEqual(edited.json()['activation']['first_activated_at'],'2026-01-10')
+        current=self.profile()
+        self.assertEqual(current['profile']['product_summary']['serial_number'],SECOND)
+        self.assertEqual(self.save(current,'').json()['activation']['reason'],'no_confirmed_serial')
+        self.assertEqual(self.profile()['activation']['status'],'unavailable')
+        self.assertEqual(fetch.call_count,2)
+        self.gmail.update_review_draft.assert_not_called()
+        self.gmail.send_review_snapshot.assert_not_called()
+
+    def test_late_result_and_duplicate_requests_cannot_replace_manual_change(self):
+        entered,release=threading.Event(),threading.Event()
+        self.fixture(text='My Break X1. Serial Number: '+SERIAL)
+        before=self.profile()
+        def server(request):
+            if json.loads(request.content)['sn']==SERIAL:
+                entered.set();self.assertTrue(release.wait(6))
+            return httpx.Response(200,json=page([{'sn':json.loads(request.content)['sn'],'actAt':'2026-01-01'}]))
+        fetch=self.configure(server)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            in_flight=pool.submit(self.profile)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.profile()['activation']['status'],'pending')
+                updated=self.save(before,SECOND)
+                self.assertEqual(updated.json()['activation']['status'],'found')
+            finally:release.set()
+            self.assertEqual(in_flight.result()['activation']['reason'],'changed')
+        self.assertEqual(fetch.call_count,2)
+
+    def test_missing_or_conflicting_inputs_and_mailbox_allowlist(self):
+        fetch=self.configure(lambda r:httpx.Response(200,json=page([])))
+        self.fixture(text='I have a Break X1, code prefix BKX1.')
+        self.assertNotEqual(self.profile()['activation']['status'],'found')
+        self.fixture(text='Serial Number: '+SERIAL+'\nSerial Number: '+SECOND)
+        self.assertEqual(self.profile()['activation']['status'],'conflict')
+        with patch.dict(os.environ,COMPANY_SN_LOOKUP_CONFIG=json.dumps(dict(CONFIG,mailbox_ids=['different']))):
+            self.assertEqual(self.profile()['activation']['reason'],'mailbox_not_enabled')
+        self.assertEqual(self.client.get('/review/threads/t1/activation').status_code,401)
+        fetch.assert_not_called()
+
+    def test_saved_truncated_known_serial_is_kept_without_company_query(self):
+        provider=self.configure(lambda req:httpx.Response(200,json=page([])))
+        self.fixture(text='My device has a playback problem.')
+        self.data['turns'][0]['attachments']=[]
+        mail_sync.store().save(self.data,{'reply_state':'pending','customer':'alex@example.com'},[])
+        profile=self.profile()
+        for value in ('BKX1', 'BKX1a', 'BKX1-', 'GDS02b', 'SLX01z'):
+            with self.subTest(value=value):
+                saved=self.save(profile,value)
+                self.assertEqual(saved.status_code,200,saved.text)
+                self.assertEqual(saved.json()['activation']['reason'],'no_confirmed_serial')
+                profile=self.profile()
+                self.assertEqual(profile['profile']['product_summary']['serial_number'],value)
+                self.assertEqual(profile['activation']['reason'],'no_confirmed_serial')
+        provider.assert_not_called()
+        self.assertTrue(devices.queryable_serial('LEGACY-100093'))
+
+    def test_ocr_repair_after_open_triggers_lookup_without_another_request(self):
+        import asyncio,base64
+        from app import main
+        fetch=self.configure(lambda request:httpx.Response(200,json=page([])))
+        file=self.fixture(text='My Break X1. The unit label is attached.')
+        raw={'messages':[{'id':'m-t1','threadId':'t1','payload':{'parts':[{'filename':file['filename'],'mimeType':'image/png',
+                        'body':{'data':base64.urlsafe_b64encode(b'synthetic pixels').decode()}}]}}]}
+        mail_sync.store().save(self.data,{'reply_state':'pending','customer':'alex@example.com'},[],raw)
+        entered,release=threading.Event(),threading.Event()
+        def decode(*args):
+            entered.set();release.wait(5)
+            return dict(status='read',kind='image',engine='tesseract',confidence=.98,text='SN: '+SERIAL)
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),base_url='http://testserver') as client:
+                first=await client.get('/review/threads/t1/customer-profile',headers=test_api.HEADERS)
+                self.assertEqual(first.status_code,200,first.text)
+                self.assertTrue(entered.is_set())
+                self.assertNotEqual(first.json()['activation']['status'],'found')
+                jobs=list(docs._photo_repairs.values())
+                self.assertTrue(jobs)
+                release.set()
+                await asyncio.wait_for(asyncio.gather(*jobs),5)
+        with patch.object(docs,'read_document',side_effect=decode):
+            try:asyncio.run(run())
+            finally:release.set()
+        fetch.assert_called_once()
+        self.assertEqual(fetch.call_args.args[1],SERIAL)
+
+    def test_http_access_logging_keeps_unrelated_requests_and_omits_private_serial(self):
+        with patch.dict(os.environ,COMPANY_SN_LOOKUP_TOKEN='private-fake-test-token'):
+            with self.assertLogs('httpx',level='INFO') as logs:
+                lookup=devices.fetch(CONFIG,SERIAL,transport=httpx.MockTransport(lambda _:
+                    httpx.Response(200,json=page([]))))
+                with httpx.Client(transport=httpx.MockTransport(lambda _:httpx.Response(204))) as ordinary:
+                    ordinary.get('https://public.example.test/ordinary-health')
+            self.assertEqual(lookup['status'],'not_found')
+            captured=' '.join(logs.output)
+            self.assertIn('ordinary-health',captured)
+            for private in [SERIAL,'admin-api-test.ikarao.com','private-fake-test-token']:
+                self.assertNotIn(private,captured)
+
+    def test_transport_statuses_and_response_shapes(self):
+        good={'sn':SERIAL,'actAt':'2026-02-02'}
+        cases=[(200,[], 'not_found',''),(200,[good,good],'conflict','multiple_matches'),
+               (200,[dict(good,sn=SERIAL.upper())],'not_found',''),
+               (200,[dict(good,actAt=None)],'found','missing_activation_time'),
+               (200,[dict(good,actAt='')],'found','missing_activation_time'),
+               (200,[dict(good,actAt='today')],'error','unexpected_response'),
+               (403,[],'error','permission_denied'),(429,[],'error','rate_limited'),(404,[],'error','upstream_error')]
+        with patch.dict(os.environ,COMPANY_SN_LOOKUP_TOKEN='synthetic'):
+            for status,rows,wanted,reason in cases:
+                with self.subTest(wanted=wanted,reason=reason):
+                    r=devices.fetch(CONFIG,SERIAL,transport=httpx.MockTransport(lambda _:
+                        httpx.Response(status,json=page(rows))))
+                    self.assertEqual((r['status'],r.get('reason','')),(wanted,reason))
+            def timeout(_):raise httpx.ReadTimeout('private message')
+            self.assertEqual(devices.fetch(CONFIG,SERIAL,transport=httpx.MockTransport(timeout)),devices.result('error','timeout'))
+            self.assertEqual(devices.extract(page([good],2),SERIAL)['reason'],'incomplete_response')
+            self.assertEqual(devices.extract(page([dict(good,sn=SECOND),good]),SERIAL)['first_activated_at'],'2026-02-02')
+            for bad in [True,-1,None]:self.assertEqual(devices.extract({'data':{'records':[],'total':bad}},SERIAL)['status'],'error')
+
+    def test_new_service_credential_cannot_reuse_previous_authorization(self):
+        def server(req):
+            if req.headers['Authorization']=='test-restricted':return httpx.Response(403)
+            return httpx.Response(200,json=page([{'sn':SERIAL,'actAt':'2026-02-02'}]))
+        fetch=self.configure(server)
+        self.fixture(text='Serial Number: '+SERIAL)
+        self.assertEqual(self.profile()['activation']['status'],'found')
+        with patch.dict(os.environ,COMPANY_SN_LOOKUP_TOKEN='test-restricted'):
+            denied=self.profile()['activation']
+            self.assertEqual(denied['reason'],'permission_denied')
+            self.assertIsNone(denied['first_activated_at'])
+        self.assertEqual(fetch.call_count,2)
+
+    def test_demo_wire_contract_cannot_connect_to_any_live_server(self):
+        with patch.dict(os.environ,COMPANY_SN_LOOKUP_TOKEN='dummy'),patch.object(httpx,'HTTPTransport') as network:
+            closed=devices.fetch(CONFIG,SERIAL)
+            self.assertEqual(closed['status'],'unconfigured')
+            network.assert_not_called()
+            for cfg in (dict(CONFIG,environment='production',url='https://formal.example.test/sysDevice/list'),
+                        dict(CONFIG,environment='production',url='https://admin.ikarao.com/device/list')):
+                with patch.dict(os.environ,COMPANY_SN_LOOKUP_CONFIG=json.dumps(cfg)):
+                    with self.assertRaises(ValueError):devices.configuration()
+            network.assert_not_called()
+
+    def test_verified_production_route_uses_only_server_service_authorization(self):
+        config=dict(CONFIG,environment='production',url=devices.PRODUCTION_URL)
+        self.fixture(text='My Break X1. Serial Number: '+SERIAL)
+        seen=[]
+        def official(request):
+            seen.append(json.loads(request.content))
+            self.assertEqual(str(request.url),'https://admin-api.ikarao.com/sysDevice/list')
+            self.assertEqual(request.method,'POST')
+            self.assertEqual(request.headers['Content-Type'],'application/json;charset=UTF-8')
+            self.assertEqual(request.headers['Authorization'],'synthetic-production-readonly')
+            self.assertNotIn('Cookie',request.headers)
+            return httpx.Response(200,json=page([{'sn':SERIAL,'actAt':'2026-03-11 18:04:22',
+                'countryFilter':'PRIVATE-COUNTRY','updateTime':'PRIVATE-UPDATED','address':'PRIVATE-STREET'}]))
+        with patch.dict(os.environ,COMPANY_SN_LOOKUP_CONFIG=json.dumps(config),COMPANY_SN_LOOKUP_TOKEN='demo-only',
+                        COMPANY_SN_PRODUCTION_AUTHORIZATION=''),patch.object(devices,'activation_provider') as demo, \
+                patch.object(httpx,'HTTPTransport',side_effect=lambda **opts:httpx.MockTransport(official)) as network:
+            closed=self.profile()['activation']
+            self.assertEqual(closed['reason'],'missing_service_authorization')
+            network.assert_not_called()
+            with patch.dict(os.environ,COMPANY_SN_PRODUCTION_AUTHORIZATION='synthetic-production-readonly'):
+                response=self.profile()
+                current=response['activation']
+                self.assertEqual(current['environment'],'production')
+                self.assertEqual(current['first_activated_at'],'2026-03-11 18:04:22')
+                self.assertEqual(set(current),{'environment','serial_number','message_id','first_activated_at','status'})
+                self.assertNotIn('PRIVATE-',json.dumps(response))
+                self.profile()
+            self.assertEqual(seen,[dict(current=1,size=2,sn=SERIAL,email='',countryFilter='',model='',actStartDate='',actEndDate='')])
+            demo.assert_not_called()
+            network.assert_called_once_with(trust_env=False,retries=0)
+
+    def test_failed_production_lookup_never_uses_demo_or_redirect_destination(self):
+        config=dict(CONFIG,environment='production',url=devices.PRODUCTION_URL)
+        self.fixture(text='Serial Number: '+SERIAL)
+        def redirect(req):
+            self.assertEqual(req.url.host,'admin-api.ikarao.com')
+            return httpx.Response(302,headers={'Location':devices.DEMO_URL})
+        with patch.dict(os.environ,COMPANY_SN_LOOKUP_CONFIG=json.dumps(config),COMPANY_SN_PRODUCTION_AUTHORIZATION='dummy'), \
+                patch.object(devices,'activation_provider') as demo, \
+                patch.object(httpx,'HTTPTransport',return_value=httpx.MockTransport(redirect)) as network:
+            self.assertEqual(self.profile()['activation']['reason'],'upstream_error')
+            network.assert_called_once()
+            demo.assert_not_called()
+
+    def test_unbound_workbench_will_not_even_read_a_previous_demo_success(self):
+        self.fixture(text='My Break X1. Serial Number: '+SERIAL)
+        self.configure(lambda _:httpx.Response(200,json=page([{'sn':SERIAL,'actAt':'2026-01-02'}])))
+        self.assertEqual(self.profile()['activation']['status'],'found')
+        with patch.object(devices,'activation_provider',None),patch.object(devices,'claim') as cache:
+            closed=self.profile()['activation']
+            self.assertEqual(closed['status'],'unconfigured')
+            self.assertIsNone(closed['first_activated_at'])
+            cache.assert_not_called()
+
+    def test_no_cross_environment_defaults(self):
+        for cfg in [dict(CONFIG,environment='production'),dict(CONFIG,url='https://unknown.example.test/sysDevice/list'),
+                    dict(CONFIG,url=CONFIG['url']+'?sn=fake'),dict(CONFIG,url=CONFIG['url'].replace('https:','http:'))]:
+            with patch.dict(os.environ,COMPANY_SN_LOOKUP_CONFIG=json.dumps(cfg),COMPANY_SN_LOOKUP_TOKEN='dummy'):
+                with self.assertRaises(ValueError):devices.configuration()
+
+class LookupMailboxPermissions(unittest.TestCase):
+    def test_same_thread_and_serial_in_two_mailboxes_require_separate_queries_and_current_membership(self):
+        import test_mailboxes_backend
+        from app import mailboxes
+        fx=test_mailboxes_backend.Mailboxes()
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        self.addCleanup(fx.tearDown)
+        fx.add()
+        fx.change(member_ids=[fx.uid])
+        ids=[fx.first['id'],fx.second['id']]
+        path='/review/threads/t1/customer-profile'
+        for box in [fx.first,fx.second]:
+            with mailboxes.init().connection() as db:row=mailboxes.load(db,box['id'])
+            ctx=mailboxes.current.set(mailboxes.bind(row))
+            try:test_photo_serial.SerialPhoto.fixture(fx,text='My Break X1. Serial Number: '+SERIAL)
+            finally:mailboxes.current.reset(ctx)
+        entered,release=threading.Event(),threading.Event()
+        count=[]
+        def fake(cfg,sn):
+            self.assertEqual(sn,SERIAL)
+            source=mailboxes.current.get().box['id']
+            count.append(source)
+            if source==ids[1]:
+                entered.set()
+                self.assertTrue(release.wait(6))
+            return devices.result('found',first_activated_at='2026-02-03')
+        with patch.dict(os.environ,COMPANY_SN_LOOKUP_CONFIG=json.dumps(dict(CONFIG,mailbox_ids=ids)),COMPANY_SN_LOOKUP_TOKEN='mock'), \
+                patch.object(devices,'activation_provider',side_effect=fake):
+            first=fx.staff.get(path,headers=fx.h(fx.first))
+            self.assertEqual(first.json()['activation']['status'],'found')
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                second=pool.submit(fx.staff.get,path,headers=fx.h())
+                try:
+                    self.assertTrue(entered.wait(5))
+                    fx.change(member_ids=[])
+                finally:release.set()
+                denied=second.result()
+                self.assertEqual(denied.status_code,403)
+                self.assertNotIn('2026-02-03',denied.text)
+            self.assertEqual(fx.staff.get(path,headers=fx.h()).status_code,403)
+            self.assertEqual(count,ids)

@@ -507,6 +507,13 @@ class AfterSalesAgentRunner:
             thread_ctx={**thread_ctx,'attachment_readings':readings,'attachment_text':'\n'.join(
                 r.get('text','') for r in readings if r.get('status')=='read')}
         system_instruction = load_rules_and_skills(self.settings.rules_dir, self.settings.skills_dir)
+        if not thread_ctx.get('followup_instruction'):
+            system_instruction += (
+                "\nOmit salutations. The workbench supplies the localized greeting and configured signature. "
+                "Start with the answer to the customer's current question. Give the solution or verified progress "
+                "in a separate short paragraph. Request a customer action in a final paragraph only if necessary. "
+                "Separate paragraphs by one blank line. A short answer or thank-you can be one paragraph. "
+                "Keep facts, commitments, numbered steps and links intact.\n")
         turns = thread_ctx.get("turns") or []
         attachments = [a for a in thread_ctx.get('attachments',[]) if not is_image(a)]
         website_form = thread_ctx.get("website_form") or {}
@@ -684,6 +691,13 @@ class AfterSalesAgentRunner:
             report=[{k:v for k,v in r.items() if k not in ('text','image_evidence','verified_code128','sn_scores')} for r in readings]
             report=[{k:v for k,v in r.items() if k not in ('image_used_facts','barcode_line')} for r in report]
             focus['image_evidence']=image_prompt
+            system_instruction+=(
+                '\nInterpret the latest customer request in light of the preceding exchange about this same issue. '
+                'A photo may answer a prior question about a part. Use only the scoped visible observations for '
+                'what can actually be seen. Use the customer text to establish the intended part and requested help. '
+                'If no visible observation is available, rely on their description without claiming visual inspection. '
+                'Do not infer breakage, compatibility, entitlement, or shipment from a loose part or its appearance. '
+                'Do not ask again for a supplied photo. Ask about a remaining specific ambiguity only if necessary.')
             draft_inquiry.pop('relevant_facts',None)
             if any(f['field']=='phone' for f in image_snapshot['facts']):
                 profile_facts['fields']={k:v for k,v in profile_facts.get('fields',{}).items() if k!='phone'}
@@ -961,7 +975,7 @@ class AfterSalesAgentRunner:
                 guarded['status_label']='AI-Escalation'
                 focus_verdict={'status':'blocked','reason':problem}
                 outgoing=''
-        if (image_snapshot['images'] and not any('vision' in methods for methods in image_prompt['methods'])
+        if (image_snapshot['images'] and not any(f['method']=='vision' for f in image_prompt['visible_facts'])
                 and re.search(r"(?i)(?:I|we) (?:can see|saw|inspected|examined|reviewed) (?:in |from )?(?:the |your )?(?:photo|picture|image)|(?:the |your )(?:photo|picture|image) (?:clearly )?(?:shows|proves|confirms)|(?:从|看过)(?:您发来的|您的)?(?:图片|照片)(?:中)?可以看出",outgoing)
                 and SAFETY_RISK not in triage.business_risks):
             guarded['internal_summary']+=' 仅有文字读取结果，无法确认图片所示现象，请人工核对。'

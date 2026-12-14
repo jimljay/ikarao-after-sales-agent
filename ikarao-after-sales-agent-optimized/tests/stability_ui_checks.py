@@ -17,6 +17,7 @@ url='https://fixture.test/workbench?inbox=default'
 csp=f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self' data: blob:"
 errors=[]
 attempts=[]
+health_reads=[]
 admin=True
 configured=False
 fail_check=False
@@ -60,6 +61,7 @@ def intercept(route):
         result=dict(ai_available=True,channels=[dict(id='official',mailbox=m['email'],available=True,can_send=True,can_compose=True)])
     elif path=='/review/automation':
         assert req.method=='GET'
+        health_reads.append(path)
         if fail_read:
             return route.fulfill(status=503,json={'detail':'服务暂不可用'})
         result=dict(ready=True,enabled=False,health=h)
@@ -69,7 +71,7 @@ def intercept(route):
         h.update(sync_error=None,last_success=time.time(),can_retry=False)
         result=dict(updated=True,health=h)
     elif path=='/review/mailbox':
-        result=dict(threads=[dict(id='a',thread_id='a',latest_customer_message_id='m',subject='Connecting a second microphone',
+        result=dict(sync=dict(error=h['sync_error'],last_success=h['last_success']),threads=[dict(id='a',thread_id='a',latest_customer_message_id='m',subject='Connecting a second microphone',
              customer='customer@example.test',reply_state='pending',has_agent_draft=True)],total=1,next_page_token='')
     elif path=='/review/threads/a':
         turn=dict(id='m',sender='customer@example.test',body='Can I use two microphones together on my Break X1?')
@@ -117,6 +119,24 @@ with synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN') as 
             until("document.querySelector('#editor').value.includes('Thank you')&&document.querySelector('#auto-status').textContent==='运行正常'")
     go()
     assert not visible('#health-strip')
+    h.update(sync_error='gmail_rate_limited',can_retry=False,next_sync=time.time()+60)
+    page.evaluate('refreshBackground()')
+    assert visible('#health-strip') and '同步异常' in text('#list-state') and not visible('#health-action')
+    h.update(sync_error=None,last_success=time.time())
+    page.evaluate("$('refresh').onclick()")
+    assert not visible('#health-strip') and '同步异常' not in text('#list-state')
+    h.update(sync_error='gmail_rate_limited')
+    page.evaluate('refreshBackground()')
+    page.fill('#editor','Unsaved on limited mailbox')
+    assert '同步异常' in text('#list-state')
+    before=len(health_reads)
+    h.update(sync_error=None,last_success=time.time())
+    page.evaluate('Promise.all([refreshAutomation(),refreshAutomation()])')
+    assert len(health_reads)==before+1 and not attempts
+    assert not visible('#health-strip') and '同步异常' not in text('#list-state')
+    assert page.input_value('#editor')=='Unsaved on limited mailbox'
+    page.fill('#editor','Thank you for your message.')
+    print('PASS manual and background health recovery, shared status check, no forced sync or draft loss')
     shot('normal')
     click('#auto-status')
     assert '已关闭' in text('#health-ai')

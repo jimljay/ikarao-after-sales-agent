@@ -215,12 +215,13 @@ class TestCustomerArchiveFallback(TestHistoryAPI):
 
     def test_recovery_rate_limit_checkpoints_progress_and_backs_off(self):
         archive = store()
+        timestamp = time.time()
         for status, reason in [
             (429, None), (403, 'rateLimitExceeded'), (403, 'userRateLimitExceeded'), (403, 'quotaExceeded'),
         ]:
-            with self.subTest(status=status, reason=reason):
+            with self.subTest(status=status, reason=reason), patch('time.time',return_value=timestamp) as clock:
                 error = RuntimeError()
-                error.resp = SimpleNamespace(status=status, get=lambda key, default: '180')
+                error.resp = SimpleNamespace(status=status, get={'retry-after':'180'}.get)
                 error.content = json.dumps({'error': {'errors': [{'reason': reason}]}}).encode()
                 archive.update_state(phase='recent', recovery_required=True, next_sync=0,
                                      recovery_pending=['t-done', 't-limited', 't-waiting'])
@@ -246,11 +247,15 @@ class TestCustomerArchiveFallback(TestHistoryAPI):
                 asyncio.run(tick())
                 self.gmail.archive_retry_one.assert_not_called()
                 asyncio.run(tick(force=True))
+                self.gmail.archive_retry_one.assert_not_called()
+                clock.return_value = state['next_sync'] + 1
+                asyncio.run(tick(force=True))
                 self.gmail.archive_retry_one.assert_called_once_with('t-limited')
                 self.assertEqual(archive.state()['failure_count'], 2)
 
                 self.gmail.archive_retry_one.reset_mock(side_effect=True)
-                archive.update_state(next_sync=0)
+                clock.return_value = archive.state()['next_sync'] + 1
+                timestamp = clock.return_value + 1000
                 asyncio.run(tick())
                 self.assertEqual(self.gmail.archive_retry_one.call_args_list, [call('t-limited'), call('t-waiting')])
                 self.gmail.archive_sync_page.assert_called_once()
@@ -292,8 +297,12 @@ class TestCustomerArchiveFallback(TestHistoryAPI):
         before=time.time();asyncio.run(tick(force=True));first=store().state()
         self.assertEqual(first['error'],'gmail_rate_limited');self.assertGreaterEqual(first['next_sync'],before+59)
         self.assertEqual(first.get('token',''),'')
-        before=time.time();asyncio.run(tick(force=True));second=store().state()
-        self.assertGreaterEqual(second['next_sync'],before+119)
+        asyncio.run(tick(force=True))
+        self.assertEqual(store().state()['next_sync'],first['next_sync'])
+        self.gmail.archive_sync_page.assert_called_once()
+        with patch('time.time',return_value=first['next_sync']+2):
+            asyncio.run(tick(force=True));second=store().state()
+            self.assertGreaterEqual(second['next_sync'],time.time()+119)
 
 class TestSmallGmailBatches(unittest.TestCase):
     def test_batch_concurrency_is_bounded(self):

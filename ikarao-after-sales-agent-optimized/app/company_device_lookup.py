@@ -1,0 +1,275 @@
+"""Read-only, opt-in company SN lookup. Nothing here writes a profile or a draft."""
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import time
+import uuid
+from datetime import date, datetime
+
+import httpx
+from fastapi import HTTPException
+
+from app import mailboxes, lookup_service_auth
+
+# These endpoints were observed independently on each site's normal device search.
+PRODUCTION_URL='https://admin-api.ikarao.com/sysDevice/list'
+DEMO_URL='https://admin-api-test.ikarao.com/sysDevice/list'
+# Only isolated fixtures may inject a Demo provider. Deployed code leaves it unset.
+activation_provider=None
+
+
+def credential_name(environment):
+    return 'COMPANY_SN_PRODUCTION_AUTHORIZATION' if environment=='production' else 'COMPANY_SN_LOOKUP_TOKEN'
+
+
+def trusted_target(cfg):
+    return (cfg.get('environment'),cfg.get('url')) in (('production',PRODUCTION_URL),('test',DEMO_URL))
+
+
+def result(status, reason='', **fields):
+    return {'status':status,'first_activated_at':None,**({'reason':reason} if reason else {}),**fields}
+
+
+def configuration():
+    raw = os.getenv('COMPANY_SN_LOOKUP_CONFIG', '').strip()
+    if not raw:
+        return None
+    cfg = json.loads(raw)
+    if not isinstance(cfg, dict):
+        raise ValueError('config')
+    if not trusted_target(cfg):
+        raise ValueError('unverified environment or endpoint')
+    if not isinstance(cfg.get('mailbox_ids'),list) or not all(isinstance(v,str) and v for v in cfg['mailbox_ids']) or not cfg['mailbox_ids']:
+        raise ValueError('scope')
+    if ('success_field' in cfg)!=('success_value' in cfg) or ('success_field' in cfg and not isinstance(cfg['success_field'],str)):
+        raise ValueError('business status')
+    return cfg
+
+
+def extract(payload, serial):
+    """Use only the exact device code and actAt. Upstream rows may contain private data."""
+    data=payload['data']
+    total=data['total']
+    if isinstance(total,str) and re.fullmatch(r'[0-9]{1,12}',total):
+        total=int(total)
+    rows=data['records']
+    if type(total) is not int or total<0 or not isinstance(rows,list) or total<len(rows):
+        return result('error','unexpected_response')
+    exact=[]
+    for row in rows:
+        if not isinstance(row,dict) or not isinstance(row.get('sn'),str) or not row['sn']:
+            return result('error','unexpected_response')
+        if row['sn']==serial:exact.append(row)
+    if len(exact)>1:return result('conflict','multiple_matches')
+    if total!=len(rows):return result('error','incomplete_response')
+    if not exact:return result('not_found')
+    stamp=exact[0]['actAt']
+    if stamp is None or stamp=='':return result('found','missing_activation_time')
+    if not valid_time(stamp):return result('error','unexpected_response')
+    return result('found',first_activated_at=stamp)
+
+
+def valid_time(stamp):
+    if not isinstance(stamp,str):return False
+    try:
+        if re.fullmatch(r'\d{4}-\d{2}-\d{2}',stamp):
+            date.fromisoformat(stamp)
+        elif re.fullmatch(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?',stamp):
+            datetime.fromisoformat(stamp)
+        else:return False
+        return True
+    except ValueError:return False
+
+
+def queryable_serial(serial):
+    from app.sn_device import BARE_SERIAL, TOKEN
+
+    if not isinstance(serial, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9-]{3,63}', serial):
+        return False
+    # The product parser already distinguishes known family hints from complete serials.
+    # Keep confirmed legacy identifiers outside these families eligible.
+    return not TOKEN.match(serial) or bool(BARE_SERIAL.fullmatch(serial))
+
+
+def fetch(cfg, serial, *, transport=None):
+    if not trusted_target(cfg):return result('unconfigured','invalid_configuration')
+    production=cfg['environment']=='production'
+    if not production and not isinstance(transport,httpx.MockTransport):
+        return result('unconfigured','demo_offline_only')
+    if not queryable_serial(serial):
+        return result('unavailable','no_confirmed_serial')
+    secret=os.getenv(credential_name(cfg['environment']))
+    if not secret:
+        if not production or not lookup_service_auth.account('COMPANY_SN_PRODUCTION'):
+            return result('unconfigured','missing_service_authorization')
+        origin=PRODUCTION_URL.rsplit('/sysDevice/list',1)[0]
+        try:
+            with httpx.Client(trust_env=False,timeout=3,follow_redirects=False) as client:
+                for attempt in range(2):
+                    with lookup_service_auth.service_headers(client,origin,system='ikarao') as auth:
+                        value=fetch_authorized(cfg,serial,auth['Authorization'],transport,
+                                               detect_expiry=attempt==0)
+                    if value.get('reason')!='session_expired':
+                        return value
+                    client.cookies.clear()
+        except lookup_service_auth.LoginError as exc:return result('error',str(exc))
+        except httpx.TimeoutException:return result('error','timeout')
+        except (httpx.HTTPError,ValueError,TypeError,AttributeError):return result('error','authentication_unavailable')
+    return fetch_authorized(cfg,serial,secret,transport)
+
+
+def fetch_authorized(cfg,serial,secret,transport,*,detect_expiry=False):
+    headers={'Authorization':secret,'Accept-Encoding':'identity','Content-Type':'application/json;charset=UTF-8'}
+    body={'sn':serial,'current':1,'size':2,
+          'email':'','countryFilter':'','model':'','actStartDate':'','actEndDate':''}
+    try:
+        # No browser session, redirects, ambient proxy or HTTP client access log.
+        request=httpx.Request('POST',cfg['url'],json=body,headers=headers,
+                              extensions={'timeout':httpx.Timeout(2).as_dict()})
+        deadline=time.monotonic()+3
+        with (transport if transport is not None else httpx.HTTPTransport(trust_env=False,retries=0)) as connection:
+            response=connection.handle_request(request)
+            try:
+                if detect_expiry and response.status_code==401:return result('error','session_expired')
+                if response.status_code in (401,403):return result('error','permission_denied')
+                if response.status_code==429:return result('error','rate_limited')
+                if response.status_code!=200:return result('error','upstream_error')
+                if response.headers.get('content-encoding','identity').lower()!='identity':
+                    return result('error','unexpected_response')
+                data=bytearray()
+                chunks=response.iter_raw() if not response.is_stream_consumed else [response.content]
+                for chunk in chunks:
+                    if time.monotonic()>deadline:return result('error','timeout')
+                    if len(data)+len(chunk)>65536:return result('error','oversized_response')
+                    data.extend(chunk)
+                payload=json.loads(data)
+                if not isinstance(payload,dict) or payload.get('success') is False:return result('error','upstream_error')
+                if cfg['environment']=='production' and 'code' in payload and payload['code']!=200:
+                    if detect_expiry and payload['code']==401:return result('error','session_expired')
+                    return result('error','permission_denied' if payload['code'] in (401,403) else 'upstream_error')
+                if 'success_field' in cfg and payload.get(cfg['success_field'])!=cfg['success_value']:
+                    return result('error','upstream_error')
+                return extract(payload,serial)
+            finally:
+                response.close()
+    except httpx.TimeoutException:return result('error','timeout')
+    except httpx.HTTPError:return result('error','unavailable')
+    except (KeyError,TypeError,AttributeError,ValueError,RecursionError):return result('error','unexpected_response')
+
+
+def confirmed(store, view, email):
+    """Re-read scoped stored evidence on completion, including concurrent manual changes."""
+    from app.customer_history import identity
+    from app.customer_inquiry import product_summary, read
+    from app.document_reading import ENGINE
+    from app.mail_sync import store as mail_store
+    tid=view['thread_id']
+    archive=mail_store()
+    current=archive.get(tid) or view
+    if identity(current,store.mailbox)!=email:return '', '', 'changed'
+    inquiry=read(store,tid,email)
+    mid=inquiry.get('latest_message_id','')
+    from app.customer_profiles import scoped_view
+    turns=scoped_view(current,email,store.mailbox)['turns']
+    if not mid or not turns or turns[-1].get('id')!=mid:return '', '', 'changed'
+    rows=archive.message_readings(tid,ENGINE)
+    current={**current,'attachment_readings':rows or view.get('attachment_readings',[])}
+    summary,ambiguous,sources=product_summary(current,email,inquiry,store.customer(email),store.mailbox,True)
+    serial=summary.get('serial_number','')
+    origin=sources.get('serial_number',{})
+    manual=origin.get('method')=='manual'
+    if 'serial_number' in ambiguous or (inquiry.get('sn_conflict') and not manual):return mid,'','serial_conflict'
+    if not queryable_serial(serial):
+        return mid,'','no_confirmed_serial'
+    if origin.get('method') not in {'manual','customer_subject','customer_mail','attachment_ocr','forwarded_receipt'}:
+        return mid,'','no_confirmed_serial'
+    if origin['method']=='attachment_ocr' and origin.get('reading_reliability') not in {'text','high_confidence_ocr'}:
+        return mid,'','no_confirmed_serial'
+    return mid,serial,''
+
+
+def claim(store, key):
+    """Atomic, bounded claim shared by workbench processes; crashed owners expire."""
+    now=time.time()
+    with store.db() as db:
+        db.execute('CREATE TABLE IF NOT EXISTS company_serial_cache (key TEXT PRIMARY KEY, token TEXT, until REAL, payload TEXT)')
+        db.execute('BEGIN IMMEDIATE')
+        old=db.execute('SELECT until,payload FROM company_serial_cache WHERE key=?',(key,)).fetchone()
+        if old and old[0]>now:
+            return '',json.loads(old[1]) if old[1] else result('pending')
+        db.execute('DELETE FROM company_serial_cache WHERE rowid IN (SELECT rowid FROM company_serial_cache WHERE until<=? LIMIT 64)',(now,))
+        if db.execute("SELECT COUNT(*) FROM company_serial_cache WHERE token!='' AND until>?",(now,)).fetchone()[0]>=4:
+            return '',result('pending','busy')
+        owner=uuid.uuid4().hex
+        db.execute('INSERT OR REPLACE INTO company_serial_cache VALUES (?,?,?,NULL)',(key,owner,now+15))
+        return owner,None
+
+
+def lookup(store,view,email):
+    try:cfg=configuration()
+    except (KeyError,TypeError,ValueError):return result('unconfigured','invalid_configuration')
+    if not cfg:return result('unconfigured')
+    provider=fetch if cfg['environment']=='production' else activation_provider
+    if provider is None:return result('unconfigured','demo_offline_only')
+    authorization=os.getenv(credential_name(cfg['environment']))
+    if cfg['environment']=='production':
+        authorization=lookup_service_auth.cache_identity(authorization,'COMPANY_SN_PRODUCTION')
+    if not authorization:return result('unconfigured','missing_service_authorization')
+    return scoped_lookup(store,view,email,cfg,authorization,'activation-only-scoped-v3',provider,result)
+
+
+def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result):
+    """Cache a narrow projection only for the current authorized device and message."""
+    bound=mailboxes.current.get()
+    if not bound or not bound.actor_id or bound.box['email'].casefold()!=store.mailbox or bound.box['id'] not in cfg['mailbox_ids']:
+        return status_result('unavailable','mailbox_not_enabled')
+    mailboxes.recheck()
+    try:
+        mid,serial,reason=confirmed(store,view,email)
+        if reason:return status_result('conflict' if reason=='serial_conflict' else 'unavailable',reason)
+        credential_scope=hashlib.sha256(authorization.encode()).hexdigest()
+        key=hashlib.sha256(json.dumps([namespace,credential_scope,cfg,bound.box['id'],store.mailbox,view['thread_id'],email,mid,serial],sort_keys=True).encode()).hexdigest()
+        owner,value=claim(store,key)
+        if not owner and value.get('status')=='pending':
+            return status_result('pending',value.get('reason',''))
+        if owner:
+            mailboxes.recheck()
+            value=provider(cfg,serial)
+            try:
+                mailboxes.recheck()
+                unchanged=confirmed(store,view,email)==(mid,serial,'')
+            except HTTPException:
+                with store.db() as db:db.execute('DELETE FROM company_serial_cache WHERE key=? AND token=?',(key,owner))
+                raise
+            if not unchanged:
+                with store.db() as db:db.execute('DELETE FROM company_serial_cache WHERE key=? AND token=?',(key,owner))
+                return status_result('unavailable','changed')
+            ttl={'found':900,'not_found':120,'conflict':120}.get(value['status'],30)
+            with store.db() as db:
+                change=db.execute("UPDATE company_serial_cache SET token='',until=?,payload=? WHERE key=? AND token=?",
+                                  (time.time()+ttl,json.dumps(value),key,owner))
+                if not change.rowcount:return status_result('pending','superseded')
+        mailboxes.recheck()
+        if confirmed(store,view,email)!=(mid,serial,''):return status_result('unavailable','changed')
+        return {**value,'message_id':mid,'serial_number':serial,**({'environment':cfg['environment']} if 'environment' in cfg else {})}
+    except sqlite3.Error:
+        return status_result('error','storage_unavailable')
+
+def after_reading(view):
+    """Trigger only under an already authorized mailbox. Never attach results to the LLM context."""
+    if not mailboxes.current.get():return
+    from app.customer_history import identity
+    from app.feature_routes import store as feature_store
+    s=feature_store()
+    try:
+        email=identity(view,s.mailbox)
+        if os.getenv('COMPANY_SN_LOOKUP_CONFIG'):
+            lookup(s,view,email)
+        if os.getenv('METABASE_SHIPMENT_CONFIG'):
+            from app.shipment_channel import lookup as shipment_lookup
+            shipment_lookup(s,view,email)
+    except HTTPException:
+        # The viewer may have logged out or lost mailbox access during OCR.
+        return

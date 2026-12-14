@@ -1,4 +1,5 @@
 import asyncio
+import time
 import unittest
 from unittest.mock import patch, MagicMock
 from googleapiclient.errors import HttpError
@@ -73,11 +74,16 @@ class DraftLookup(unittest.TestCase):
         s.update_job(old['id'],status='complete',result={'draft':self.data})
         def run():
             return self.client.post('/review/threads/t1/followup-draft',headers=test_api.HEADERS,json=dict(confirmed=True,reply_language='en'))
-        with patch.object(fr,'launch_job') as launch:
+        with patch.object(fr,'launch_job') as launch, patch('app.gmail_quota.time') as clock:
+            clock.time.return_value=time.time()
             for code in (403,429,503):
                 self.gmail.read_review_draft.side_effect=HttpError(Response({'status':str(code)}),b'{}')
-                self.assertGreaterEqual(run().status_code,400)
+                response=run()
+                self.assertGreaterEqual(response.status_code,400)
                 launch.assert_not_called()
+                if code==429:
+                    clock.time.return_value+=int(response.headers['Retry-After'])+1
+            self.assertEqual(self.gmail.read_review_draft.call_count,3)
             self.gmail.read_review_draft.side_effect=lambda _:dict(self.data,body='Manually changed')
             self.assertEqual(run().json()['id'],old['id'])
             self.assertEqual(s.job(old['id'])['result']['draft']['body'],'Manually changed')

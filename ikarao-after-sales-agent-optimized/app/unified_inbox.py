@@ -146,10 +146,9 @@ def rows_for_box(db, archive, box, state, scope, q, draft_filter, sort, cursor, 
                     [*params,bid,*(cursor or ()),limit+1]).fetchall()
     result=[]
     for row in page:
-        value=_listed_summary(row['summary'])
+        value=_listed_summary(row['summary'],rating_at=(row['parent'],now))
         if row['disposition']:
             value['disposition']={**json.loads(row['disposition']),'active':True}
-        value.update(rating_fields(value,row['parent'],now))
         value.update(mailbox_id=bid,mailbox_email=box['email'],mailbox_revision=box['revision'],
                      mailbox_channel=box['channel'],id=row['tid'],thread_id=row['tid'],
                      customer_received_ms=row['ms'] if row['ms'] and row['ms']>0 else None)
@@ -172,7 +171,9 @@ def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
         # Refresh a bounded portion of this user's current pending queues on first access.
         # Later pages remain read-only. Unrelated archived rows are never enqueued.
         if state=='pending' and not page_token:
-            budget=16
+            # Refresh a bounded full working queue before ordering the first
+            # urgent page. Background sync continues larger backlogs in chunks.
+            budget=160 if sort=='priority' else 16
             for box in boxes:
                 if budget<=0:break
                 candidate=MailArchive(mail_sync.archive_path(),box['email'],read_only=True)

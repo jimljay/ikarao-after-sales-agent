@@ -245,7 +245,11 @@ def plan_reply(turns, subject="", triage=None):
     next_step = _STEPS[intent]
     if "software_update" in secondary:
         next_step += " " + _STEPS["software_update"]
-    rating = evaluate(turns, customer_turn_bodies(turns)[-1] if bodies else "", subject, intent, deadline)
+    from app.shipping_priority import timing_evidence
+    original_text = latest + "\n" + current_title
+    priority_text = timing_evidence(original_text)
+    score_deadline = deadline if priority_text == original_text or intent == "resolved" else _deadline(priority_text)
+    rating = evaluate(turns, customer_turn_bodies(turns)[-1] if bodies else "", subject, intent, score_deadline)
     if rating.get("priority_transport"):
         next_step = "Address the return-label and drop-off question. Carrier, label issuance, and safe transport must be checked by a human before packing or moving the device."
         intent = "return_status"

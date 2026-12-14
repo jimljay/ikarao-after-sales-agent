@@ -1,0 +1,350 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ikarao scoped evidence v1",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "mailbox": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thread": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "mailbox",
+        "thread",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "entities": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "type": {
+                "const": "customer"
+              },
+              "fields": {
+                "type": "object",
+                "properties": {
+                  "customer_phone": {
+                    "$ref": "#/$defs/field"
+                  }
+                },
+                "required": [
+                  "customer_phone"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "fields"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "type": {
+                "const": "order"
+              },
+              "fields": {
+                "type": "object",
+                "properties": {
+                  "recipient_phone": {
+                    "$ref": "#/$defs/field"
+                  },
+                  "order_number": {
+                    "$ref": "#/$defs/field"
+                  },
+                  "tracking_number": {
+                    "$ref": "#/$defs/field"
+                  },
+                  "purchase_channel": {
+                    "$ref": "#/$defs/field"
+                  }
+                },
+                "required": [
+                  "recipient_phone",
+                  "order_number",
+                  "tracking_number",
+                  "purchase_channel"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "fields"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "type": {
+                "const": "device"
+              },
+              "fields": {
+                "type": "object",
+                "properties": {
+                  "inquiry_model": {
+                    "$ref": "#/$defs/field"
+                  },
+                  "expected_model": {
+                    "$ref": "#/$defs/field"
+                  },
+                  "packaging_model": {
+                    "$ref": "#/$defs/field"
+                  },
+                  "device_model": {
+                    "$ref": "#/$defs/field"
+                  },
+                  "serial_number": {
+                    "$ref": "#/$defs/field"
+                  },
+                  "shipment_channel": {
+                    "$ref": "#/$defs/field"
+                  },
+                  "first_activated_at": {
+                    "$ref": "#/$defs/field"
+                  },
+                  "visual_observations": {
+                    "$ref": "#/$defs/field"
+                  }
+                },
+                "required": [
+                  "inquiry_model",
+                  "expected_model",
+                  "packaging_model",
+                  "device_model",
+                  "serial_number",
+                  "shipment_channel",
+                  "first_activated_at",
+                  "visual_observations"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "fields"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "review": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "source",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "version",
+    "scope",
+    "entities",
+    "review"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "field": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "unknown",
+            "candidate",
+            "conflict",
+            "observed",
+            "verified",
+            "manual",
+            "cleared"
+          ]
+        },
+        "value": {
+          "oneOf": [
+            {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1
+            }
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "value",
+        "evidence"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "candidate",
+                  "conflict",
+                  "unknown",
+                  "cleared"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "value": {
+                "type": [
+                  "string",
+                  "array"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "subject",
+            "body",
+            "form",
+            "attachment_text",
+            "manual",
+            "visual",
+            "device_label",
+            "lingxing",
+            "aika_production",
+            "metabase_210"
+          ]
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strength": {
+          "enum": [
+            "manual",
+            "verified",
+            "observed",
+            "candidate",
+            "conflict"
+          ]
+        },
+        "start": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "end": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "location": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "message",
+        "kind",
+        "value",
+        "strength",
+        "start",
+        "end",
+        "location"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

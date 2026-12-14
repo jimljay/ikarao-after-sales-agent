@@ -6,7 +6,12 @@ from email.utils import parsedate_to_datetime
 
 from app.emotion_guardrails import ACTIVE_FIRE_PATTERNS, SAFETY_ESCALATION_PATTERNS, clean_customer_text
 
-VERSION = 2
+from app.priority_evidence import (aging, deadline_clauses, deadline_kind, low_priority,
+                                   named_date, substantive, waiting_start)
+
+from app.shipping_priority import dispatch_cutoffs, shipping_action, timing_evidence
+
+VERSION = 7
 HOUR = 3600000
 RETURN = re.compile(r'\b(?:return(?:ing)?|ship(?:ping)? (?:it|the unit) back|drop[ -]?off|prepaid|return label|rma|ups|fedex|courier|pack(?:ing)? (?:it|the|my)|box it up)\b|退运|退货|面单|寄回|交寄|取件|装箱|投递',re.I)
 PENDING = re.compile(r'\b(?:waiting|still need|not (?:yet )?(?:received|arrived)|any update|where is|checking in|following up|when will|status)\b|等(?:待|着)|未收到|没收到|进度|何时|催',re.I)
@@ -15,7 +20,7 @@ COMPANY = re.compile(r'\b(?:attached|provided|submitted|sent (?:the|my|you)|sent
 IMPACT = re.compile(r"\b(?:won['’]?t|can(?:no|')t|cannot|unable to|does(?:n['’]?t| not)|no longer|no (?:sound|power)|unusable|dead on arrival|stopped working)\b|无法|不能开机|没声音|用不了|无法充电|无法启动",re.I)
 FAILED = re.compile(r'\b(?:still (?:fails?|broken|silent|not working|doesn.t work)|(?:twice|three times|several times|repeatedly|multiple times)|nothing (?:has )?worked|again.{0,25}no (?:reply|response|sound))\b|多次|反复|仍然.{0,8}(?:无效|无法)|试了.{0,4}次',re.I)
 LATE = re.compile(r'\b(?:overdue|past due|missed (?:the|your) deadline|promised.{0,55}(?:ago|yesterday|last week)|was due (?:yesterday|last)|days? past)\b|逾期|已过期|承诺.{0,8}(?:昨天|上周)|超过.{0,6}承诺',re.I)
-END = re.compile(r'\b(?:works? now|working (?:now|again)|(?:issue|problem) (?:is |has been )?(?:fixed|resolved)|all (?:fixed|sorted)|nothing else|all good|no further help)\b|已(?:经)?(?:解决|修好)|现在正常|不用再处理',re.I)
+END = re.compile(r'\b(?:works? now|working (?:now|again)|(?:issue|problem) (?:is |has been )?(?:fixed|resolved)|(?:all|everything) (?:is |has been )?(?:fixed|sorted|resolved)|nothing else|all good|no further help)\b|已(?:经)?(?:解决|修好)|现在正常|不用再处理',re.I)
 IRREV = re.compile(r'\b(?:last (?:chance|day)|final (?:deadline|chance)|(?:return|appeal|claim|dispute|filing|refund) (?:window|deadline)|flight (?:leaves|departs)|lose (?:my|our|the) (?:right|eligibility)|expires?|nonrefundable)\b|最后机会|申诉期限|退货窗口|错过就|失去资格|不可延期',re.I)
 DUE = re.compile(r'\b(?:deadline|by|before|must|need|due|expires?|starts?|ends?|closes?|promised|will send)\b|截止|到期|之前|必须|演出|承诺|需在',re.I)
 NEAR = re.compile(r'\b(?:today|tomorrow|tonight|this (?:weekend|afternoon|evening)|within (?:an?|one) hour)\b|今天|明天|今晚|本周末',re.I)
@@ -117,8 +122,6 @@ def incident(turns,latest,subject):
 
 def _exact_deadline(text,turn):
     """Anchor exact intervals to message receipt; calendar times need a known offset."""
-    if not DUE.search(text):
-        return None
     stamp=turn.get('received_ms') or 0
     match=re.search(r'\b(?:in|within)\s+(\d{1,3}|an?|one|two)\s+(minutes?|hours?|days?)\b|(\d{1,3})\s*(分钟|小时|天)(?:后|内)',text,re.I)
     if match and stamp:
@@ -152,16 +155,17 @@ def _exact_deadline(text,turn):
     return None
 
 
-def deadline_window(text,turn):
-    """Exact time when supplied, otherwise both bounds of a known local calendar day."""
-    exact=[]
-    days=[]
-    for clause in re.split(r'[.!?;。！？；\n]',text):
-        if not DUE.search(clause):
+def deadline_items(text,turn):
+    """Keep action, precision and consequence together. A day is never an invented exact time."""
+    for clause in deadline_clauses(timing_evidence(text)):
+        kind=deadline_kind(clause)
+        if not DUE.search(clause) and kind=='other':
+            continue
+        if kind=='other' and not re.search(r'(?i)\b(?:deadline|expires?|starts?|ends?|closes?|must|promised|due|will send|need.{0,48}(?:by|before)|by (?:today|tomorrow))\b|截止|到期|必须|演出|承诺|需在',clause):
             continue
         value=_exact_deadline(clause,turn)
         if value is not None:
-            exact.append(value)
+            yield kind,value,None,bool(IRREV.search(clause))
             continue
         try:
             base=parsedate_to_datetime(turn.get('date') or '')
@@ -175,22 +179,55 @@ def deadline_window(text,turn):
             elif absolute:
                 day=datetime.fromisoformat(absolute[0]).date()
             else:
-                continue
+                day=named_date(clause,base)
+                if day is None:continue
             start=datetime.combine(day,day_time.min,base.tzinfo)
-            days.append((int(start.timestamp()*1000),int((start+timedelta(days=1)).timestamp()*1000)))
+            yield kind,None,int((start+timedelta(days=1)).timestamp()*1000),bool(IRREV.search(clause))
         except (ValueError,TypeError,OverflowError):
             continue
-    if exact and (not days or min(exact)<min(days)[1]):
-        return min(exact),None
-    return (None,min(days)[1]) if days else (None,None)
+
+
+def deadline_window(text,turn):
+    items=list(deadline_items(text,turn))
+    return min(items,key=lambda x:x[1] or x[2])[1:3] if items else (None,None)
+
+
+def outstanding_windows(current,last,prior,reminder,waiting):
+    items=list(deadline_items(current,last))
+    # Do not renew a relative deadline just because the customer nudged us.
+    # A real answer ends the response clock, not a separately promised action.
+    same_issue = reminder or waiting or bool(re.search(
+        r'(?i)\b(?:still|any update|following up|tracking|another reminder|again|no response|no reply)\b|仍未|催问|进度',current))
+    kinds={item[0] for item in items}
+    if same_issue or kinds:
+        for earlier in reversed(prior):
+            if earlier.get('is_draft') or earlier.get('role')=='draft':continue
+            previous=authored(earlier.get('body'))
+            if earlier.get('is_support') or earlier.get('role')=='support':
+                if not substantive(earlier,previous):continue
+                if same_issue and PROMISE.search(previous):
+                    items.extend(deadline_items(previous,earlier))
+                break
+            if END.search(previous):break
+            if low_priority(previous) or earlier.get('profile_eligible') is False:continue
+            items.extend(item for item in deadline_items(previous,earlier)
+                         if same_issue or (item[0] in kinds and item[0]!='other'))
+    earliest={}
+    for item in sorted(items,key=lambda x:x[1] or x[2]):
+        earliest.setdefault(item[0],item)
+    return list(earliest.values())
 
 
 POLICY={
+ 'promotion':(1,'发件人主动推销产品或服务，未提出客户采购或售后请求。','按推广邮件核对，不随等待时间升级。'),
+ 'test_notice':(1,'明确为无需处理的测试通知。','无需跟进，保留人工判断。'),
  'danger':(5,'本轮来信报告了设备或人身安全危险。','立即停用并转人工安全处置。'),
  'last_chance':(5,'客户说明不可挽回的办理期限已逼近。','优先核对截止时间并安排人工处理。'),
  'overdue':(4,'客户仍在等待，来信或先前承诺显示约定时限已过。','核查此前承诺和实际进度，给出可确认的下一步。'),
  'due':(4,'本次待办有明确的近期使用或办理期限。','先核对时限，再确认能及时完成的动作。'),
  'failed':(4,'客户多次尝试后问题仍妨碍使用或办理。','停止重复已有步骤，核查上轮结果并升级处理。'),
+ 'return_decision':(4,'',''),
+ 'shipping_action':(4,'客户要求在发货前变更或拦截订单，办理窗口需优先核实。','先核实订单履约进度及可办理的操作。'),
  'transport':(3,'本轮在问退运；先前报告过设备安全异常。','人工核对安全退运方式、面单和指定承运商。'),
  'company':(3,'客户已提供所需信息，或正在等客服办理已提出的事项。','核对已收到的资料、约定事项和实际办理进度。'),
  'impact':(3,'本轮问题已影响设备的核心使用功能。','结合客户已试步骤推进排查或安排人工核对。'),
@@ -201,6 +238,7 @@ POLICY={
 
 
 def effective(code, due_ms, irreversible, now_ms=None, day_end=None):
+    if code in ('promotion','test_notice','closed'):return code
     now=time.time()*1000 if now_ms is None else now_ms
     if day_end and code not in ('danger','closed'):
         if now>=day_end:return 'overdue'
@@ -222,33 +260,52 @@ def evaluate(turns,latest,subject,intent,legacy_deadline,*,now_ms=None):
     support_text=authored(support.get('body'))
     transport=bool(RETURN.search(current) or (PENDING.search(text) and RETURN.search(support_text)))
     waiting=bool(PENDING.search(current) or transport)
-    due,day_end=deadline_window(current,last)
-    promise=bool(PROMISE.search(support_text))
-    if not (due or day_end) and promise and waiting:
-        due,day_end=deadline_window(support_text,support)
-    irreversible=bool(IRREV.search(current))
+    promise=bool(PROMISE.search(support_text) and substantive(support,support_text))
     # A status-only reminder can refer back to the still-open deadline. An
     # unrelated concrete question cannot inherit it just by sharing the thread.
     reminder=bool(re.fullmatch(
         r"(?:(?:hello|hi|thanks?|thank you|please|just|I(?: am|.m)?|any (?:news|updates?)|checking (?:in|back)|"
         r"following up|still waiting|on this|about this|is there (?:any )?(?:news|an? update)|"
         r"请问|有进展吗|有消息吗|催一下|谢谢|[,.!?，。！？\s])+)",text,re.I))
+    nature=low_priority(text,title) if safety!='active' else ''
+    action_request=shipping_action(current)
+    if reminder and not action_request:
+        for earlier in reversed(prior):
+            if earlier.get('is_draft') or earlier.get('role')=='draft':continue
+            previous=authored(earlier.get('body'))
+            if earlier.get('is_support') or earlier.get('role')=='support':
+                if substantive(earlier,previous):break
+            elif not low_priority(previous):
+                if shipping_action(previous):action_request=True
+                if action_request or not PENDING.search(previous):break
+    windows=[] if nature else outstanding_windows(current,last,prior,reminder,waiting)
+    if action_request and not nature:
+        dispatch_sources=[(current,last)]
+        # An immediately preceding warehouse confirmation keeps its original clock.
+        # A stale, superseded or different-order confirmation cannot set this cutoff.
+        if prior and prior[-1] is support and substantive(support,support_text):
+            order_id = r'(?i)(?:\border\s*(?:number|no\.?|#)|#)\s*([a-z]*\d[\w-]*)'
+            ids=set(re.findall(order_id, (current+' '+subject+' '+support_text).casefold()))
+            if len(ids)<=1 and not re.search(r'\b(?:another|different|other|second) order\b|另一个订单',current,re.I):
+                dispatch_sources.append((support_text,support))
+        for evidence,source in dispatch_sources:
+            for clause in dispatch_cutoffs(evidence):
+                cutoff=_exact_deadline(clause,source)
+                if cutoff and (source is last or cutoff>=(last.get('received_ms') or 0)):
+                    windows.append(('dispatch',cutoff,None,True))
+        windows.sort(key=lambda w:(w[1] or w[2], not w[3]))
+    kind,due,day_end,irreversible=windows[0] if windows else ('',None,None,False)
     carried_impact=False
     if reminder:
         for earlier in reversed(prior):
             previous=authored(earlier.get('body'))
-            if END.search(previous):
-                break
-            staff=earlier.get('is_support') or earlier.get('role')=='support'
-            if staff and not PROMISE.search(previous):
+            if END.search(previous):break
+            if earlier.get('is_support') or earlier.get('role')=='support':
+                if substantive(earlier,previous):break
                 continue
-            if not staff and IMPACT.search(previous):
+            if IMPACT.search(previous):
                 carried_impact=True
-            if not (due or day_end):
-                due,day_end=deadline_window(previous,earlier)
-                if due or day_end:
-                    irreversible=bool(IRREV.search(previous))
-                    break
+                break
     # Keep distinct the evidence of an outstanding action and its time sensitivity.
     open_request=bool('?' in current or '？' in current or waiting or re.search(r'\b(?:but|however|except|still need)\b|但是|还需要',text,re.I))
     core_impact=bool(IMPACT.search(current) and (intent!='general' or re.search(
@@ -272,10 +329,13 @@ def evaluate(turns,latest,subject,intent,legacy_deadline,*,now_ms=None):
                 break
             if any(hazards(body)[:2]):
                 break
+    timed_text=timing_evidence(current)
     if safety=='active':code='danger'
+    elif nature:code=nature
     elif LATE.search(current) and (waiting or PROMISE.search(current)):code='overdue'
     elif repeated_failure and (core_impact or waiting):code='failed'
-    elif legacy_deadline>=4 or (DUE.search(current) and NEAR.search(current)):code='due'
+    elif action_request:code='shipping_action'
+    elif legacy_deadline>=4 or (DUE.search(timed_text) and NEAR.search(timed_text)):code='due'
     elif END.search(text) and not safety_open and SAFE_HANDOVER.search(text) and not open_request:
         code='closed'
     elif safety_open and transport:code='transport'
@@ -287,13 +347,20 @@ def evaluate(turns,latest,subject,intent,legacy_deadline,*,now_ms=None):
     elif not current:code=None
     else:code='routine'
     if code is None:return dict(priority=None,priority_version=VERSION,priority_safety=safety)
+    if code=='closed':
+        windows=[]
+        kind,due,day_end,irreversible='',None,None,False
     effective_code=effective(code,due,irreversible,now_ms,day_end)
     rank,reason,action=POLICY[effective_code]
     transport = transport and safety_open and code!='closed'
     if safety=='history' and transport:
         if effective_code!='transport':reason=reason.rstrip('。')+'，同案曾报告设备安全异常。'
         action=POLICY['transport'][2]
+    start=None if code=='closed' or nature else waiting_start(turns,authored,END)
+    rank,reason,action,hours,severe=aging(rank,reason,action,start,time.time()*1000 if now_ms is None else now_ms)
     return dict(priority=rank,priority_version=VERSION,priority_reason=reason,priority_action=action,
+                priority_waiting_ms=start,priority_wait_hours=hours,priority_severe_overdue=severe,
+                priority_deadline_kind=kind,priority_deadlines=windows,
                 priority_code=code,priority_safety=safety,priority_transport=safety=='history' and transport,
                 priority_deadline_ms=due,priority_day_end_ms=day_end,priority_irreversible=irreversible,priority_fire=fire)
 

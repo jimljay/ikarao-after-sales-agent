@@ -96,6 +96,8 @@ def search(archive,query,offset,limit,scope='archive',sort=None):
         threads=[]
         for row in rows:
             summary=json.loads(row['summary'])
+            summary.pop('ticket_triage',None)
+            summary.pop('triage_input_hash',None)
             decision={k:row[k] for k in ('thread_id','message_id','revision','actor','actor_id','updated_at')}
             threads.append({**summary,'customer_received_ms':summary.get('latest_customer_ms') or summary.get('received_ms'),
                             'channel':'official','channel_label':'官网邮箱','disposition':{**decision,'active':True}})

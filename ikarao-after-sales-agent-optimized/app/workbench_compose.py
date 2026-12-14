@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import re
 import time
 from typing import Literal
@@ -216,5 +217,12 @@ async def phone_sync(payload:SyncMode):
 
 @router.get('/threads/{thread_id}/activation')
 async def activation_status(thread_id:str):
+    from app.company_device_lookup import lookup
+    from app.feature_routes import customer_view, store
+    from app.customer_inquiry import ensure
     from app.workbench_channels import activation
-    return activation()
+    if not os.getenv('COMPANY_SN_LOOKUP_CONFIG'):return activation()
+    view,email=await customer_view(thread_id)
+    s=store()
+    await asyncio.to_thread(ensure,s,view,email)
+    return await asyncio.to_thread(lookup,s,view,email)

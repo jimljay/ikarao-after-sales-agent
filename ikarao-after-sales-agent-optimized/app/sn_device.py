@@ -64,7 +64,7 @@ def normalize_label(line):
 
 def reading_parts(row):
     """Use individual serial scores without promoting the rest of a weak OCR result."""
-    if row.get('barcode_conflict'):
+    if row.get('barcode_conflict') or row.get('serial_conflict'):
         yield {**row,'confidence':None}
         return
     code=row.get('verified_code128')
@@ -77,7 +77,7 @@ def reading_parts(row):
         yield {**row,'text':'SN: '+code,'code128_match':True}
         lines[idx]=''
         row={**row,'text':'\n'.join(lines)}
-    if not row.get('sn_scores') or row.get('engine') not in {'apple-vision','tesseract'}:
+    if not row.get('sn_scores') or row.get('engine') not in {'apple-vision','tesseract','paddle-local'}:
         if row.get('engine') in {'apple-vision','tesseract'}:
             row={**row,'text':'\n'.join(normalize_label(line) for line in row['text'].split('\n'))}
         yield row
@@ -96,6 +96,14 @@ def compatible(model, family):
     return bool(re.fullmatch(r'(?:Ikarao\s+)?'+re.escape(family)+r'(?:\s*[（(]?WBT\d+[A-Z]*[）)]?)?',model.strip(),re.I))
 
 
+def multiple_devices(text):
+    return bool(re.search(
+        r'(?i)\b(?:both|two|multiple|different|[2-9])\s+(?:(?:different|separate|distinct|my|of my)\s+)?'
+        r'(?:devices|machines|speakers|units|serial numbers|S/?Ns)\b'
+        r'|\b(?:original|old) (?:device|speaker|unit|machine)\b[^.!?\n]{0,45}\b(?:and|vs\.?)\b[^.!?\n]{0,22}\breplacement\b'
+        r'|(?:两|二|多|[2-9])[台个支](?:不同的?)?(?:机器|设备|音箱|音响|序列号|SN)',text))
+
+
 def subject_facts(subject,turn,view):
     """A subject is evidence for this turn only. Do not import orders from it."""
     if not subject or turn.get('profile_file'):
@@ -108,6 +116,8 @@ def subject_facts(subject,turn,view):
 def serial_context(view, latest, profile, text, subject=''):
     """Read only same-message customer evidence, including already available file readings."""
     mid = latest.get('id','')
+    if multiple_devices(text):
+        return []
     items = hints(text, mid, 'customer_mail')
     if subject:
         items.extend(hints(subject,mid,'customer_subject'))

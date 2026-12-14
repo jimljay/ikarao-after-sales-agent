@@ -1,6 +1,8 @@
 """Read every supported attachment before drafting. Never execute document content."""
 from __future__ import annotations
 import asyncio
+from contextlib import nullcontext
+import hashlib
 import io
 import json
 import os
@@ -12,17 +14,17 @@ import struct
 import subprocess
 import tempfile
 import threading
+from time import time
 import zipfile
 from pathlib import Path
-from time import time
-from app import document_worker as worker
+from app import document_worker as worker, paddle_evidence
 from xml.etree import ElementTree as ET
 
 MAX_PAGES=80
 MAX_CHARS=160000
 MAX_IMAGE_PIXELS=30_000_000
 ENGINE='document-ocr-v1'
-IMAGE_ENGINE='image-observations-v2'
+IMAGE_ENGINE='image-observations-v4' + ('-dual-local' if paddle_evidence.enabled() else '')
 IMAGE_UPGRADE_RETRY_SECONDS=300
 _compile_lock=threading.Lock()
 
@@ -225,7 +227,28 @@ def ocr_image(data):
         result=subprocess.run([tesseract,'stdin','stdout','-l',os.getenv('OCR_LANGUAGES','eng+chi_sim'),'tsv'],
                               input=png,capture_output=True,timeout=90)
         if result.returncode:raise DocumentError('OCR 引擎读取失败，请核查语言包和图片。')
-        return _tesseract_result(result.stdout,png,tesseract)
+        first = _tesseract_result(result.stdout,png,tesseract)
+        if first['sn_scores'] or (first['text'].strip() and not any(
+                _SERIAL_LABEL.search(line) for line in first['text'].splitlines())):
+            return first
+        # A small display surrounded by a dark bezel often yields an empty page.
+        # Try sparse text on an enlarged frame. Preserve the original if still uncertain.
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(png)) as image:
+            if max(image.size)>1400:return first
+            scaled=ImageOps.autocontrast(image.convert('L')).resize(
+                (image.width*2,image.height*2), Image.Resampling.LANCZOS)
+            buf=io.BytesIO()
+            scaled.save(buf,format='PNG')
+        try:
+            extra=subprocess.run([tesseract,'stdin','stdout','-l','eng','--psm','11','tsv'],
+                                 input=buf.getvalue(),capture_output=True,timeout=6)
+            if not extra.returncode:
+                second=_tesseract_result(extra.stdout,buf.getvalue(),tesseract)
+                if second['sn_scores'] or not first['text'].strip():return second
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        return first
     if platform.system()!='Darwin':raise DocumentError('未配置 OCR 引擎；请安装 Tesseract 和语言包。')
     folder=Path(tempfile.gettempdir())/'ocr-runtime';folder.mkdir(parents=True,exist_ok=True);folder.chmod(0o700)
     executable=folder/'vision-ocr-v1'
@@ -271,7 +294,7 @@ def _barcode_label(image, *, decoded=None):
     from PIL import Image,ImageOps
     from app.sn_device import BARE_SERIAL
     gray=ImageOps.grayscale(image)
-    gray.thumbnail((1024,1024),Image.Resampling.LANCZOS)
+    gray.thumbnail((2000,2000),Image.Resampling.LANCZOS)
     if max(gray.size)<180:return None
     found=set() if decoded is None else decoded
     candidate=None
@@ -325,7 +348,13 @@ def _with_barcode(image,reading):
     if len(decoded)>1 or existing-decoded:
         # A conflicting code must not become the single selected device.
         return {**reading,'barcode_conflict':True,'sn_scores':{}}
-    if not token:return reading
+    if not token and len(decoded)==1 and existing==decoded:
+        # Full-frame OCR may read the label better than the crop under a tilted code.
+        value=next(iter(decoded))
+        if re.search(r'(?i:\b(?:S\s*/?\s*N|Serial\s*(?:Number|No\.?))|序列[号號])\s*[:：#]?\s*'
+                     +re.escape(value)+r'(?![a-zA-Z0-9-])',reading['text']):
+            token=value
+    if not token:return {**reading,'unverified_code128':next(iter(decoded))}
     line='SN: '+token
     index=str(reading['text'].count('\n')+1)
     return {**reading,'text':_bounded(reading['text']+'\n'+line),
@@ -371,11 +400,18 @@ def _read_local(data,filename,mime):
                     image.seek(index)
                 frame = _image_rgb(image)
                 out=io.BytesIO();frame.save(out,format='PNG')
-                reading=ocr_image(out.getvalue())
+                try:
+                    reading=ocr_image(out.getvalue())
+                except (DocumentError, subprocess.TimeoutExpired) as error:
+                    reading=_with_barcode(frame,{'engine':'tesseract','text':'','confidence':None})
+                    if not (reading.get('verified_code128') or reading.get('unverified_code128')):raise error
+                    frames.append(reading)
+                    continue
                 if count==1:
                     reading=_with_barcode(frame,reading)
                 frames.append(reading)
-        if any(f.get('confidence') is not None and f['confidence']<0.35 and not f.get('sn_scores') for f in frames):
+        if any(f.get('confidence') is not None and f['confidence']<0.35 and not f.get('sn_scores')
+               and not f.get('unverified_code128') and not f.get('barcode_conflict') for f in frames):
             raise DocumentError('图片文字识别可信度过低，请人工核对。')
         result={'text':_bounded('\n\n'.join(f['text'] for f in frames)),
                 'engine':frames[0]['engine'],'confidence':min((f['confidence'] for f in frames if f.get('confidence') is not None),default=None)}
@@ -388,7 +424,7 @@ def _read_local(data,filename,mime):
             offset+=frame['text'].count('\n')+2
         if frames[0].get('verified_code128'):
             result['barcode_line']=frames[0]['text'].count('\n')
-        for key in ('verified_code128','barcode_conflict'):
+        for key in ('verified_code128','unverified_code128','barcode_conflict'):
             if frames[0].get(key):result[key]=frames[0][key]
         result['image_engine']=IMAGE_ENGINE
         return {**result,'kind':'image','unit':'frame','pages':count,'pages_read':count,'status':'read',
@@ -460,10 +496,14 @@ def unsupported_media(item):
             Path(item.get('filename','')).suffix.lower() in {'.mp4','.mov'})
 
 
-def prepare_context(client,context):
-    """One serialized Gmail read. OCR work follows later outside the Gmail lock."""
-    from app.review_attachments import read_attachment
+def prepare_context(client,context,*,local_mailbox=None):
+    """Return None on a local miss, before initializing the Gmail transport."""
+    from app.review_attachments import local_attachment,read_attachment
+    from app import gmail_quota
+    if local_mailbox and not context.get('thread_id'):
+        return None
     files=[];total=0
+    cooldown=gmail_quota.remaining() if local_mailbox else 0
     items=context.get('attachments',[])
     if len(items)>20:
         # Keep the most recent customer submission within the original budget.
@@ -478,7 +518,14 @@ def prepare_context(client,context):
                 raise DocumentError('超过本次附件数量或大小上限，请人工核查。')
             if unsupported_media(item):
                 raise UnsupportedFormat('当前不支持读取此音视频内容，请人工查看。')
-            value=read_attachment(client,context['thread_id'],item['message_id'],item['index'])
+            if local_mailbox or cooldown:
+                value=local_attachment(local_mailbox or client.support_email,context['thread_id'],item['message_id'],item['index'])
+                if value is None:
+                    if cooldown:
+                        raise gmail_quota.CoolingDown(cooldown)
+                    return None
+            else:
+                value=read_attachment(client,context['thread_id'],item['message_id'],item['index'])
             total+=len(value['data'])
             if total>40*1024*1024:
                 raise DocumentError('超过本次附件总大小上限，请人工核查。')
@@ -488,13 +535,22 @@ def prepare_context(client,context):
         except DocumentError as exc:
             error=('failed',str(exc))
         except Exception as exc:
+            cooldown=gmail_quota.record(exc,'prepare_document_files') or cooldown
             code=getattr(exc,'status_code',None) or getattr(getattr(exc,'resp',None),'status',None)
-            transient=code in {408,429,500,502,503,504} or isinstance(exc,(OSError,TimeoutError))
+            transient=bool(cooldown) or code in {408,429,500,502,503,504} or isinstance(exc,(OSError,TimeoutError))
             error=('retryable_error','读取暂时失败，可以重试。') if transient else ('failed','无法读取此附件，请核查权限、文件或大小。')
         if error:
             files.append({**item,'read_error':{'status':error[0],'error':error[1]}})
 
     return files
+
+
+def _recognition_lock(archive,data):
+    # An open profile, a rewrite and a worker may see the same missing reading.
+    # Serialize cache fill only, never hold a transaction while decoding.
+    from app.review_attachments import attachment_lock
+    digest=hashlib.sha256(archive.mailbox.encode()+b'\0'+data).hexdigest()
+    return attachment_lock(Path(archive.path).parent/'.image-reads'/digest)
 
 
 def inspect_files(context,files,*,archive=None):
@@ -503,33 +559,59 @@ def inspect_files(context,files,*,archive=None):
     if archive is None:
         archive=store()
     readings=[]
+    tid=context.get('thread_id')
+    prior=({file_key(r):r for r in archive.message_readings(tid,ENGINE)}
+           if tid and any(evidence.is_image(f) for f in files) else {})
     for file in files:
         local_image=evidence.is_image(file)
+        previous=prior.get(file_key(file),{})
+        if (not context.get('refresh_image_readings') and previous.get('retryable')
+                and previous.get('image_engine')==IMAGE_ENGINE and not _retry_due(previous)):
+            readings.append(dict(previous))
+            continue
         result=file.get('read_error')
         if result is None and local_image and not file.get('data'):
             result={'status':'failed','error':'无法读取此附件，请核查权限、文件或大小。'}
         if result is None:
             data=file['data']
-            cache_engine=IMAGE_ENGINE if local_image else ENGINE
-            result=archive.reading(data,cache_engine)
-            if result and cache_engine==IMAGE_ENGINE and not result.get('image_evidence'):
-                result=evidence.local(result)
-                archive.save_reading(data,cache_engine,result)
-            if result is None:
-                try:result=read_document(data,file['filename'],file['mime_type'])
-                except UnsupportedFormat as exc:result={'status':'unsupported','error':str(exc)}
-                except (TimeoutError,subprocess.TimeoutExpired):result={'status':'retryable_error','error':'识别超时，可以重试。'}
-                except DocumentError as exc:result={'status':'failed','error':str(exc)}
-                except Exception:result={'status':'failed','error':'文档解析失败，请人工核查。'}
-                if cache_engine==IMAGE_ENGINE:
+            cache_engine=IMAGE_ENGINE if evidence.is_image(file) else ENGINE
+            refresh = cache_engine==IMAGE_ENGINE and context.get('refresh_image_readings')
+            with _recognition_lock(archive,data) if cache_engine==IMAGE_ENGINE else nullcontext():
+                result=None if refresh else archive.reading(data,cache_engine)
+                if result and cache_engine==IMAGE_ENGINE and not result.get('image_evidence'):
                     result=evidence.local(result)
-                    if result['status']!='read':result['image_evidence'].update(status='failed',limitations=result.get('error','无法读取图片。'))
-                if result['status']=='read':archive.save_reading(data,cache_engine,result)
+                    archive.save_reading(data,cache_engine,result)
+                if result is None:
+                    try:result=read_document(data,file['filename'],file['mime_type'])
+                    except UnsupportedFormat as exc:result={'status':'unsupported','error':str(exc)}
+                    except (TimeoutError,subprocess.TimeoutExpired):result={'status':'retryable_error','error':'识别超时，可以重试。'}
+                    except DocumentError as exc:result={'status':'failed','error':str(exc)}
+                    except Exception:result={'status':'failed','error':'文档解析失败，请人工核查。'}
+                    if cache_engine==IMAGE_ENGINE:
+                        if paddle_evidence.enabled():
+                            result=paddle_evidence.combine(data,result)
+                        result=evidence.local({**result,'image_engine':IMAGE_ENGINE})
+                        if ('unavailable' in result.get('paddle_passes',{}).values()
+                                and (result['status']=='read' or '可信度过低' in result.get('error',''))):
+                            result['retryable']=True
+                            if not result['image_evidence']['facts']:
+                                result.update(status='retryable_error',error='图片识别暂不可用，可以重试。')
+                        if result['status']!='read':result['image_evidence'].update(status='failed',limitations=result.get('error','无法读取图片。'))
+                    if result['status']=='read' and not result.get('retryable'):archive.save_reading(data,cache_engine,result)
+        elif evidence.is_image(file) and result.get('status')=='failed':
+            result={**result,'image_engine':IMAGE_ENGINE}
+        if evidence.is_image(file) and (result['status']=='retryable_error' or result.get('retryable')):
+            attempts=(previous.get('image_attempts',0) if previous.get('image_engine')==IMAGE_ENGINE else 0)+1
+            # A refresh failure cannot erase stronger evidence, including a previous engine's reading.
+            if previous.get('status')=='read' and (not result.get('image_evidence',{}).get('facts') or result['status']!='read'):
+                result={**previous,'retryable':True,'error':'重新识别暂不可用，已保留上一次结果。'}
+            result={**result,'image_engine':IMAGE_ENGINE,'image_attempts':attempts,
+                    'image_retry_at':time()+(0 if attempts==1 else 120)}
         if result.get('image_evidence'):
             result={**result,'image_evidence':evidence.project({**result,**{k:file.get(k) for k in ('message_id','index','filename')}})}
         row={**result,'mime_type':file['mime_type'],'filename':file['filename'],'message_id':file.get('message_id',''),
-             'index':file['index'],'retryable':result['status']=='retryable_error'}
-        retry_after=time()+IMAGE_UPGRADE_RETRY_SECONDS if local_image and row['status']!='read' else None
+             'index':file['index'],'retryable':result['status']=='retryable_error' or bool(result.get('retryable'))}
+        retry_after=time()+IMAGE_UPGRADE_RETRY_SECONDS if local_image and row['status']!='read' and not row['retryable'] else None
         saved=archive.save_message_reading(context.get('thread_id'),ENGINE,row,
                                            local_image=local_image,upgrade_retry_after=retry_after)
         readings.append(saved if isinstance(saved,dict) else row)
@@ -566,7 +648,11 @@ async def _enrich(context):
                  (f.get('thread_id',context.get('thread_id'))==context.get('thread_id') and
                   (allowed is None or f.get('message_id') in allowed))]}
         if not context['attachments']:return {**context,'attachment_readings':[],'attachment_text':''}
-        files=await main.gmail_call('prepare_document_files',context)
+        from app import mailboxes
+        await asyncio.to_thread(mailboxes.recheck)
+        files=await asyncio.to_thread(prepare_context,None,context,local_mailbox=main.get_settings().support_email)
+        if files is None:
+            files=await main.gmail_call('prepare_document_files',context)
         result=await asyncio.to_thread(inspect_files,context,files)
         from app.image_evidence import augment
         await augment(context,files,result)
@@ -582,6 +668,9 @@ async def _enrich(context):
         try:
             from app.customer_profiles import ingest_enriched
             await asyncio.to_thread(ingest_enriched,result)
+            if os.getenv('COMPANY_SN_LOOKUP_CONFIG') or os.getenv('METABASE_SHIPMENT_CONFIG'):
+                from app.company_device_lookup import after_reading
+                await asyncio.to_thread(after_reading,result)
         except Exception:pass
     return result
 
@@ -604,6 +693,11 @@ def current_readings(thread_id):
 _photo_repairs={}
 
 
+def _retry_due(row):
+    return (row.get('retryable') and row.get('image_attempts',0)<3
+            and row.get('image_retry_at',0)<=time())
+
+
 def _photos_to_upgrade(latest,readings):
     mid=latest.get('id')
     if not mid:
@@ -614,18 +708,24 @@ def _photos_to_upgrade(latest,readings):
         if not item.get('mime_type','').startswith('image/'):
             continue
         row=by_key.get((mid,index,item.get('filename','')),{})
-        if row.get('image_engine')!=IMAGE_ENGINE and now>=row.get('image_upgrade_retry_after',0):
+        if (row.get('image_engine')!=IMAGE_ENGINE or _retry_due(row)) and now>=row.get('image_upgrade_retry_after',0):
             yield index,item,row
 
 
 def _local_photos(archive,view,latest,readings):
-    """Upgrade only images attached to this message using previously stored originals."""
+    """Use originals first and return a fetch plan only for bound, missing attachment IDs."""
     import base64,zlib
     from app.review_attachments import cached_attachment,file_parts,MAX_BYTES
+    from app.sn_device import reliability,matches,reading_parts
     tid=view['thread_id'];mid=latest.get('id')
     files=[];parts=None;size=0
     for index,item,row in _photos_to_upgrade(latest,readings):
         name=item.get('filename','')
+        if (row.get('image_engine')==IMAGE_ENGINE and not _retry_due(row) or
+                not paddle_evidence.enabled() and row.get('image_evidence') and row.get('status')=='read' and row.get('text') and any(
+                    reliability(part)!='needs_review' and any(matches(part['text'],complete=True))
+                    for part in reading_parts(row))):
+            continue
         value=cached_attachment(archive.mailbox,tid,mid,index)
         if not value or not value['data'] or value['filename']!=name or not value['mime_type'].startswith('image/'):
             value=None
@@ -639,12 +739,21 @@ def _local_photos(archive,view,latest,readings):
                         decoded=decoder.decompress(raw[0],64*1024*1024)
                         if decoder.eof:
                             thread=json.loads(decoded)
+                            if thread.get('id',tid)!=tid:return files
                             message=next((m for m in thread.get('messages',[]) if m.get('id')==mid and m.get('threadId',tid)==tid),{})
                             parts=file_parts(message.get('payload',{}))
                     except (zlib.error,ValueError):
                         pass
             if index<len(parts) and parts[index].get('filename')==name:
                 encoded=(parts[index].get('body') or {}).get('data','')
+                body=parts[index].get('body') or {}
+                if not encoded and body.get('attachmentId'):
+                    try: amount=int(body.get('size') or 0)
+                    except (TypeError,ValueError): continue
+                    if 0<amount<=MAX_BYTES and size+amount<=40*1024*1024:
+                        size+=amount
+                        files.append(dict(filename=name,mime_type=item['mime_type'],size=amount,index=index,message_id=mid))
+                        continue
                 if isinstance(encoded,str) and encoded and len(encoded)<=(MAX_BYTES+2)//3*4:
                     try:
                         data=base64.b64decode(encoded+'='*(-len(encoded)%4),altchars=b'-_',validate=True)
@@ -669,32 +778,65 @@ async def profile_readings(archive,view,latest):
         return await asyncio.to_thread(archive.message_readings,tid,ENGINE)
     rows=await read()
     key=(archive.path,archive.mailbox,tid,latest.get('id'))
-    if not latest.get('attachments'):return rows,False
+    if not any(_photos_to_upgrade(latest,rows)):return rows,False
     if any(k[:2]==(archive.mailbox,tid) for k in _draft_readings):
         return rows,True
     task=_photo_repairs.get(key)
     if not task:
-        if not any(_photos_to_upgrade(latest,rows)):
-            return rows,False
         if not worker.BATCHES.acquire(blocking=False):return rows,True
-        def repair():
-            from app.customer_profiles import ingest_enriched
-            files=_local_photos(archive,view,latest,archive.message_readings(tid,ENGINE))
-            if not files:
-                return
-            inspect_files(view,files,archive=archive)
-            # Complete the projection even if the operator navigated away.
-            # A newer conversation snapshot must not inherit a stale result.
-            current=archive.get(tid) or view
-            if any(t.get('id')==latest.get('id') for t in current.get('turns',[])):
-                ingest_enriched({**current,'attachment_readings':archive.message_readings(tid,ENGINE)})
-        task=asyncio.create_task(asyncio.to_thread(repair))
-        _photo_repairs[key]=task
-        def done(finished):
+        try:
+            files=await asyncio.to_thread(_local_photos,archive,view,latest,rows)
+        except BaseException:
             worker.BATCHES.release()
-            _photo_repairs.pop(key,None)
-            if not finished.cancelled():finished.exception()
-        task.add_done_callback(done)
+            raise
+        if not files:
+            worker.BATCHES.release()
+            return rows,False
+        task=_photo_repairs.get(key)
+        if not task:
+            def repair(prepared):
+                from app.customer_profiles import ingest_enriched
+                inspect_files(view,prepared,archive=archive)
+                # Complete the projection even if the operator navigated away.
+                # A newer conversation snapshot must not inherit a stale result.
+                current=archive.get(tid) or view
+                if any(t.get('id')==latest.get('id') for t in current.get('turns',[])):
+                    merged={**current,'attachment_readings':archive.message_readings(tid,ENGINE)}
+                    ingest_enriched(merged)
+                    if os.getenv('COMPANY_SN_LOOKUP_CONFIG') or os.getenv('METABASE_SHIPMENT_CONFIG'):
+                        from app.company_device_lookup import after_reading
+                        after_reading(merged)
+            async def fetch_and_repair():
+                from app import main,mailboxes,gmail_quota
+                missing=[f for f in files if 'data' not in f]
+                prepared=files
+                if missing:
+                    await asyncio.to_thread(mailboxes.recheck)
+                    if archive.mailbox!=main.get_settings().support_email:return
+                    # Local parts still run when the project or this mailbox is cooling down.
+                    prepared=[f for f in files if 'data' in f]
+                    request={**view,'attachments':missing}
+                    try:
+                        if not await asyncio.to_thread(gmail_quota.remaining):
+                            fetched=await main.gmail_call('prepare_document_files',request)
+                            expected={file_key(f) for f in missing}
+                            total=sum(len(f['data']) for f in prepared)
+                            for f in fetched:
+                                if file_key(f) not in expected:continue
+                                total+=len(f.get('data',b''))
+                                if total<=40*1024*1024:prepared.append(f)
+                    except (TimeoutError,OSError):
+                        pass
+                if prepared:await asyncio.to_thread(repair,prepared)
+            task=asyncio.create_task(fetch_and_repair())
+            _photo_repairs[key]=task
+            def done(finished):
+                worker.BATCHES.release()
+                _photo_repairs.pop(key,None)
+                if not finished.cancelled():finished.exception()
+            task.add_done_callback(done)
+        else:
+            worker.BATCHES.release()
     finished,_=await asyncio.wait({task},timeout=.35)
     return (await read(),False) if finished else (rows,True)
 
@@ -764,6 +906,24 @@ async def finish_draft_readings(context):
     from app.image_evidence import is_image
     from app.mail_sync import store
     try:
+        # A profile open may already own the only OCR slot. Join only this
+        # mailbox/thread/message. Never cancel a repair when a draft times out.
+        if paddle_evidence.enabled():
+            from app import main
+            mailbox=main.get_settings().support_email
+            ids={f.get('message_id') for f in context.get('attachments',[]) if f.get('message_id')}
+            for _ in range(20):
+                jobs={task for (_,box,tid,mid),task in _photo_repairs.items()
+                      if box==mailbox and tid==context['thread_id'] and mid in ids
+                      and task.get_loop() is asyncio.get_running_loop()}
+                if jobs:
+                    await asyncio.wait(jobs)
+                    break
+                # A profile can hold a slot while reading its local attachment manifest.
+                if worker.BATCHES.acquire(blocking=False):
+                    worker.BATCHES.release()
+                    break
+                await asyncio.sleep(.025)
         result=await enrich(context)
     except Exception:
         result={**context,'attachments':[],'attachment_text':'','attachment_readings':[
@@ -798,7 +958,8 @@ async def enrich_for_draft(context):
     if all(is_image(f) for f in files) and not enabled():
         # Gmail message IDs and part indexes are immutable within the mailbox.
         cached=await asyncio.to_thread(available_for_draft,context)
-        if all(r.get('image_engine')==IMAGE_ENGINE and r.get('image_evidence') and r.get('status')=='read'
+        if all(r.get('image_engine')==IMAGE_ENGINE and not _retry_due(r) and (
+                (r.get('image_evidence') and r.get('status')=='read') or r.get('status')=='retryable_error')
                for r in cached['attachment_readings']):
             return cached
     key=(main.get_settings().support_email,context['thread_id'],context.get('latest_message_id') or context.get('thread_revision'),tuple(
@@ -816,7 +977,13 @@ async def enrich_for_draft(context):
         task.add_done_callback(finished)
     budget=DRAFT_READING_BUDGET
     if any(is_image(f) for f in files) and budget>=.75:
-        budget=VISION_READING_BUDGET if enabled() else IMAGE_READING_BUDGET
+        # Both local models load cold on a miss. Use the existing bounded image
+        # analysis allowance, leaving the editor available and later results cached.
+        budget=VISION_READING_BUDGET if enabled() or paddle_evidence.enabled() else IMAGE_READING_BUDGET
+        # Keep text-only and other deployments unchanged. A cold paired Linux
+        # read may take 35s. Bound the asynchronous wait even for large batches.
+        if paddle_evidence.enabled() and os.getenv('PADDLE_LOCAL_PAIR')=='1':
+            budget=48 if len(files)==1 else 65
     done,_=await asyncio.wait({task},timeout=budget)
     completed=task.result() if done and not task.cancelled() and task.exception() is None else None
     return await asyncio.to_thread(available_for_draft,context,completed,bool(done and completed is None))

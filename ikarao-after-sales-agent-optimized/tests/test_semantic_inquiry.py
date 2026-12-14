@@ -51,6 +51,32 @@ class SemanticInquiry(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.ask(p),first)
         self.assertEqual(p.generate_with_tools.await_count,1)
 
+    async def test_spec_description_is_not_a_model_and_old_cached_value_is_repaired(self):
+        self.view['turns'] = []
+        description = 'Ikarao 460watt karaoke system'
+        self.add('unit', 'I returned my ' + description)
+        provider = self.provider([(description, 'unit')])
+        clean = await self.ask(provider)
+        self.assertEqual((clean['status'], clean['models']), ('unknown', []))
+        self.assertEqual((await self.ask(provider))['models'], [])
+        self.assertEqual(provider.generate_with_tools.await_count, 1)
+        with self.store.db() as db:
+            row = db.execute('SELECT value FROM customer_inquiries').fetchone()
+            stale = json.loads(row[0])
+            stale.update(models=[description], status='identified')
+            db.execute('UPDATE customer_inquiries SET value=?', (json.dumps(stale),))
+        self.assertEqual((await self.ask(provider))['models'], [])
+        self.assertEqual(provider.generate_with_tools.await_count, 2)
+        guessed = self.provider([('Break X1', 'unit')])
+        self.add('again', 'It is the same 460W system.')
+        self.assertEqual((await self.ask(guessed))['models'], [])
+
+    async def test_model_from_cited_history_with_brand_and_generic_description(self):
+        self.add('later', 'My 460 watt system was returned. When will it arrive?')
+        response = await self.ask(self.provider([('Ikarao Break X2 Karaoke Machine', 'b'), ('460 watt system', 'later')]))
+        self.assertEqual(response['models'], ['Break X2'])
+        self.assertEqual(response['source_message_ids'], ['b'])
+
     async def test_comparison_then_ambiguous_singular_and_new_topic(self):
         self.add('c','How do the two compare?')
         both=await self.ask(self.provider([('Shell S1','a'),('Break X2','b')]))

@@ -25,6 +25,33 @@ def docker(*args, timeout=120, capture=True):
 def inspect(name):return json.loads(docker('inspect',name).stdout)[0]
 
 
+def verify_recognition(image, version):
+    """Exercise the candidate before creating a backup or interrupting the old writer."""
+    import uuid
+    probe = Path(__file__).with_name('recognition_gate.py').read_text(encoding='utf-8')
+    image_id = docker('image', 'inspect', '--format', '{{.Id}}', image).stdout.strip()
+    if not image_id.startswith('sha256:'):
+        raise RuntimeError('Cannot identify candidate image')
+    name = 'ikarao-recognition-' + uuid.uuid4().hex
+    command = [
+        'docker', 'run', '--name', name, '--rm', '--pull=never', '--network', 'none',
+        '--read-only', '--cpus=1', '--memory=875m','--memory-swap=1200m', '--pids-limit=100',
+        '--tmpfs', '/tmp:rw,size=220m', '--tmpfs', '/app/.data:rw,size=96m',
+        '-e', 'IKARAO_ISOLATED_GATE=1', '-e', 'GATE_VERSION=' + version,
+        '--entrypoint', 'python', '-i', image_id, '-B', '-u', '-',
+    ]
+    try:
+        result = subprocess.run(command, input=probe, text=True, timeout=1000, stdout=subprocess.PIPE)
+    except BaseException:
+        # A disconnected docker client can leave its disposable container running.
+        subprocess.run(['docker', 'rm', '-f', name], capture_output=True, timeout=30)
+        raise
+    print(result.stdout, end='', flush=True)
+    if result.returncode or result.stdout.splitlines()[-1:] != ['RECOGNITION_OK ' + version]:
+        raise RuntimeError('Candidate failed the SN/order recognition gate')
+    return image_id
+
+
 def account_signature(root):
     path=root/'workbench-users.db'
     if not path.exists():return None
@@ -218,6 +245,9 @@ def upgrade():
     verify_idle(root)
     env=dict(x.split('=',1) for x in old['Config']['Env'] if '=' in x)
     if not env.get('CRON_SHARED_SECRET'):raise RuntimeError('Existing private API credential is missing')
+    candidate_id=verify_recognition(args.image,args.version)
+    writers(root,old['Id'])
+    verify_idle(root)
     # Preserve existing sync, archive, and OCR settings verbatim.
     backup=args.backup_dir;backup.mkdir(parents=True,exist_ok=False);backup.chmod(0o700)
     required=sum(p.stat().st_size for p in root.rglob('*') if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0]!='mail-files')
@@ -274,7 +304,7 @@ print(json.dumps({'source_sha':hashlib.sha256(raw).hexdigest(),'engine':ENGINE,'
             for m in mounts:
                 name=m.get('Name') if m['Type']=='volume' else m['Source']
                 command+=['--mount',f"type={m['Type']},source={name},target={m['Destination']}"+('' if m.get('RW') else ',readonly')]
-            check=subprocess.run(['docker',*command,args.image,'python','-'],input=program,text=True,capture_output=True,timeout=90)
+            check=subprocess.run(['docker',*command,candidate_id,'python','-'],input=program,text=True,capture_output=True,timeout=90)
             if check.returncode:
                 (backup/'product-import-error.log').write_text(check.stdout+'\n'+check.stderr)
                 raise RuntimeError('Private product import/setting verification failed; see private product-import-error.log')
@@ -313,7 +343,7 @@ print(json.dumps({'complete':True,'customers_preserved':len(after),'manual_facts
             for m in mounts:
                 name=m.get('Name') if m['Type']=='volume' else m['Source']
                 command+=['--mount',f"type={m['Type']},source={name},target={m['Destination']}"+('' if m.get('RW') else ',readonly')]
-            check=subprocess.run(['docker',*command,args.image,'python','-'],input=repair,text=True,capture_output=True,timeout=180)
+            check=subprocess.run(['docker',*command,candidate_id,'python','-'],input=repair,text=True,capture_output=True,timeout=180)
             if check.returncode:
                 (backup/'customer-migration-error.log').write_text(check.stdout+'\n'+check.stderr)
                 raise RuntimeError('Customer record repair failed; see private customer-migration-error.log')
@@ -341,7 +371,7 @@ ops.close()
         for m in mounts:
             name=m.get('Name') if m['Type']=='volume' else m['Source']
             command+=['--mount',f"type={m['Type']},source={name},target={m['Destination']}"+('' if m.get('RW') else ',readonly')]
-        result=subprocess.run(['docker',*command,args.image,'python','-'],input=recovery,text=True,capture_output=True,timeout=60)
+        result=subprocess.run(['docker',*command,candidate_id,'python','-'],input=recovery,text=True,capture_output=True,timeout=60)
         if result.returncode:raise RuntimeError('Queue recovery failed; original data backup retained')
         print(result.stdout.strip(),flush=True)
         command=['create','--name',args.container,'--env-file',str(env_file),'--restart',policy(old),'--label',LABEL+'='+state['release'],
@@ -360,6 +390,8 @@ ops.close()
         writers(root)
         new_id=docker(*command).stdout.strip()
         phase('created')
+        if inspect(new_id)['Image']!=candidate_id:
+            raise RuntimeError('Candidate image changed after recognition verification')
         writers(root)
         docker('start',new_id)
         writers(root,new_id)
@@ -373,7 +405,7 @@ ops.close()
         if not ready:raise RuntimeError('New version did not become healthy')
         protected_https(args.domain,env['CRON_SHARED_SECRET'])
         if account_signature(root)!=signature:raise RuntimeError('Account rows changed during deployment')
-        record={'version':args.version,'image':args.image,'container':args.container,'previous_container':old_name,
+        record={'version':args.version,'image':args.image,'image_id':candidate_id,'container':args.container,'previous_container':old_name,
                 'backup':str(backup),'data_volume':data_mount.get('Name') or str(root),
                 'public_url':'https://'+args.domain+'/workbench','verified_at':time.time(),
                 'account_count':signature[1] if signature else 0}

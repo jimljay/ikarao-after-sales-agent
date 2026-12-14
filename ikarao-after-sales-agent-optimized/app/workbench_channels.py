@@ -51,4 +51,5 @@ def capabilities(connected):
 
 
 def activation():
-    return {'status':'unconfigured','first_activated_at':None}
+    from app.company_device_lookup import result
+    return result('unconfigured')

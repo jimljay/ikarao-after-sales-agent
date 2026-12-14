@@ -87,7 +87,7 @@ with synthetic_page(out, viewport={'width':1440,'height':900}) as page:
     js('fixture.complete()')
     wait("$('customer-profile-view').textContent.includes('TEST-8124')")
     assert js("fixture.profileReads===2")
-    assert [loc("#consultation-models").text_content(),*loc("#customer-profile-view dd").all_text_contents()]==['Break X2','BKX2d90123456','Online store','TEST-8124','+1 202 555 0147']
+    assert [loc("#consultation-models").text_content(),*loc("#customer-profile-view dd").all_text_contents()]==['Break X2','BKX2d90123456','Online store','TEST-8124','+1 202 555 0147','—']
     assert loc('#editor').input_value()=='Handwritten reply stays here'
     page.screenshot(path=out/'five-fields.png')
     print('PASS Late order and phone refresh at identical revision even with SN present, preserving unsaved text')
@@ -153,7 +153,7 @@ with synthetic_page(out, viewport={'width':1440,'height':900}) as page:
     }""",actual_evidence())
     loc('[data-id="case03"]').click()
     wait("$('customer-profile-view').textContent.includes('111-2222222-3333333')")
-    assert loc('#customer-profile-view dd').all_text_contents()==['BKX2d90123456','Amazon','111-2222222-3333333','+1 202 555 0147']
+    assert loc('#customer-profile-view dd').all_text_contents()==['BKX2d90123456','Amazon','111-2222222-3333333','+1 202 555 0147','—']
     loc('#show-details').click()
     text=panel.inner_text()
     assert all(v in text for v in ('2.4.6','E-105','2026-10-21','仅本地识别')),text
