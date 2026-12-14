@@ -20,6 +20,7 @@ from app.email_parser import extract_email_address, is_website_support_form, par
 
 fence=ContextVar('sync_fence',default=None)
 stage=ContextVar('sync_stage',default='recent')
+RECOVERY_BATCH = 20
 
 
 class LostLease(RuntimeError):
@@ -163,7 +164,8 @@ def recovery(state,phase,exc):
     bad_token=code==400 and ('pagetoken' in detail or 'invalidPageToken' in reasons)
     if phase=='incremental' and code==404:
         return dict(phase='recent',token='',initial_history='',next_sync=time.time()+30,
-                    error='history_expired',recovery_required=True,recovery_pending=None)
+                    error='history_expired',recovery_required=True,recovery_pending=None,
+                    recovery_sweep_complete=False)
     if phase=='older':
         count=state.get('older_failures',0)+1
         result=dict(older_error=type(exc).__name__,older_failures=count,
@@ -221,7 +223,7 @@ async def tick(force=False):
         profile=await main.verify_mailbox(background=True)
         phase=state.get('phase','recent')
         stage.set(phase)
-        if phase=='recent':
+        if phase=='recent' and not state.get('recovery_sweep_complete'):
             checkpoint={}
             if not state.get('initial_history'):
                 checkpoint['initial_history']=profile['historyId']
@@ -232,26 +234,19 @@ async def tick(force=False):
             result=await main.gmail_call('archive_sync_page',f'after:{CUTOFF_MS//1000-1} -in:trash -in:spam',state.get('token',''))
             more=result['next_page_token']
             recovery_progress={}
+            reconcile=False
             if state.get('recovery_required'):
-                pending=state['recovery_pending']
-                thread_ids=result.get('thread_ids')
-                if thread_ids is not None:
-                    pending=sorted(set(pending).difference(thread_ids))
-                    if not more:
-                        for tid in pending:
-                            try:
-                                await main.gmail_call('archive_retry_one',tid)
-                            except LostLease:
-                                raise
-                            except Exception as exc:
-                                await asyncio.to_thread(archive.repair,tid,phase,type(exc).__name__)
-                recovery_progress.update(recovery_required=bool(more),recovery_pending=pending if more else [])
+                pending=sorted(set(state['recovery_pending']).difference(result.get('thread_ids',())))
+                # Checkpoint the final page so reconciliation can resume without relisting the sweep.
+                reconcile=bool(pending and not more)
+                recovery_progress.update(recovery_required=bool(more or pending),recovery_pending=pending,
+                                         recovery_sweep_complete=reconcile)
             state=await commit(token=more,error=None,failure_count=0,last_success=time.time(),
                  pages=state.get('pages',0)+1,synced_threads=state.get('synced_threads',0)+result['count'],
-                 phase='recent' if more else 'incremental',next_sync=0,
+                 phase='recent' if more or reconcile else 'incremental',next_sync=0,
                  token_reset=bool(more and state.get('token_reset')),history_id=state['initial_history'],
                  **recovery_progress)
-        else:
+        elif phase!='recent':
             result=await main.gmail_call('archive_history_changes',state['history_id'],state.get('token',''))
             more=result['token']
             if not more and int(result['history_id'])<int(state['history_id']):
@@ -259,6 +254,28 @@ async def tick(force=False):
             state=await commit(token=more,error=None,failure_count=0,last_success=time.time(),
                 history_id=state['history_id'] if more else result['history_id'],
                 token_reset=bool(more and state.get('token_reset')),next_sync=0 if more else time.time()+30)
+        if state.get('recovery_sweep_complete'):
+            pending=state['recovery_pending']
+            completed=0
+            outcome=dict(error=None,failure_count=0,next_sync=0)
+            for tid in pending[:RECOVERY_BATCH]:
+                try:
+                    await main.gmail_call('archive_retry_one',tid)
+                except LostLease:
+                    raise
+                except Exception as exc:
+                    failure=recovery(state,'recent',exc)
+                    if failure['error']=='gmail_rate_limited':
+                        outcome=failure
+                        alert('sync_failed')
+                        break
+                    await asyncio.to_thread(archive.repair,tid,'recent',type(exc).__name__)
+                completed+=1
+            remaining=pending[completed:]
+            state=await commit(recovery_pending=remaining,recovery_required=bool(remaining),
+                               recovery_sweep_complete=bool(remaining),phase='recent' if remaining else 'incremental',
+                               **outcome)
+            if remaining:return
         if (state.get('phase')=='incremental' and os.getenv('MAIL_ARCHIVE_OLDER','').lower()=='true'
             and not state.get('older_complete') and time.time()>=state.get('older_next',0)):
             stage.set('older')

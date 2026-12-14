@@ -1,16 +1,19 @@
 """Mailbox mirror and cutoff tests, synthetic mail only."""
 import asyncio
 import base64
+import json
+import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 import test_api
 import test_workbench
 from app import main
 from app.mail_archive import MailArchive,CUTOFF_MS
-from app.mail_sync import save_raw,store,tick
+from app.mail_sync import RECOVERY_BATCH,save_raw,store,tick
 from app.customer_history import identity
 
 class TestHistoryStore(unittest.TestCase):
@@ -181,6 +184,81 @@ class TestCustomerArchiveFallback(TestHistoryAPI):
         self.assertIs(recovered['recovery_required'], False)
         self.assertEqual(recovered['recovery_pending'], [])
 
+    def test_recovery_reconciles_at_most_one_batch_per_tick(self):
+        archive = store()
+        missing = [f't-{i:03}' for i in range(RECOVERY_BATCH + 2)]
+        archive.update_state(recovery_required=True, recovery_pending=[*missing, 't-kept'])
+        self.gmail.archive_sync_page = MagicMock(return_value={
+            'count': 1, 'thread_ids': ['t-kept'], 'next_page_token': '',
+        })
+        self.gmail.archive_retry_one = MagicMock()
+
+        asyncio.run(tick())
+
+        state = archive.state()
+        self.assertEqual(self.gmail.archive_retry_one.call_args_list, [call(tid) for tid in missing[:RECOVERY_BATCH]])
+        self.assertEqual(state['phase'], 'recent')
+        self.assertTrue(state['recovery_required'])
+        self.assertEqual(state['recovery_pending'], missing[RECOVERY_BATCH:])
+        self.assertEqual(state['next_sync'], 0)
+
+        self.gmail.archive_retry_one.reset_mock()
+        asyncio.run(tick())
+
+        self.assertEqual(self.gmail.archive_retry_one.call_args_list, [call(tid) for tid in missing[RECOVERY_BATCH:]])
+        self.gmail.archive_sync_page.assert_called_once()
+        state = archive.state()
+        self.assertEqual(state['phase'], 'incremental')
+        self.assertEqual(state['history_id'], '100')
+        self.assertFalse(state['recovery_required'])
+        self.assertEqual(state['recovery_pending'], [])
+
+    def test_recovery_rate_limit_checkpoints_progress_and_backs_off(self):
+        archive = store()
+        for status, reason in [
+            (429, None), (403, 'rateLimitExceeded'), (403, 'userRateLimitExceeded'), (403, 'quotaExceeded'),
+        ]:
+            with self.subTest(status=status, reason=reason):
+                error = RuntimeError()
+                error.resp = SimpleNamespace(status=status, get=lambda key, default: '180')
+                error.content = json.dumps({'error': {'errors': [{'reason': reason}]}}).encode()
+                archive.update_state(phase='recent', recovery_required=True, next_sync=0,
+                                     recovery_pending=['t-done', 't-limited', 't-waiting'])
+                self.gmail.archive_sync_page = MagicMock(return_value={
+                    'count': 0, 'thread_ids': [], 'next_page_token': '',
+                })
+                self.gmail.archive_retry_one = MagicMock(side_effect=[None, error, error])
+
+                before = time.time()
+                asyncio.run(tick())
+
+                state = archive.state()
+                self.assertEqual(self.gmail.archive_retry_one.call_args_list, [call('t-done'), call('t-limited')])
+                self.assertEqual(state['phase'], 'recent')
+                self.assertTrue(state['recovery_required'])
+                self.assertEqual(state['recovery_pending'], ['t-limited', 't-waiting'])
+                self.assertEqual(state['error'], 'gmail_rate_limited')
+                self.assertEqual(state['failure_count'], 1)
+                self.assertGreaterEqual(state['next_sync'], before + 180)
+                self.assertEqual(archive.failures(), [])
+
+                self.gmail.archive_retry_one.reset_mock()
+                asyncio.run(tick())
+                self.gmail.archive_retry_one.assert_not_called()
+                asyncio.run(tick(force=True))
+                self.gmail.archive_retry_one.assert_called_once_with('t-limited')
+                self.assertEqual(archive.state()['failure_count'], 2)
+
+                self.gmail.archive_retry_one.reset_mock(side_effect=True)
+                archive.update_state(next_sync=0)
+                asyncio.run(tick())
+                self.assertEqual(self.gmail.archive_retry_one.call_args_list, [call('t-limited'), call('t-waiting')])
+                self.gmail.archive_sync_page.assert_called_once()
+                state = archive.state()
+                self.assertEqual(state['recovery_pending'], [])
+                self.assertEqual(state['failure_count'], 0)
+                self.assertIsNone(state['error'])
+
     def test_graceful_worker_restart_does_not_leave_a_fifteen_minute_running_job(self):
         async def scenario():
             started=asyncio.Event()
@@ -207,7 +285,6 @@ class TestCustomerArchiveFallback(TestHistoryAPI):
             self.assertFalse(store().status()['cloud_verified'])
 
     def test_gmail_rate_limit_backs_off_without_advancing_page(self):
-        import time
         class QuotaError(Exception):
             resp=type('Reply',(),{'status':403})()
             content=b'{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}'

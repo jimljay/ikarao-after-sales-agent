@@ -154,6 +154,67 @@ class Pipeline(unittest.TestCase):
             self.assertGreater(min(thumbnail.getpixel((45, 28))), 245)
             self.assertLess(max(thumbnail.getpixel((45, 84))), 10)
 
+    def test_preserved_vision_requires_matching_engine_and_unexpired_ttl(self):
+        archive = mail_sync.store()
+        attachment = self.files[0]
+        thread_id = self.ctx['thread_id']
+        source = {key: attachment[key] for key in ('message_id', 'filename', 'index')}
+        generate = self.provider.generate_with_tools
+        generate.side_effect = [
+            LLMGenerationResult(json.dumps(dict(kind=kind, observations=observations)),
+                                'offline', 'offline', [], [])
+            for kind, observations in (
+                ('fault', [dict(field='symptom', value='cracked screen', clear=True),
+                           dict(field='symptom', value='blank screen', clear=False)]),
+                ('accessory', [dict(field='accessory', value='microphone', clear=True)]),
+                ('package', [dict(field='appearance', value='carton', clear=True)]),
+            )
+        ]
+        now = 1_800_000_000
+        with patch.object(evidence, 'time', SimpleNamespace(time=lambda: now)):
+            result = {'attachment_readings': [row('Power light on', **source)]}
+            asyncio.run(evidence.augment(self.ctx, [attachment], result))
+            preserved = archive.save_message_reading(
+                thread_id, docs.ENGINE, row('Power light on', **source), local_image=True)
+            self.assertEqual(preserved['image_evidence']['kind'], 'fault')
+            self.assertGreater(preserved['vision_expires'], now)
+
+            # The saved message result must skip Vision even after the content cache is evicted.
+            archive.trim_vision_cache(evidence.VISION_KEY, 0)
+            result = {'attachment_readings': archive.message_readings(thread_id, docs.ENGINE)}
+            asyncio.run(evidence.augment(self.ctx, [attachment], result))
+            generate.assert_awaited_once()
+            self.assertEqual(result['attachment_readings'], [preserved])
+
+            main._settings = replace(main.get_settings(), llm_model='changed-vision-model')
+            for reason, kind, field, value, calls in (
+                ('model changed', 'accessory', 'accessory', 'microphone', 2),
+                ('TTL reached', 'package', 'appearance', 'carton', 3),
+            ):
+                with self.subTest(reason=reason):
+                    saved, = archive.message_readings(thread_id, docs.ENGINE)
+                    previous_engine = saved['vision_engine']
+                    if reason == 'TTL reached':
+                        now = saved['vision_expires']
+                    result = {'attachment_readings': [saved]}
+                    asyncio.run(evidence.augment(self.ctx, [attachment], result))
+                    self.assertEqual(generate.await_count, calls)
+                    updated, = archive.message_readings(thread_id, docs.ENGINE)
+                    self.assertEqual(result['attachment_readings'], [updated])
+                    if reason == 'model changed':
+                        self.assertNotEqual(updated['vision_engine'], previous_engine)
+                    else:
+                        self.assertEqual(updated['vision_engine'], previous_engine)
+                    self.assertGreater(updated['vision_expires'], now)
+                    image = updated['image_evidence']
+                    self.assertEqual(image['kind'], kind)
+                    self.assertEqual(image['methods'], ['ocr', 'vision'])
+                    self.assertCountEqual(
+                        [(fact['field'], fact['value'], fact['method']) for fact in image['facts']],
+                        [('appearance', 'power light on', 'ocr'), (field, value, 'vision')],
+                    )
+                    self.assertEqual(image['candidates'], [])
+
     def test_rewrite_real_provider_interface_snapshots_and_cache(self):
         main._agent_runner=AfterSalesAgentRunner(main.get_settings(),provider=self.provider)
         for _ in range(2):
