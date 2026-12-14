@@ -1626,12 +1626,15 @@ const fieldNames={name:'姓名',language:'语言',phone:'电话',address:'地址
 const customerKeys=['product','serial_number','channel','order_number','phone'];
 const purchaseKeys=['product','serial_number','channel','order_number','address'];
 let customerRequest=0,customerSaving=false,productEditBase=null,customerTurnKey='',customerReading=false;
+let customerMessage='',customerStaleMessage='';
 const customerCurrent=(request,thread)=>request===customerRequest&&customerThread===thread&&selected?.thread_id===thread;
 const textField=value=>typeof value==='string'?value:'';
 const factText=value=>value===undefined||value===null||String(value).trim()===''?'<span class="customer-empty">—</span>':esc(String(value));
 function resetCustomer(){
   $('thread-priority').classList.add('hidden');$('contact-evidence').textContent='';$('activation-status').textContent='';
   clearTimeout(customerPollTimer);photoWatch=null;++erpReadVersion;erpBusy=false;erpError='';erpLinkEdits.clear();
+  if(customerStaleMessage)customerCache.delete(customerTurnKey);
+  customerMessage='';customerStaleMessage='';
   ++customerRequest;customerData=null;customerThread='';customerTurnKey='';customerReading=false;customerEditing=false;customerSaving=false;productEditBase=null;
   $('customer-retry').disabled=false;
   for(const id of ['customer-erp','customer-purchase-view','customer-background-fields','customer-candidates'])$(id).innerHTML='';
@@ -1734,14 +1737,29 @@ function customerEditMode(enabled){
   $('consultation-models').classList.toggle('hidden',enabled);
   customerEditing=enabled;$('customer-profile-panel').classList.toggle('editing',enabled);
   $('customer-profile-view').classList.toggle('hidden',enabled);$('customer-edit-form').classList.toggle('hidden',!enabled);
-  for(const key of customerKeys)$('customer-'+key).disabled=!enabled||customerSaving;
+  for(const key of customerKeys){
+    const input=$('customer-'+key);
+    input.disabled=!enabled||customerSaving&&!customerStaleMessage;
+    input.readOnly=customerSaving;
+  }
   for(const id of ['customer-profile-save','customer-edit-cancel'])$(id).classList.toggle('hidden',!enabled);
-  $('customer-edit').classList.toggle('hidden',enabled||!customerData);$('customer-edit').disabled=customerSaving;
-  $('customer-profile-save').disabled=customerSaving;$('customer-edit-cancel').disabled=customerSaving;
-  $('extract-profile-files').disabled=enabled||customerSaving;
+  $('customer-edit').classList.toggle('hidden',enabled||!customerData);$('customer-edit').disabled=customerSaving||!!customerStaleMessage;
+  $('customer-profile-save').disabled=customerSaving||!!customerStaleMessage;$('customer-edit-cancel').disabled=customerSaving;
+  $('extract-profile-files').disabled=enabled||customerSaving||!!customerStaleMessage;
+  if(customerStaleMessage)$('customer-retry').disabled=customerSaving;
+}
+function preserveCustomerEdit(previous,next){
+  if(!(customerEditing||customerSaving)||!previous||!next||previous===next)return false;
+  customerStaleMessage=next;
+  clearTimeout(customerPollTimer);
+  $('customer-profile-panel').setAttribute('aria-busy','false');
+  $('customer-error').textContent='已有新来信，当前编辑保留，已暂停保存。可先复制内容，再取消编辑或重新载入。';
+  $('customer-retry').classList.remove('hidden');
+  customerEditMode(customerEditing);
+  return true;
 }
 function startProductEdit(id=''){
-  if(!customerData||customerSaving)return;
+  if(!customerData||customerSaving||customerStaleMessage)return;
   const record=id?(customerData.profile.purchases||[]).find(r=>r.id===id):null;
   if(id&&!record)return;
   const value=record||conversationValues();
@@ -2006,8 +2024,9 @@ function acceptErp(value){
 }
 async function reconcileErpProfile(request,thread,readVersion=erpReadVersion){
   const value=await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile');
-  if(!customerCurrent(request,thread)||readVersion!==erpReadVersion)return false;
+  if(!customerCurrent(request,thread)||readVersion!==erpReadVersion||customerStaleMessage)return false;
   const previousMessage=customerData.inquiry?.latest_message_id||latestMessageId(selected);
+  if(preserveCustomerEdit(previousMessage,value.inquiry?.latest_message_id))return false;
   if(value.email!==customerData.email||(previousMessage&&value.inquiry?.latest_message_id&&value.inquiry.latest_message_id!==previousMessage)){
     resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');
     $('customer-error').textContent='当前来信已变化，请重新打开核对。';return false;
@@ -2026,7 +2045,7 @@ async function reconcileErpProfile(request,thread,readVersion=erpReadVersion){
   return true;
 }
 function scheduleProfilePoll(request,thread,attempt=0){
-  if(!customerCurrent(request,thread))return;
+  if(!customerCurrent(request,thread)||customerStaleMessage)return;
   clearTimeout(customerPollTimer);
   const readingPhoto=customerData?.inquiry?.sn_reading_pending===true||imageRows(customerData?.image_evidence?.images).some(r=>r.status==='pending'&&customerImage(r));
   const pendingInquiry=readingPhoto||customerData?.inquiry?.resolution_status==='pending';
@@ -2049,7 +2068,7 @@ function scheduleProfilePoll(request,thread,attempt=0){
     if(document.hidden){scheduleProfilePoll(request,thread,attempt+1);return}
     if(watch){watch.busy=true;watch.refresh=false;if(pendingPhoto)watch.attempt++}
     try{if(await reconcileErpProfile(request,thread,readVersion))scheduleProfilePoll(request,thread,attempt+1);
-    }catch(e){if(customerCurrent(request,thread)&&readVersion===erpReadVersion){
+    }catch(e){if(customerCurrent(request,thread)&&readVersion===erpReadVersion&&!customerStaleMessage){
       if(pendingPhoto||readingPhoto){$('customer-error').textContent='图片资料更新失败，已保留现有资料。';$('customer-retry').classList.remove('hidden')}
       else{erpError='更新失败，保留现有资料：'+e.message;renderErp()}
     }}finally{if(watch)watch.busy=false}
@@ -2075,6 +2094,8 @@ async function linkErp(id,action){
 
 async function loadCustomer(view,force=false){
   const thread=view.thread_id;if(!thread){resetCustomer('此记录没有可关联的客户线程');$('customer-profile-panel').setAttribute('aria-busy','false');return}
+  const message=latestMessageId(view);
+  if(thread===customerThread&&(customerStaleMessage||preserveCustomerEdit(customerMessage,message)))return;
   const viewKey=inquiryViewKey(view);
   if(!force&&viewKey&&viewKey===customerTurnKey&&(customerData||customerReading)){
     observePhotos(view);renderImageEvidence();
@@ -2083,13 +2104,13 @@ async function loadCustomer(view,force=false){
   }
   const reload=force&&customerData&&viewKey&&customerTurnKey===viewKey;
   if(reload){
-    clearTimeout(customerPollTimer);++customerRequest;
+    clearTimeout(customerPollTimer);if(!customerSaving)++customerRequest;
     $('customer-error').textContent='';$('customer-retry').disabled=true;
     if(photoWatch){photoWatch.attempt=0;photoWatch.busy=false}
   }else resetCustomer();
-  customerThread=thread;customerTurnKey=viewKey;customerReading=true;const request=customerRequest,readVersion=erpReadVersion;
+  customerThread=thread;customerTurnKey=viewKey;customerMessage=message;customerReading=true;const request=customerRequest,readVersion=erpReadVersion;
   observePhotos(view);
-  const cached=customerCache.get(viewKey),expected=viewEmail(view),message=latestMessageId(view);
+  const cached=customerCache.get(viewKey),expected=viewEmail(view);
   if(!force&&cached&&expected&&cached.email.toLowerCase()===expected){
     customerData=JSON.parse(JSON.stringify(cached));if(customerData.erp)customerData.erp.cached=true;fillCustomer();
     $('customer-auto-status').textContent+=' · 本页缓存，正在核对更新';$('customer-profile-panel').setAttribute('aria-busy','true');
@@ -2101,7 +2122,8 @@ async function loadCustomer(view,force=false){
   try{
     if(demo){$('customer-auto-status').textContent='演示未连接客户档案';$('customer-profile-panel').setAttribute('aria-busy','false');return}
     const value=await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile');
-    if(!customerCurrent(request,thread))return;
+    if(!customerCurrent(request,thread)||customerStaleMessage)return;
+    if(preserveCustomerEdit(message,value.inquiry?.latest_message_id))return;
     if((expected&&expected!==value.email?.toLowerCase())||(message&&value.inquiry?.latest_message_id&&message!==value.inquiry.latest_message_id)){
       resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');
       $('customer-error').textContent='当前来信已变化，请重新打开核对。';return;
@@ -2119,8 +2141,8 @@ async function loadCustomer(view,force=false){
       if(deviceChanged||value.profile.revision!==customerData.profile.revision)$('customer-error').textContent='资料已有更新，当前编辑保留；保存时将核对版本，或取消并重新载入。';
     }else{customerData=value;fillCustomer()}
     scheduleProfilePoll(request,thread);
-  }catch(e){if(customerCurrent(request,thread)){$('inquiry-pending').classList.add('hidden');$('customer-auto-status').textContent=customerData?'更新失败，保留本页缓存资料':'资料暂未载入';$('customer-error').textContent=reload?'重新载入失败，已保留当前资料。':e.message;$('customer-retry').classList.remove('hidden');$('customer-profile-panel').setAttribute('aria-busy','false')}}
-  finally{if(request===customerRequest){customerReading=false;$('customer-retry').disabled=false}}
+  }catch(e){if(customerCurrent(request,thread)&&!customerStaleMessage){$('inquiry-pending').classList.add('hidden');$('customer-auto-status').textContent=customerData?'更新失败，保留本页缓存资料':'资料暂未载入';$('customer-error').textContent=reload?'重新载入失败，已保留当前资料。':e.message;$('customer-retry').classList.remove('hidden');$('customer-profile-panel').setAttribute('aria-busy','false')}}
+  finally{if(request===customerRequest){customerReading=false;$('customer-retry').disabled=!!customerStaleMessage&&customerSaving}}
 }
 async function retryAttachments(view){
   const thread=view.thread_id,request=opening;
@@ -2200,16 +2222,24 @@ showThread=function(view){
   if(scores&&scores.dataset.turn!==triageTurn(view))scores.remove();
   watchPresence(view);originalShowThread(view);void readTurnPriority();renderContact();renderAttachmentReadings(view,view.attachment_readings);if(view.reply_state==='notice'||view.historical){resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false')}
   else if(!view.fromList||customerCache.has(inquiryViewKey(view)))loadCustomer(view)};
-$('customer-retry').onclick=()=>selected&&!customerSaving&&loadCustomer(selected,true);
+function reloadStaleCustomer(){
+  const message=customerStaleMessage;
+  resetCustomer();
+  if(selected&&latestMessageId(selected)===message)return loadCustomer(selected,true);
+  $('customer-profile-panel').setAttribute('aria-busy','false');
+  $('customer-error').textContent='请重新打开此会话，载入最新来信后再编辑资料。';
+}
+$('customer-retry').onclick=()=>selected&&!customerSaving&&(customerStaleMessage?reloadStaleCustomer():loadCustomer(selected,true));
 $('customer-edit').onclick=()=>startProductEdit();
 function finishProductEdit(){
+  if(customerStaleMessage)return reloadStaleCustomer();
   const refresh=productEditBase?.refreshOnClose;productEditBase=null;fillCustomer();$('customer-error').textContent='';
   if(refresh&&!photoWatch&&selected){void loadCustomer(selected,true);return}
   if(photoWatch?.deferred){photoWatch.deferred=false;photoWatch.refresh=true;scheduleProfilePoll(customerRequest,customerThread)}
 }
-$('customer-edit-cancel').onclick=()=>{if(!customerSaving)finishProductEdit()};
+$('customer-edit-cancel').onclick=()=>{if(!customerSaving)return finishProductEdit()};
 $('customer-profile-save').onclick=async()=>{
-  if(!customerData||!customerEditing||customerSaving||!productEditBase)return;
+  if(!customerData||!customerEditing||customerSaving||customerStaleMessage||!productEditBase)return;
   const thread=customerThread,request=customerRequest,current=customerData,base=productEditBase;
   const changed=Object.fromEntries(customerKeys.filter(k=>$('customer-'+k).value!==base.values[k]).map(k=>[k,$('customer-'+k).value]));
   if(!Object.keys(changed).length){finishProductEdit();return}
@@ -2225,17 +2255,22 @@ $('customer-profile-save').onclick=async()=>{
   try{
     await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile','PUT',payload);
     if(!customerCurrent(request,thread))return;
-    ++erpReadVersion;customerCache.delete(customerTurnKey);customerSaving=false;productEditBase=null;customerEditMode(false);notify('资料已保存');
+    ++erpReadVersion;customerCache.delete(customerTurnKey);notify('资料已保存');
+    if(customerStaleMessage)return;
+    customerSaving=false;productEditBase=null;customerEditMode(false);
     await loadCustomer(selected,true);
-  }catch(e){if(customerCurrent(request,thread)){$('customer-error').textContent=e.message+'；当前修改保留。';$('customer-retry').classList.remove('hidden')}}
+  }catch(e){if(customerCurrent(request,thread)){
+    if(customerStaleMessage)notify(e.message);
+    else{$('customer-error').textContent=e.message+'；当前修改保留。';$('customer-retry').classList.remove('hidden')}
+  }}
   finally{if(customerCurrent(request,thread)){customerSaving=false;customerEditMode(customerEditing)}}
 };
 $('extract-profile-files').onclick=async()=>{
-  if(!customerData||customerEditing||customerSaving)return;
+  if(!customerData||customerEditing||customerSaving||customerStaleMessage)return;
   const thread=customerThread,request=customerRequest;customerSaving=true;customerEditMode(false);
   $('customer-error').textContent='正在读取当前线程附件并补充资料，已有信息和人工修改会保留…';
   try{const value=await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile/extract','POST');if(!customerCurrent(request,thread))return;customerSaving=false;await loadCustomer(selected,true)}
-  catch(e){if(customerCurrent(request,thread))$('customer-error').textContent=e.message}
+  catch(e){if(customerCurrent(request,thread)&&!customerStaleMessage)$('customer-error').textContent=e.message}
   finally{if(customerCurrent(request,thread)){customerSaving=false;customerEditMode(false)}}
 };
 // Deep lists use the local mirror only. Never replace a mounted editor with a
@@ -2278,6 +2313,8 @@ syncVisibleRows=async()=>{
   }
   const selectedRow=rows.find(row=>sameInboxRow(row)&&row.thread_id===view?.thread_id);
   const current=selectedRow||fresh.get(identity(inbox,view?.thread_id));
+  if(view&&view===selected&&view.thread_id===customerThread&&fresh.has(identity(inbox,view.thread_id))&&!customerStaleMessage)
+    preserveCustomerEdit(customerMessage,current?.latest_customer_message_id);
   if(view&&view===selected&&current&&fresh.has(identity(inbox,view.thread_id))&&(view.revision||view.localReply)){
     const changed=latestMessageId(view)&&current.latest_customer_message_id&&latestMessageId(view)!==current.latest_customer_message_id;
     const ignored=current.disposition?.active||current.reply_state==='no_reply';

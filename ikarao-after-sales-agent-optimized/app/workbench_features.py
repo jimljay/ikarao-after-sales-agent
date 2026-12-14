@@ -85,7 +85,7 @@ class FeatureStore:
         folder.mkdir(parents=True,exist_ok=True,mode=0o700)
         return folder
 
-    def put_preview(self,token,draft_id,actor,snapshot,upload_ids,expires):
+    def put_preview(self,token,draft_id,actor,snapshot,upload_ids,expires,*,upload_state=None):
         if not re.fullmatch(r'[a-f0-9]{32}',token):raise FeatureConflict('无效发送预览。')
         folder=self.preview_folder()
         with self.db() as db:
@@ -99,6 +99,7 @@ class FeatureStore:
         try:
             with self.db() as db:db.execute('INSERT INTO send_previews VALUES (?,?,?,?,?,?)',
                 (token,self.mailbox,draft_id,actor,json.dumps({'view':snapshot['view'],'body_format':'editable-v1','upload_ids':upload_ids,
+                 'upload_state':upload_state,
                  'raw_sha256':hashlib.sha256(snapshot['raw'].encode()).hexdigest()},ensure_ascii=False),expires))
         except BaseException:path.unlink(missing_ok=True);raise
 
@@ -224,6 +225,10 @@ class FeatureStore:
     def uploads(self, draft_id, actor):
         return [{k:r[k] for k in ('id','filename','mime','size','attached')} for r in self.upload_rows(draft_id)
                 if r['attached'] or r['actor'] == actor]
+
+    def upload_selection_state(self, draft_id, actor):
+        # A preview can include unsaved edits to the current attachment selection.
+        return {r['id']: r['attached'] for r in self.uploads(draft_id, actor)}
 
     def file(self, identifier):
         with self.db() as db:

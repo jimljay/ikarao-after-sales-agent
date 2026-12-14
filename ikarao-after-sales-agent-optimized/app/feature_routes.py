@@ -305,18 +305,19 @@ async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,ma
         if not size:raise HTTPException(422,detail='文件为空。')
         mime=mimetypes.guess_type(name)[0] or 'application/octet-stream'
         from app.mailboxes import recheck
-        await asyncio.to_thread(recheck)
-        # Transactional quota recheck also covers concurrent upload requests.
-        with s.db() as db:
-            db.execute('BEGIN IMMEDIATE')
-            usage=db.execute('SELECT COALESCE(SUM(size),0),COUNT(*) FROM uploads WHERE mailbox=? AND draft_id=? AND (attached=1 OR actor=?)',
-                             (s.mailbox,draft_id,uid)).fetchone()
-            if usage[0]+size>MAX_UPLOAD or usage[1]>=20:raise HTTPException(413,detail='附件合计超过 50 MB 或 20 个。')
-            check_upload_space(s.folder)
-            if db.execute('SELECT COALESCE(SUM(size),0) FROM uploads').fetchone()[0]+size > setting('MAIL_UPLOAD_MAX_BYTES',10*1024**3):
-                raise HTTPException(507,detail='附件存储配额已满，请联系管理员。')
-            db.execute('INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                       (identifier,s.mailbox,draft_id,uid,name,mime,size,secrets.token_urlsafe(32),time.time(),0,0,time.time()+LINK_SECONDS))
+        # Register the upload under the same fence used by preview and send.
+        async with review.services().draft_create_lock(draft_id,phase='uploads',wait_seconds=0):
+            await asyncio.to_thread(recheck)
+            with s.db() as db:
+                db.execute('BEGIN IMMEDIATE')
+                usage=db.execute('SELECT COALESCE(SUM(size),0),COUNT(*) FROM uploads WHERE mailbox=? AND draft_id=? AND (attached=1 OR actor=?)',
+                                 (s.mailbox,draft_id,uid)).fetchone()
+                if usage[0]+size>MAX_UPLOAD or usage[1]>=20:raise HTTPException(413,detail='附件合计超过 50 MB 或 20 个。')
+                check_upload_space(s.folder)
+                if db.execute('SELECT COALESCE(SUM(size),0) FROM uploads').fetchone()[0]+size > setting('MAIL_UPLOAD_MAX_BYTES',10*1024**3):
+                    raise HTTPException(507,detail='附件存储配额已满，请联系管理员。')
+                db.execute('INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                           (identifier,s.mailbox,draft_id,uid,name,mime,size,secrets.token_urlsafe(32),time.time(),0,0,time.time()+LINK_SECONDS))
     except BaseException as exc:
         path.unlink(missing_ok=True)
         if isinstance(exc,OSError) and exc.errno in (errno.ENOSPC,errno.EDQUOT):

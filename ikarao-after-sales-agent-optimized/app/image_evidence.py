@@ -207,6 +207,22 @@ def project(row):
             **{k:[{**f,**source} for f in item[k]] for k in ('facts','candidates')}}
 
 
+def preserve_vision(previous, local_row):
+    """Refresh local evidence while retaining the saved model observations and provenance."""
+    prior = previous.get('image_evidence') or {}
+    if 'vision' not in prior.get('methods', ()):
+        return local_row
+    local_item = local_row['image_evidence']
+    item = {**local_item, **prior}
+    item['methods'] = list(dict.fromkeys([*local_item['methods'], 'vision']))
+    for bucket in ('facts', 'candidates'):
+        observations = [fact for fact in prior.get(bucket, ()) if fact.get('method') == 'vision']
+        item[bucket] = observations + [fact for fact in local_item[bucket] if fact not in observations]
+    row = {**local_row, **{key: previous[key] for key in ('used_for_draft', 'image_used_facts') if key in previous},
+           'image_evidence': item, 'limitations': previous.get('limitations', item['limitations'])}
+    return {**row, 'image_evidence': project(row)}
+
+
 def is_image(row):
     return bool(re.search(r'(?i)\.(?:jpe?g|png|webp|bmp|gif|tiff?|heic)$',row.get('filename') or '')) or (row.get('mime_type') or '').startswith('image/') or row.get('kind')=='image' or bool(row.get('image_evidence'))
 
@@ -338,7 +354,8 @@ async def augment(context,files,result):
         row['limitations']=item['limitations']
         await asyncio.to_thread(archive.save_message_reading,context['thread_id'],docs.ENGINE,row)
     work=[apply(r,f) for r,f in zip(result['attachment_readings'],files)
-          if f.get('data') and r.get('image_evidence') and not r.get('vision_blocked') and not r.get('barcode_conflict')]
+          if f.get('data') and r.get('image_evidence') and 'vision' not in r['image_evidence']['methods']
+          and not r.get('vision_blocked') and not r.get('barcode_conflict')]
     if work:
         try:await asyncio.wait_for(asyncio.gather(*work,return_exceptions=True),VISION_BUDGET)
         except asyncio.TimeoutError:pass

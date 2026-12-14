@@ -199,6 +199,42 @@ class Backend(unittest.TestCase):
     def test_rejected_can_preview_again_and_file_is_inactive(self):
         self.assertEqual(self.send_error(error()),('blocked',404,200))
 
+    def test_rejected_send_persists_blocked_before_rollback_failure(self):
+        from app.workbench_features import FeatureStore
+        mailbox = self.settings.support_email
+        states_at_rollback = []
+
+        def fail_rollback(draft_id, *_):
+            states_at_rollback.append(self.ops.human_send_status(mailbox, draft_id)['state'])
+            raise RuntimeError('synthetic rollback failure')
+
+        with patch.object(FeatureStore, 'deactivate_selection', side_effect=fail_rollback):
+            state, _, retry_status = self.send_error(error())
+        self.assertEqual(states_at_rollback, ['blocked'])
+        self.assertEqual((state, retry_status), ('blocked', 200))
+
+    def test_upload_added_after_preview_blocks_send(self):
+        from app.feature_routes import store
+        draft = self.create()
+        uploaded = self.post('/uploads?filename=proof.zip', content=b'PK sample')
+        self.assertEqual(uploaded.status_code, 200, uploaded.text)
+        upload_id = uploaded.json()['id']
+        saved = self.client.put(wb.DRAFT, headers=wb.H, json=self.fields(draft, upload_ids=[upload_id]))
+        self.assertEqual(saved.status_code, 200, saved.text)
+        approval = self.post('/prepare-send', json=self.fields(saved.json(), upload_ids=None))
+        self.assertEqual(approval.status_code, 200, approval.text)
+        token = approval.json()['token']
+        features = store()
+        preview = features.preview(token, draft['id'], features.file(upload_id)['actor'])
+        self.assertEqual(preview['upload_ids'], [upload_id])
+
+        added = self.post('/uploads?filename=extra.zip', content=b'PK extra')
+        self.assertEqual(added.status_code, 200, added.text)
+        sent = self.post('/send', json={'confirmed': True, 'token': token})
+        self.assertEqual(sent.status_code, 409, sent.text)
+        self.assertIn('请重新预览', sent.json()['detail'])
+        self.transport.send.assert_not_called()
+
     def test_unknown_never_retries_and_matched_receipt_persists(self):
         self.assertEqual(self.send_error(TimeoutError()),('unknown',200,409))
         self.gmail.check_sent_marker.return_value={'message_id':'confirmed','thread_id':'th1'}

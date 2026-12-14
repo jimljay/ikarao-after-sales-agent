@@ -868,7 +868,10 @@ async def prepare(draft_id: str, payload: Prepare, request: Request):
             payload=payload.model_copy(update={'body':raw_body,'body_mode':'reply'})
         from app.workbench_channels import require_source
         require_source(previous,request.state.actor)
-        body,_,options=compose_edit(previous,payload,request)
+        body,feature_store,options=compose_edit(previous,payload,request)
+        actor_id=request.state.actor['id']
+        upload_ids=[row['id'] for row in options['uploads']]
+        upload_state=await asyncio.to_thread(feature_store.upload_selection_state,draft_id,actor_id)
         snapshot=await gmail('prepare_review_snapshot',draft_id,payload.revision,payload.thread_revision,body,options)
         view=snapshot['view']=await draft_details(snapshot['view'],explicit_preview=True)
         from app.mailboxes import version
@@ -886,8 +889,8 @@ async def prepare(draft_id: str, payload: Prepare, request: Request):
         if not approval:
             raise send_error((await asyncio.to_thread(main.get_operations().human_send_status,main.get_settings().support_email,draft_id))['state'])
         await asyncio.to_thread(users().bind_approval, approval['token'], request.state.actor['id'])
-        from app.feature_routes import store
-        await asyncio.to_thread(store().put_preview,approval['token'],draft_id,request.state.actor['id'],snapshot,payload.upload_ids,approval['expires_at'])
+        await asyncio.to_thread(feature_store.put_preview,approval['token'],draft_id,actor_id,snapshot,
+                                upload_ids,approval['expires_at'],upload_state=upload_state)
     return {'token': approval['token'], 'expires_at': approval['expires_at'],
             'mailbox': main.get_settings().support_email, 'draft': view}
 
@@ -912,20 +915,31 @@ async def send(draft_id: str, payload: Confirm, request: Request):
         if approval['state'] == 'sent':
             return {'status': 'sent', 'receipt': approval['receipt'], 'duplicate_click': True}
         # Validation errors are known to occur before a Gmail write.
-        from app.feature_routes import store as feature_store, conflict
+        from app.feature_routes import store, conflict
         source_revision=approval.get('source_revision',approval['revision'])
         try:
             if not approval.get('content_preview'):
                 raise HTTPException(409,detail='签名规则已更新，请重新预览后发送。')
-            intent=conflict(feature_store().preview,payload.token,draft_id,request.state.actor['id'])
+            feature_store=store()
+            actor_id=request.state.actor['id']
+            intent=conflict(feature_store.preview,payload.token,draft_id,actor_id)
             from app.mailboxes import version
             if intent['view'].get('mailbox_revision',0)!=version():
                 raise send_error('changed')
             fresh=await gmail('read_review_draft',draft_id)
+            upload_ids=intent.get('upload_ids') or []
+            preview_upload_state=intent.get('upload_state')
+            if preview_upload_state is None and not upload_ids:
+                preview_upload_state={}
+            current_upload_state=await asyncio.to_thread(feature_store.upload_selection_state,draft_id,actor_id)
+            if current_upload_state!=preview_upload_state or not set(upload_ids).issubset(current_upload_state):
+                raise send_error('blocked','附件已变化，请重新预览后发送。')
             if fresh['revision']!=source_revision or fresh['thread_revision']!=approval['thread_revision'] or fresh['stale']:
                 raise send_error('changed')
-            if intent['upload_ids'] is not None:
-                conflict(feature_store().upload_plan,draft_id,intent['upload_ids'],request.state.actor['id'],str(request.base_url))
+            try:
+                await asyncio.to_thread(conflict,feature_store.upload_plan,draft_id,upload_ids,actor_id,str(request.base_url))
+            except HTTPException as exc:
+                raise send_error('blocked',f'{exc.detail}请重新预览后发送。') from None
             from app.review_mail import validate_view
             from app.workbench_channels import require_source
             require_source(fresh,request.state.actor)
@@ -947,7 +961,7 @@ async def send(draft_id: str, payload: Confirm, request: Request):
             main.verify_leases()
             if not ops.dispatch_human_send(mailbox,draft_id,payload.token,thread_id,marker):
                 return False
-            boundary['activation']=feature_store().activate_selection(draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
+            boundary['activation']=feature_store.activate_selection(draft_id,upload_ids,bool(view.get('tracking_enabled')))
             return True
         boundary={'phase':'checking','dispatch':dispatch,'approved_view':view}
         handle=send_boundary.set(boundary)
@@ -959,11 +973,14 @@ async def send(draft_id: str, payload: Confirm, request: Request):
                 # adapter resets this before its own final read and MIME checks.
                 receipt=await main.gmail_call('send_review_snapshot',draft_id,source_revision,approval['thread_revision'],intent['raw'])
         except BaseException as exc:
-            if boundary['phase']=='rejected' and boundary.get('activation'):
-                await asyncio.to_thread(feature_store().deactivate_selection,draft_id,intent['upload_ids'],
-                                        bool(view.get('tracking_enabled')),boundary['activation'])
             dispatched=boundary['phase']=='dispatch' or (boundary['phase']=='adapter' and not isinstance(exc,ReviewConflict))
             await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'unknown' if dispatched else 'blocked')
+            if boundary['phase']=='rejected' and boundary.get('activation'):
+                try:
+                    await asyncio.to_thread(feature_store.deactivate_selection,draft_id,upload_ids,
+                                            bool(view.get('tracking_enabled')),boundary['activation'])
+                except Exception as cleanup_exc:
+                    logger.warning('Rejected send attachment rollback failed (%s)', type(cleanup_exc).__name__)
             if isinstance(exc,asyncio.CancelledError):raise
             if not dispatched:
                 detail=exc.detail if isinstance(exc,HTTPException) else str(exc) if isinstance(exc,ReviewConflict) else None
@@ -978,13 +995,13 @@ async def send(draft_id: str, payload: Confirm, request: Request):
         try:
             await asyncio.to_thread(ops.finish_human_send, mailbox, draft_id, payload.token, 'sent', receipt)
             if boundary['phase']=='adapter':
-                await asyncio.to_thread(feature_store().activate_selection,draft_id,intent['upload_ids'],bool(view.get('tracking_enabled')))
-            await asyncio.to_thread(feature_store().discard_preview,payload.token,request.state.actor['id'])
-            if intent['upload_ids'] is not None:await asyncio.to_thread(feature_store().attach,draft_id,intent['upload_ids'])
-            if view.get('tracking_enabled'):await asyncio.to_thread(feature_store().activate,draft_id,receipt.get('message_id',''))
-            pending=await asyncio.to_thread(feature_store().followup,view['thread_id'])
+                await asyncio.to_thread(feature_store.activate_selection,draft_id,upload_ids,bool(view.get('tracking_enabled')))
+            await asyncio.to_thread(feature_store.discard_preview,payload.token,actor_id)
+            await asyncio.to_thread(feature_store.attach,draft_id,upload_ids)
+            if view.get('tracking_enabled'):await asyncio.to_thread(feature_store.activate,draft_id,receipt.get('message_id',''))
+            pending=await asyncio.to_thread(feature_store.followup,view['thread_id'])
             if pending.get('state')=='scheduled':
-                try:await asyncio.to_thread(feature_store().put_followup,view['thread_id'],{**pending,'state':'done'},pending['revision'])
+                try:await asyncio.to_thread(feature_store.put_followup,view['thread_id'],{**pending,'state':'done'},pending['revision'])
                 except ValueError:pass
             _read_cache.clear()
             await asyncio.to_thread(archive().save_thread, view)

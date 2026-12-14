@@ -1,14 +1,15 @@
 """Synthetic phone About photo. No network, mailbox or private image fixture."""
+import asyncio
 import base64
 import io
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from PIL import Image, ImageDraw, ImageFont
 
 import test_api
 import test_workbench
-from app import document_reading as docs, image_evidence, mail_sync
+from app import document_reading as docs, image_evidence, mail_sync, review_attachments
 from test_photo_serial import SerialPhoto as _Photo
 
 SERIAL = 'GDS02c12345678901'
@@ -80,6 +81,84 @@ class AboutPhoto(unittest.TestCase):
         self.assertEqual({f['value'] for f in draft['image_evidence']['facts']}, {SERIAL, 'Shell S2'})
         self.gmail.update_review_draft.assert_not_called()
         self.gmail.send_review_snapshot.assert_not_called()
+
+    def test_v2_local_reread_preserves_vision_and_draft_use(self):
+        archive = mail_sync.store()
+        file = dict(message_id='m-t1', filename='settings.jpeg', index=0, mime_type='image/jpeg')
+        source = dict(message_id='m-t1', index=0)
+        vision_fact = dict(field='appearance', value='display', method='vision', **source)
+        vision_candidate = dict(field='appearance', value='power light on', method='vision', **source)
+        legacy = dict(**file, status='read', kind='image', image_engine='image-observations-v1',
+                      used_for_draft=True, image_used_facts=[vision_fact],
+                      image_evidence=dict(kind='about', status='partial', limitations='', methods=['ocr', 'vision'],
+                                          facts=[vision_fact], candidates=[vision_candidate]))
+        archive.save_message_reading('t1', docs.ENGINE, legacy)
+
+        ocr = docs._ocr_result([{'text': 'Model Name Ikarao S02', 'confidence': .96}], 'tesseract')
+        with patch.object(docs, 'ocr_image', return_value=ocr) as adapter:
+            result = docs.inspect_files(self.data, [{**file, 'data': about_mpo()}], archive=archive)
+
+        adapter.assert_called_once()
+        returned, = result['attachment_readings']
+        stored, = archive.message_readings('t1', docs.ENGINE)
+        for location, row in [('returned', returned), ('archived', stored)]:
+            with self.subTest(location=location):
+                self.assertEqual(row['image_engine'], docs.IMAGE_ENGINE)
+                self.assertIs(row['used_for_draft'], True)
+                self.assertEqual(row['image_used_facts'], [vision_fact])
+                evidence = row['image_evidence']
+                self.assertCountEqual(evidence['methods'], ['ocr', 'vision'])
+                self.assertCountEqual(evidence['facts'], [
+                    vision_fact, dict(field='product', value='Shell S2', method='ocr', **source)])
+                self.assertEqual(evidence['candidates'], [vision_candidate])
+
+    def test_profile_image_upgrade_backs_off_after_missing_bytes_or_decode_failure(self):
+        archive = mail_sync.store()
+        missing = dict(filename='missing.jpeg', mime_type='image/jpeg')
+        corrupt = dict(filename='corrupt.jpeg', mime_type='image/jpeg')
+        corrupt_bytes = b'not a JPEG'
+        latest = self.data['turns'][0]
+        latest.update(id='m-t1', attachments=[missing, corrupt])
+        raw = {'messages': [{'id': 'm-t1', 'threadId': 't1', 'payload': {'parts': [
+            {'filename': missing['filename'], 'mimeType': missing['mime_type'],
+             'body': {'attachmentId': 'remote-only'}},
+            {'filename': corrupt['filename'], 'mimeType': corrupt['mime_type'],
+             'body': {'data': base64.urlsafe_b64encode(corrupt_bytes).decode()}}]}}]}
+        archive.save(self.data, {'reply_state': 'pending', 'customer': 'alex@example.com'}, [], raw)
+        legacy = [dict(**file, message_id='m-t1', index=index, status='read', kind='image',
+                       image_engine='image-observations-v1') for index, file in enumerate(latest['attachments'])]
+        for row in legacy:
+            archive.save_message_reading('t1', docs.ENGINE, row)
+
+        now = 1_700_000_000
+        with (patch.object(docs, 'time', return_value=now) as clock,
+              patch.object(review_attachments, 'cached_attachment',
+                           wraps=review_attachments.cached_attachment) as cache_lookup,
+              patch.object(docs, 'read_document', wraps=docs.read_document) as decode,
+              patch.object(docs, 'ocr_image') as ocr,
+              patch('app.main.get_gmail_client') as gmail):
+            async def check_backoff():
+                rows, pending = await docs.profile_readings(archive, self.data, latest)
+                while pending:
+                    rows, pending = await docs.profile_readings(archive, self.data, latest)
+                expected = [{**row, 'image_upgrade_retry_after': now + 300} for row in legacy]
+                self.assertEqual(rows, expected)
+                self.assertEqual(archive.message_readings('t1', docs.ENGINE), expected)
+                self.assertEqual(cache_lookup.call_args_list, [
+                    call(archive.mailbox, 't1', 'm-t1', 0), call(archive.mailbox, 't1', 'm-t1', 1)])
+                decode.assert_called_once_with(corrupt_bytes, corrupt['filename'], corrupt['mime_type'])
+
+                cache_lookup.reset_mock()
+                decode.reset_mock()
+                clock.return_value = now + 1
+                self.assertEqual(await docs.profile_readings(archive, self.data, latest), (expected, False))
+                cache_lookup.assert_not_called()
+                decode.assert_not_called()
+
+            asyncio.run(asyncio.wait_for(check_backoff(), timeout=5))
+
+        ocr.assert_not_called()
+        gmail.assert_not_called()
 
     def test_brand_model_requires_valid_code_and_local_confidence(self):
         row = docs._ocr_result([{'text':'Zoom X2', 'confidence':.99}, {'text':'Ikarao X9', 'confidence':.98},

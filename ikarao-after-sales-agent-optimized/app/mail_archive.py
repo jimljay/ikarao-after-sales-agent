@@ -391,16 +391,33 @@ class MailArchive:
         return {**self.state(),'cutoff':'2026-12-02T00:00:00+08:00','cutoff_ms':CUTOFF_MS,
                 'total_threads':total,'recent_threads':recent,'storage':'persistent_disk',
                 'cloud_verified':os.getenv('ARCHIVE_STORAGE_CONFIRMED','')=='server-volume','storage_bytes':Path(self.path).stat().st_size+sum(p.stat().st_size for p in [Path(self.path+'-wal')] if p.exists()),'older_archive':'complete' if self.state().get('older_complete') else 'in_progress' if os.getenv('MAIL_ARCHIVE_OLDER','').lower()=='true' else 'awaiting_server_configuration'}
-    def save_message_reading(self,tid,engine,row):
+    def save_message_reading(self,tid,engine,row,*,local_image=False,upgrade_retry_after=None):
         if not tid or not row.get('message_id') or not isinstance(row.get('index'),int):
-            return
-        payload=zlib.compress(json.dumps(row,ensure_ascii=False).encode())
+            return row
+        key=(self.mailbox,tid,row['message_id'],row['index'],row['filename'],engine)
         with self.connection() as db:
+            if local_image:
+                # Merge against the latest per-message reading, including any
+                # Vision result saved while local OCR was running.
+                db.execute('BEGIN IMMEDIATE')
+                stored=db.execute('''SELECT value FROM message_file_readings WHERE mailbox=? AND thread_id=?
+                    AND message_id=? AND part_index=? AND filename=? AND engine=?''',key).fetchone()
+                previous=json.loads(zlib.decompress(stored[0])) if stored else None
+                if upgrade_retry_after is not None:
+                    from app.document_reading import IMAGE_ENGINE
+                    if previous and previous.get('image_engine')==IMAGE_ENGINE:
+                        return previous
+                    row={**(previous or row),'image_upgrade_retry_after':upgrade_retry_after}
+                elif previous and row.get('image_evidence') and row['status']=='read':
+                    from app.image_evidence import preserve_vision
+                    row=preserve_vision(previous,row)
+            payload=zlib.compress(json.dumps(row,ensure_ascii=False).encode())
             db.execute("""INSERT INTO message_file_readings VALUES (?,?,?,?,?,?,?,?)
                 ON CONFLICT(mailbox,thread_id,message_id,part_index,filename,engine) DO UPDATE
                 SET value=excluded.value,status=excluded.status
                 WHERE message_file_readings.status!='read' OR excluded.status='read'""",
-                (self.mailbox,tid,row['message_id'],row['index'],row['filename'],engine,row['status'],payload))
+                (*key,row['status'],payload))
+        return row
 
     def message_readings(self,tid,engine):
         with self.connection() as db:

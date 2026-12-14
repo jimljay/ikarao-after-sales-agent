@@ -13,6 +13,7 @@ import tempfile
 import threading
 import zipfile
 from pathlib import Path
+from time import time
 from app import document_worker as worker
 from xml.etree import ElementTree as ET
 
@@ -20,6 +21,7 @@ MAX_PAGES=80
 MAX_CHARS=160000
 ENGINE='document-ocr-v1'
 IMAGE_ENGINE='image-observations-v2'
+IMAGE_UPGRADE_RETRY_SECONDS=300
 _compile_lock=threading.Lock()
 
 class DocumentError(ValueError):pass
@@ -437,15 +439,20 @@ def prepare_context(client,context):
     return files
 
 
-def inspect_files(context,files):
+def inspect_files(context,files,*,archive=None):
     from app.mail_sync import store
     from app import image_evidence as evidence
-    archive=store();readings=[]
+    if archive is None:
+        archive=store()
+    readings=[]
     for file in files:
+        local_image=evidence.is_image(file)
         result=file.get('read_error')
+        if result is None and local_image and not file.get('data'):
+            result={'status':'failed','error':'无法读取此附件，请核查权限、文件或大小。'}
         if result is None:
             data=file['data']
-            cache_engine=IMAGE_ENGINE if evidence.is_image(file) else ENGINE
+            cache_engine=IMAGE_ENGINE if local_image else ENGINE
             result=archive.reading(data,cache_engine)
             if result and cache_engine==IMAGE_ENGINE and not result.get('image_evidence'):
                 result=evidence.local(result)
@@ -462,9 +469,11 @@ def inspect_files(context,files):
                 if result['status']=='read':archive.save_reading(data,cache_engine,result)
         if result.get('image_evidence'):
             result={**result,'image_evidence':evidence.project({**result,**{k:file.get(k) for k in ('message_id','index','filename')}})}
-        readings.append({**result,'mime_type':file['mime_type'],'filename':file['filename'],'message_id':file.get('message_id',''),'index':file['index'],
-                         'retryable':result['status']=='retryable_error'})
-        archive.save_message_reading(context.get('thread_id'),ENGINE,readings[-1])
+        row={**result,'mime_type':file['mime_type'],'filename':file['filename'],'message_id':file.get('message_id',''),
+             'index':file['index'],'retryable':result['status']=='retryable_error'}
+        retry_after=time()+IMAGE_UPGRADE_RETRY_SECONDS if local_image and row['status']!='read' else None
+        readings.append(archive.save_message_reading(context.get('thread_id'),ENGINE,row,
+                                                     local_image=local_image,upgrade_retry_after=retry_after))
     available=MAX_CHARS-sum(len(t.get('body','')) for t in context.get('turns',[]))
     included=[]
     for row in readings:
@@ -536,44 +545,59 @@ def current_readings(thread_id):
 _photo_repairs={}
 
 
+def _photos_to_upgrade(latest,readings):
+    mid=latest.get('id')
+    if not mid:
+        return
+    by_key={file_key(row):row for row in readings}
+    now=time()
+    for index,item in enumerate((latest.get('attachments') or [])[:20]):
+        if not item.get('mime_type','').startswith('image/'):
+            continue
+        row=by_key.get((mid,index,item.get('filename','')),{})
+        if row.get('image_engine')!=IMAGE_ENGINE and now>=row.get('image_upgrade_retry_after',0):
+            yield index,item,row
+
+
 def _local_photos(archive,view,latest,readings):
     """Upgrade only images attached to this message using previously stored originals."""
     import base64,zlib
     from app.review_attachments import cached_attachment,file_parts,MAX_BYTES
-    from app.sn_device import reliability, matches, reading_parts
     tid=view['thread_id'];mid=latest.get('id')
-    if not mid:return []
-    by_key={file_key(row):row for row in readings}
     files=[];parts=None;size=0
-    for index,item in enumerate((latest.get('attachments') or [])[:20]):
+    for index,item,row in _photos_to_upgrade(latest,readings):
         name=item.get('filename','')
-        if not item.get('mime_type','').startswith('image/'):continue
-        row=by_key.get((mid,index,name),{})
-        if (row.get('image_engine')==IMAGE_ENGINE or
-                row.get('image_evidence') and row.get('status')=='read' and row.get('text') and any(
-                    reliability(part)!='needs_review' and any(matches(part['text'],complete=True))
-                    for part in reading_parts(row))):
-            continue
         value=cached_attachment(archive.mailbox,tid,mid,index)
-        if not value:
+        if not value or not value['data'] or value['filename']!=name or not value['mime_type'].startswith('image/'):
+            value=None
             if parts is None:
                 with archive.connection() as db:
                     raw=db.execute('SELECT value FROM mail_raw WHERE mailbox=? AND id=?',(archive.mailbox,tid)).fetchone()
                 parts=[]
                 if raw:
-                    decoder=zlib.decompressobj()
-                    decoded=decoder.decompress(raw[0],64*1024*1024)
-                    if not decoder.eof:return files
-                    thread=json.loads(decoded)
-                    message=next((m for m in thread.get('messages',[]) if m.get('id')==mid and m.get('threadId',tid)==tid),{})
-                    parts=file_parts(message.get('payload',{}))
-            if index>=len(parts) or parts[index].get('filename')!=name:continue
-            encoded=parts[index].get('body',{}).get('data','')
-            if not encoded or len(encoded)>(MAX_BYTES+2)//3*4:continue
-            try:data=base64.b64decode(encoded+'='*(-len(encoded)%4),altchars=b'-_',validate=True)
-            except (ValueError,TypeError):continue
-            value={'filename':name,'mime_type':item['mime_type'],'data':data}
-        if value['filename']!=name or not value['mime_type'].startswith('image/'):continue
+                    try:
+                        decoder=zlib.decompressobj()
+                        decoded=decoder.decompress(raw[0],64*1024*1024)
+                        if decoder.eof:
+                            thread=json.loads(decoded)
+                            message=next((m for m in thread.get('messages',[]) if m.get('id')==mid and m.get('threadId',tid)==tid),{})
+                            parts=file_parts(message.get('payload',{}))
+                    except (zlib.error,ValueError):
+                        pass
+            if index<len(parts) and parts[index].get('filename')==name:
+                encoded=(parts[index].get('body') or {}).get('data','')
+                if isinstance(encoded,str) and encoded and len(encoded)<=(MAX_BYTES+2)//3*4:
+                    try:
+                        data=base64.b64decode(encoded+'='*(-len(encoded)%4),altchars=b'-_',validate=True)
+                    except ValueError:
+                        data=b''
+                    if 0<len(data)<=MAX_BYTES:
+                        value={'filename':name,'mime_type':item['mime_type'],'data':data}
+        if value is None:
+            if row:
+                archive.save_message_reading(tid,ENGINE,row,local_image=True,
+                                             upgrade_retry_after=time()+IMAGE_UPGRADE_RETRY_SECONDS)
+            continue
         size+=len(value['data'])
         if size>40*1024*1024:break
         files.append({**value,'message_id':mid,'index':index})
@@ -591,34 +615,27 @@ async def profile_readings(archive,view,latest):
         return rows,True
     task=_photo_repairs.get(key)
     if not task:
-        if not worker.BATCHES.acquire(blocking=False):return rows,True
-        try:
-            files=await asyncio.to_thread(_local_photos,archive,view,latest,rows)
-        except BaseException:
-            worker.BATCHES.release()
-            raise
-        if not files:
-            worker.BATCHES.release()
+        if not any(_photos_to_upgrade(latest,rows)):
             return rows,False
-        task=_photo_repairs.get(key)
-        if not task:
-            def repair():
-                from app.customer_profiles import ingest_enriched
-                result=inspect_files(view,files)
-                # Complete the projection even if the operator navigated away.
-                # A newer conversation snapshot must not inherit a stale result.
-                current=archive.get(tid) or view
-                if any(t.get('id')==latest.get('id') for t in current.get('turns',[])):
-                    ingest_enriched({**current,'attachment_readings':archive.message_readings(tid,ENGINE)})
-            task=asyncio.create_task(asyncio.to_thread(repair))
-            _photo_repairs[key]=task
-            def done(finished):
-                worker.BATCHES.release()
-                _photo_repairs.pop(key,None)
-                if not finished.cancelled():finished.exception()
-            task.add_done_callback(done)
-        else:
+        if not worker.BATCHES.acquire(blocking=False):return rows,True
+        def repair():
+            from app.customer_profiles import ingest_enriched
+            files=_local_photos(archive,view,latest,archive.message_readings(tid,ENGINE))
+            if not files:
+                return
+            inspect_files(view,files,archive=archive)
+            # Complete the projection even if the operator navigated away.
+            # A newer conversation snapshot must not inherit a stale result.
+            current=archive.get(tid) or view
+            if any(t.get('id')==latest.get('id') for t in current.get('turns',[])):
+                ingest_enriched({**current,'attachment_readings':archive.message_readings(tid,ENGINE)})
+        task=asyncio.create_task(asyncio.to_thread(repair))
+        _photo_repairs[key]=task
+        def done(finished):
             worker.BATCHES.release()
+            _photo_repairs.pop(key,None)
+            if not finished.cancelled():finished.exception()
+        task.add_done_callback(done)
     finished,_=await asyncio.wait({task},timeout=.35)
     return (await read(),False) if finished else (rows,True)
 
@@ -685,6 +702,7 @@ def available_for_draft(context,completed=None,failed=False):
 
 
 async def finish_draft_readings(context):
+    from app.image_evidence import is_image
     from app.mail_sync import store
     try:
         result=await enrich(context)
@@ -695,11 +713,13 @@ async def finish_draft_readings(context):
             for f in context['attachments']]}
     def record():
         archive=store()
-        for row in result.get('attachment_readings',[]):
-            # Successful data already committed per file by inspect_files.
-            # Its per-draft size limit is distinct from the actual read status.
+        readings=result.get('attachment_readings',[])
+        for index,row in enumerate(readings):
+            # Image results and their retry deadlines were saved by inspect_files.
+            if row.get('image_engine')==IMAGE_ENGINE or 'image_upgrade_retry_after' in row:
+                continue
             if row.get('status')!='read':
-                archive.save_message_reading(context['thread_id'],ENGINE,row)
+                readings[index]=archive.save_message_reading(context['thread_id'],ENGINE,row,local_image=is_image(row))
     await asyncio.to_thread(record)
     return result
 
