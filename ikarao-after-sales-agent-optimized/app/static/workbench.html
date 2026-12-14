@@ -576,11 +576,11 @@ function mailboxUrl(path,box=inbox){
   return url.pathname+url.search;
 }
 const unscopedPath=(path,method)=>(method==='GET'&&path==='/review/phone-sync')||/^\/review\/(?:mailboxes|connect|disconnect|auth-state|setup|users|account-audit|account|password|start-link)(?:[/?]|$)/.test(path);
-async function api(path,method='GET',body,box=inbox){
+async function api(path,method='GET',body,box=inbox,expectedActor=null){
   const epoch=inboxEpoch,implicit=arguments.length<4;
   const scoped=!unscopedPath(path,method)&&!(['/review/status','/review/profile'].includes(path)&&!liveBox(box));
   const bound=scoped?mailboxHeaders(box):{};
-  const controller=new AbortController();const deadline=setTimeout(()=>controller.abort(),path.endsWith('/rewrite')?240000:method==='GET'?45000:90000);try{const response=await fetch(path,{method,signal:controller.signal,credentials:'same-origin',headers:{...bound,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});let data;try{data=await response.json()}catch{throw Error('服务暂时不可用，请检查启动窗口。')}if(scoped&&implicit&&epoch!==inboxEpoch)throw Error('所选邮箱已变化。');if(!response.ok){if(response.status===401&&!$('login').open){$('login').showModal()}const problem=apiError(response.status,data.detail);problem.sendState=response.headers?.get?.('X-Send-State');problem.replyState=response.headers?.get?.('X-Reply-State');
+  const controller=new AbortController();const deadline=setTimeout(()=>controller.abort(),path.endsWith('/rewrite')?240000:method==='GET'?45000:90000);try{const response=await fetch(path,{method,signal:controller.signal,credentials:'same-origin',headers:{...bound,...(expectedActor?{'X-Workbench-Actor':expectedActor}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});let data;try{data=await response.json()}catch{throw Error('服务暂时不可用，请检查启动窗口。')}if(scoped&&implicit&&epoch!==inboxEpoch)throw Error('所选邮箱已变化。');if(!response.ok){if(response.status===401&&!$('login').open){$('login').showModal()}const problem=apiError(response.status,data.detail);problem.sendState=response.headers?.get?.('X-Send-State');problem.replyState=response.headers?.get?.('X-Reply-State');
     if(response.status===429){
       const retry=response.headers?.get?.('Retry-After');
       if(retry)problem.retryAt=/^\d+$/.test(retry)?Date.now()+Number(retry)*1000:Date.parse(retry);

@@ -105,6 +105,9 @@ async def access(request: Request, response: Response):
         if require_session and await asyncio.to_thread(lambda: users().initialized()):
             raise HTTPException(403, detail='请以有效的工作台账号重新登录。')
         actor = {'id': 'operator', 'username': 'operator', 'name': '服务运维', 'role': 'admin', 'active': True}
+    expected_actor = request.headers.get('x-workbench-actor')
+    if expected_actor is not None and expected_actor != actor['id']:
+        raise HTTPException(403, detail='登录账号已变化，原账号的草稿仍保存在本机。')
     request.state.actor = actor
     same_origin(request, required=request.method not in ('GET', 'HEAD') and actor['id'] != 'operator')
     response.headers['Cache-Control'] = 'no-store'
@@ -744,6 +747,12 @@ def compose_edit(previous,payload,request):
 @api.put('/drafts/{draft_id}')
 async def edit(draft_id: str, payload: Edit, request: Request):
     async with writer(),services().draft_create_lock(draft_id,phase='uploads',wait_seconds=0):
+        if request.headers.get('x-workbench-actor'):
+            main = services()
+            delivery = await asyncio.to_thread(main.get_operations().human_send_status,
+                main.get_settings().support_email, draft_id, request.state.actor['id'])
+            if delivery['state'] in ('sending','sent','unknown'):
+                raise send_error(delivery['state'])
         previous = await gmail('read_review_draft', draft_id)
         if previous['revision'] != payload.revision:
             raise HTTPException(409, detail='草稿已修改，请刷新后再编辑。')

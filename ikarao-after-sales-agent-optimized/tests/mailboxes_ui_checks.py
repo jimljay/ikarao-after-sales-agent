@@ -33,6 +33,8 @@ boxes['old'] = dict(box('old', 5), available=False, status='reauth_required')
 user = dict(id='demo', role='staff', active=True, name='示例客服')
 
 
+saved_replies={}
+
 def intercept(route):
     global personal
     req = route.request
@@ -91,7 +93,7 @@ def intercept(route):
                     latest_customer_message_id='m',reply_state='pending')
     elif path.endswith('/prepare-reply'):
         result = dict(status='ready',draft=dict(id='draft',thread_id='same',revision='r1',thread_revision='v1',latest_customer_message_id='m',
-                      to='customer@example.test',subject='产品使用咨询 · '+key,body='Reply from '+key,
+                      to='customer@example.test',subject='产品使用咨询 · '+key,body=saved_replies.get(key,'Reply from '+key),
                       turns=[dict(id='m',sender='customer@example.test',body='Can I use two microphones together?')]))
     elif path.endswith('/customer-profile'):
         result = dict(email='customer@example.test',profile=dict(fields={},revision=1,purchases=[]),inquiry=dict(models=['Break X1']))
@@ -101,6 +103,13 @@ def intercept(route):
         result = dict(items=[])
     elif path.endswith('/presence'):
         result = dict(busy=False)
+    elif path.startswith('/review/working-text/'):
+        result=dict(edit_id=post.get('edit_id')) if req.method=='PUT' else dict(removed=True)
+    elif path=='/review/drafts/out' and req.method=='PUT':
+        result=dict(post,id='out',thread_id='new',new_mail=True,revision='v2')
+    elif path=='/review/drafts/draft' and req.method=='PUT':
+        saved_replies[key]=post['body']
+        result=dict(post,id='draft',thread_id='same',latest_customer_message_id='m',revision='r2')
     elif path == '/review/compose/drafts':
         assert post['channel']=='official'
         result = dict(draft=dict(post,id='out',new_mail=True,revision='v1',thread_id='new'))
@@ -141,8 +150,12 @@ with synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN') as 
     assert page.locator('#inbox-selector option').count()==2
     page.fill('#editor','Local unsaved reply')
     page.select_option('#inbox-selector','returns')
-    assert page.input_value('#inbox-selector')=='default' and page.input_value('#editor')=='Local unsaved reply'
-    passed('Unsaved reply blocks inbox navigation and excludes revoked mailbox')
+    page.wait_for_url('**?inbox=returns')
+    until("document.querySelector('#editor').value==='Reply from returns'")
+    page.select_option('#inbox-selector','default')
+    page.wait_for_url('**?inbox=default')
+    until("document.querySelector('#editor').value==='Local unsaved reply'")
+    passed('Edited reply survives switching inbox and excludes revoked mailbox')
     click('#open-settings')
     click('#to-mailboxes')
     page.wait_for_selector('.mb-entry')
@@ -180,9 +193,9 @@ with synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN') as 
     assert page.input_value('#editor')=='Local unsaved reply'
     click('#new-mail')
     click('#write-cc-toggle')
-    for field,value in dict(to='test@example.test',cc='copy@example.test',subject='Case',body='Do not overwrite').items():
+    for field,value in dict(cc='copy@example.test',subject='Case',body='Do not overwrite').items():
         page.fill('#write-'+field,value)
-    page.wait_for_selector('#write-save:enabled')
+    page.wait_for_selector('#write-preview:enabled')
     assert page.is_visible('#write-preview')
     page.evaluate("""const realFetch=window.fetch;
       window.fetch=async (url,opts)=>{
@@ -215,7 +228,7 @@ with synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN') as 
       data:{type:'ikarao-mailbox-oauth',ok:true}});
       Object.defineProperty(evt,'source',{value:mockPopup});window.dispatchEvent(evt)""")
     until("document.querySelector('#write-channel').value==='extra'&&!document.querySelector('#write-save').disabled")
-    assert [page.input_value('#write-'+f) for f in ['to','cc','subject','body']]==['test@example.test','copy@example.test','Case','Do not overwrite']
+    assert [page.input_value('#write-'+f) for f in ['to','cc','subject','body']]==['','copy@example.test','Case','Do not overwrite']
     assert page.input_value('#editor')=='Local unsaved reply'
     shot('compose')
     passed('Reauthorization targets exact revision, popup return retains reply and all new mail fields')
@@ -225,21 +238,21 @@ with synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN') as 
     until("!document.querySelector('#settings-dialog').open")
     assert page.text_content('#write-signature')==page.text_content('#reply-signature')==''
     passed('Explicit personal blank overrides both mailbox signatures')
-    click('#write-save')
-    until("document.querySelector('#write-note').textContent==='草稿已保存'")
+    page.fill('#write-to','test@example.test')
+    until("document.querySelector('#write-note').textContent==='草稿已同步'")
     assert page.is_disabled('#write-channel')
     page.set_input_files('#write-file',dict(name='sample.txt',mimeType='text/plain',buffer=b'abc'))
-    page.wait_for_selector('[data-write-remove]')
+    page.wait_for_selector('[data-write-remove=file]')
     click('#write-preview')
     page.wait_for_selector('#write-review')
     assert 'extra@example.test' in page.text_content('#write-summary') and page.is_disabled('#write-send')
     click('#write-back')
     click('#write-close')
     assert all(k=='extra' for path,k in requests if '/out/' in path or '/compose/' in path or 'send-previews' in path)
-    assert all(k=='default' for path,k in requests if '/draft/' in path or '/same/' in path)
+    assert all(k in ('default','returns') for path,k in requests if '/draft/' in path or '/same/' in path)
     passed('Draft binding, XHR upload, preview and cancellation isolated from original inbox, no sending')
     page.goto(url)
-    until("document.querySelector('#editor').value==='Reply from default'")
+    until("document.querySelector('#editor').value==='Local unsaved reply'")
     page.select_option('#inbox-selector','returns')
     page.wait_for_url('**?inbox=returns')
     until("document.querySelector('#editor').value==='Reply from returns'")

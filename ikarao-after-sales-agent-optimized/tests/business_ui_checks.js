@@ -16,7 +16,9 @@ function element(id){
   return elements.get(id);
 }
 let handler=async()=>({}),calls=[];
-const context=vm.createContext({console,URLSearchParams,AbortController,Date,Promise,
+const storage={};
+Object.defineProperties(storage,{getItem:{value:key=>storage[key]??null},setItem:{value:(key,v)=>storage[key]=v},removeItem:{value:key=>delete storage[key]}});
+const context=vm.createContext({console,navigator:{onLine:true},localStorage:storage,crypto:require('node:crypto').webcrypto,URLSearchParams,AbortController,Date,Promise,
   document:{getElementById:element,querySelector:element,querySelectorAll:()=>[],createElement:element},
   window:{addEventListener(){}},location:{search:'',hash:'',pathname:'/workbench'},history:{replaceState(){}},
   setTimeout:()=>1,clearTimeout(){},setInterval:()=>1,clearInterval(){},confirm:()=>true,
@@ -32,7 +34,7 @@ async function openDraft(extra={}){
 (async()=>{
   handler=async(url)=>url.endsWith('/composer')?{uploads:[],tracking:true}:{};
   await openDraft();
-  assert.equal(run('dirty()'),true,'tracking edits can be explicitly saved or sent directly');
+  assert.equal(run('dirty()'),false,'effective tracking default does not constitute a human edit');
   assert.equal(element('send').disabled,false);
   assert.ok(!html.includes('id="signature-summary"')&&!html.includes('id="outgoing-signature"'));
   // Preview captures current edits without a hidden Save or any send request.
@@ -128,8 +130,8 @@ async function openDraft(extra={}){
   // The confirmation must show the API's exact final body, including a human-edited legacy closing.
   const manual='已经核对您的资料。\n\n小林（手写备注）',fixedSignature='Ikarao Team';
   handler=async(url,method,body)=>url.endsWith('/composer')?{uploads:[],signature:fixedSignature,tracking:false}:
-    url.endsWith('/prepare-send')?{token:'signature-preview',draft:{...initial,body:body.body}}:{};
-  await openDraft({body:manual,reply_body:manual,composer_saved:true,saved_signature:fixedSignature});
+    url.endsWith('/prepare-send')?{token:'signature-preview',draft:{...initial,id:'legacy-draft',thread_id:'legacy-thread',body:body.body}}:{};
+  await openDraft({id:'legacy-draft',thread_id:'legacy-thread',body:manual,reply_body:manual,composer_saved:true,saved_signature:fixedSignature});
   assert.equal(element('editor').value,manual);
   assert.equal(element('editor').value.includes(fixedSignature),false);
   element('editor').value=manual+'，已修改';

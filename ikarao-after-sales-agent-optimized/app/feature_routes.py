@@ -44,6 +44,66 @@ def conflict(function,*args):
     except FeatureConflict as exc:raise HTTPException(409,detail=str(exc)) from None
 
 
+class WorkingText(BaseModel):
+    """An incomplete editor buffer cannot yet be represented by a valid Gmail draft."""
+    edit_id:uuid.UUID
+    previous:uuid.UUID|None=None
+    body:str=Field(max_length=200000)
+    to:str=Field(default='',max_length=5120)
+    cc:str=Field(default='',max_length=5120)
+    bcc:str=Field(default='',max_length=5120)
+    subject:str=Field(default='',max_length=500)
+    draft_id:str=Field(default='',max_length=256)
+    thread_id:str=Field(default='',max_length=256)
+    message_id:str=Field(default='',max_length=256)
+    tracking:bool|None=None
+    upload_ids:list[str]=Field(default_factory=list,max_length=20)
+
+
+def working_text_db(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS working_text(
+        mailbox TEXT, actor TEXT, slot TEXT, edit TEXT, value TEXT,
+        PRIMARY KEY(mailbox,actor,slot))""")
+
+
+@router.put('/working-text/{slot}')
+def save_working_text(slot:uuid.UUID,payload:WorkingText,request:Request):
+    s=store()
+    identity=(s.mailbox,actor(request),str(slot))
+    with s.db() as db:
+        working_text_db(db)
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute('SELECT edit FROM working_text WHERE mailbox=? AND actor=? AND slot=?',identity).fetchone()
+        current=row[0] if row else None
+        if current!=str(payload.edit_id):
+            if current!=(str(payload.previous) if payload.previous else None):
+                raise HTTPException(409,detail='工作台草稿已有其他修改，请核对。')
+            db.execute('INSERT OR REPLACE INTO working_text VALUES (?,?,?,?,?)',
+                       (*identity,str(payload.edit_id),payload.model_dump_json(exclude={'previous'})))
+    return {'edit_id':payload.edit_id}
+
+
+@router.get('/working-text/{slot}')
+def load_working_text(slot:uuid.UUID,request:Request):
+    s=store()
+    with s.db() as db:
+        working_text_db(db)
+        row=db.execute('SELECT value FROM working_text WHERE mailbox=? AND actor=? AND slot=?',
+                       (s.mailbox,actor(request),str(slot))).fetchone()
+    if not row:raise HTTPException(404,detail='无对应的工作台草稿。')
+    return WorkingText.model_validate_json(row[0])
+
+
+@router.delete('/working-text/{slot}')
+def clear_working_text(slot:uuid.UUID,edit:uuid.UUID,request:Request):
+    s=store()
+    with s.db() as db:
+        working_text_db(db)
+        removed=db.execute('DELETE FROM working_text WHERE mailbox=? AND actor=? AND slot=? AND edit=?',
+                           (s.mailbox,actor(request),str(slot),str(edit))).rowcount
+    return {'removed':bool(removed)}
+
+
 class SettingsEdit(BaseModel):
     revision:int=Field(ge=0)
     scope:str=Field(pattern='^(personal|company)$')
@@ -300,6 +360,23 @@ async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,ma
     if len(draft_id)>128:raise HTTPException(422,detail='无效草稿。')
     await review.gmail('read_review_draft',draft_id)
     s=store();uid=actor(request)
+    upload_key=request.headers.get('x-upload-request')
+    if upload_key is not None:
+        try:upload_key=str(uuid.UUID(upload_key))
+        except ValueError:raise HTTPException(422,detail='附件标识无效。') from None
+    def replay(db):
+        if not upload_key:return None
+        db.execute("""CREATE TABLE IF NOT EXISTS upload_requests(
+            mailbox TEXT, draft TEXT, actor TEXT, request_id TEXT, upload TEXT,
+            PRIMARY KEY(mailbox,draft,actor,request_id))""")
+        row=db.execute("""SELECT u.id,u.filename,u.mime,u.size,u.attached FROM upload_requests r
+            JOIN uploads u ON u.id=r.upload AND u.mailbox=r.mailbox AND u.actor=r.actor AND u.draft_id=r.draft
+            WHERE r.mailbox=? AND r.draft=? AND r.actor=? AND r.request_id=?""",
+            (s.mailbox,draft_id,uid,upload_key)).fetchone()
+        return dict(row) if row else None
+    with s.db() as db:
+        prior=replay(db)
+        if prior:return prior
     name=re.sub(r'[\x00-\x1f\x7f/\\]','_',filename).strip() or 'attachment'
     ext=Path(name).suffix.lower()
     allowed={'.jpg','.jpeg','.png','.webp','.gif','.pdf','.xlsx','.xls','.csv','.txt','.mp4','.mov','.webm','.exe','.msi','.dmg','.apk','.zip'}
@@ -328,6 +405,10 @@ async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,ma
             await asyncio.to_thread(recheck)
             with s.db() as db:
                 db.execute('BEGIN IMMEDIATE')
+                prior=replay(db)
+                if prior:
+                    path.unlink(missing_ok=True)
+                    return prior
                 usage=db.execute('SELECT COALESCE(SUM(size),0),COUNT(*) FROM uploads WHERE mailbox=? AND draft_id=? AND (attached=1 OR actor=?)',
                                  (s.mailbox,draft_id,uid)).fetchone()
                 if usage[0]+size>MAX_UPLOAD or usage[1]>=20:raise HTTPException(413,detail='附件合计超过 50 MB 或 20 个。')
@@ -336,6 +417,9 @@ async def upload(draft_id:str,request:Request,filename:str=Query(min_length=1,ma
                     raise HTTPException(507,detail='附件存储配额已满，请联系管理员。')
                 db.execute('INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                            (identifier,s.mailbox,draft_id,uid,name,mime,size,secrets.token_urlsafe(32),time.time(),0,0,time.time()+LINK_SECONDS))
+                if upload_key:
+                    db.execute('INSERT OR REPLACE INTO upload_requests VALUES (?,?,?,?,?)',
+                               (s.mailbox,draft_id,uid,upload_key,identifier))
             committed=True
     except BaseException as exc:
         if not committed:

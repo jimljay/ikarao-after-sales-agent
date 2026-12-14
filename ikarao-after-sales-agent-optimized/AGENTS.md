@@ -25,9 +25,11 @@ Browser access uses per-user username/password sessions; never reintroduce share
 cookie login or a default password. Staff may process the shared mailbox; only administrators
 manage accounts and account audit. Backend checks are required even if controls are hidden.
 Keep the last active administrator and revoke sessions after account/security changes.
-Mail edits save only on explicit disk-button click or Cmd/Ctrl+S. Never auto-save or
-overwrite a newer Gmail draft version. Retain failed edits while the user stays; switching
-mail/pages explicitly discards unsaved mail edits without a prompt (latest user request). Only generated, edited or sent conversations appear in history;
+Human draft edits are checkpointed on the current device and synchronized in the
+background. Bind each edit to the signed-in operator, mailbox, original message
+and draft version. Preserve local work on navigation and transient failures,
+and keep final send behind authenticated preview and human confirmation.
+Only generated, edited or sent conversations appear in history;
 merely reading/searching mail must not persist an archive snapshot. Private account/session
 state lives in workbench-users.db beside review-history.db and must never be packaged.
 

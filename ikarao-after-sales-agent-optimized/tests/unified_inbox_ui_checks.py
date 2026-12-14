@@ -142,6 +142,20 @@ with ExitStack() as stack:
                 target_reply_language='nl' if language=='auto' else language))
         elif path.endswith('/customer-profile'):
             value=dict(email=name.lower()+'@example.test',profile=dict(fields={},revision=1,purchases=[]),inquiry=dict(models=['Break X1']))
+        elif path.startswith('/review/working-text/'):
+            assert req.headers.get('x-workbench-actor')=='agent'
+            args={'headers':fixture.h(box)}
+            if req.post_data:
+                args['json']=req.post_data_json
+            reply=pool.submit(actor.request,req.method,path+('?'+url.query if url.query else ''),**args).result(timeout=5)
+            return route.fulfill(status=reply.status_code,json=reply.json())
+        elif path=='/review/drafts/same-draft' and req.method=='PUT':
+            assert req.headers.get('x-workbench-actor')=='agent'
+            body=req.post_data_json
+            value=dict(id='same-draft',thread_id='collision',latest_customer_message_id='incoming',
+                       revision='r1',thread_revision='t1',to=name.lower()+'@example.test',
+                       customer_language='nl' if key==second['id'] else 'en',**{k:body[k] for k in ('body','cc','bcc')})
+            return route.fulfill(json=value)
         elif path.endswith('/composer'):
             value=dict(uploads=[],tracking=False)
         elif path=='/review/drafts/same-draft/uploads' and req.method=='POST':
@@ -285,9 +299,6 @@ with ExitStack() as stack:
     assert page.inner_text('#priority-reason')==reason and row(0).locator('.business-priority').inner_text()=='优先级 1/5'
     assert len(prepare_languages)==starts and page.input_value('#editor')=='Pending manual edit' and attachment.is_visible()
     page.click('#close-details')
-    page.locator('.rail [data-tab="calls"]').click()
-    assert page.evaluate("tab==='drafts'") and page.input_value('#editor')=='Pending manual edit' and attachment.is_visible()
-    assert not any(path=='/review/phone-sync' for _,path,_ in traffic)
     print('PASS Bound priority detail, shared score and reason, manual update, stale revision, restoration, editor and attachment protection')
     page.click('[data-upload-remove="local-attachment"]')
     attachment.wait_for(state='detached')
@@ -410,7 +421,10 @@ with ExitStack() as stack:
     sender(primary)
     page.fill('#editor','Manually reviewed for Alex')
     row(0).click()
-    assert page.input_value('#editor')=='Manually reviewed for Alex'
+    until("document.querySelector('#editor').value==='Hello Jamie'")
+    sender(second)
+    row(1).click()
+    until("document.querySelector('#editor').value==='Manually reviewed for Alex' && !selected.localReply")
     sender(primary)
     page.click('#send')
     page.wait_for_selector('#confirmation')

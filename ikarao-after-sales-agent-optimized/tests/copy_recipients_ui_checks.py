@@ -140,7 +140,7 @@ with ExitStack() as stack:
     assert loc('#reply-language').input_value()=='auto' and loc('#track-mail').is_visible()
     page.keyboard.press('Escape')
     click('reply-copies')
-    assert page.input_value('#cc')=='"Support, Desk" <desk@example.test>'
+    assert page.input_value('#cc')=='edited.during.load@example.test'
     loc('#cc').fill('agent@example.test, second@example.test')
     loc('#bcc').fill('')
     click('reply-copies')
@@ -149,8 +149,7 @@ with ExitStack() as stack:
     loc('#confirmation').wait_for()
     assert loc('#confirm-cc').inner_text()=='agent@example.test, second@example.test' and loc('#confirm-bcc').inner_text()=='无'
     click('cancel')
-    assert 'archive@example.test'==server('GET','/review/drafts/first').json()['bcc']
-    click('save')
+    # Canceling preview does not cancel the independent autosave.
     wait("!dirty()&&!savePromise")
     fresh=server('GET','/review/drafts/first').json()
     assert fresh['cc']=='agent@example.test, second@example.test' and fresh['bcc']==''
@@ -160,7 +159,7 @@ with ExitStack() as stack:
     page.locator('[data-id=first]').click()
     wait("selected?.id==='first'&&!$('send').disabled")
     assert page.inner_text('#reply-copies')=='抄送 2 · 密送'
-    print('PASS existing MIME addresses, quoted comma, independent preview, clearing Bcc, explicit save, switch and reopen')
+    print('PASS existing MIME addresses, quoted comma, independent preview, clearing Bcc, autosave, switch and reopen')
     click('reply-copies');loc('#bcc').fill('agent@example.test')
     click('send')
     wait("document.getElementById('toast').textContent.includes('重复')")
@@ -171,7 +170,7 @@ with ExitStack() as stack:
     loc('#write-to').fill('new@example.test');loc('#write-subject').fill('New message');loc('#write-body').fill('New mail with separate recipients.')
     for name,value in [('cc','desk@example.test'),('bcc','record@example.test')]:
         click('write-'+name+'-toggle');loc('#write-'+name).fill(value);click('write-'+name+'-toggle')
-    click('write-save');wait("$('write-note').textContent.includes('已保存')")
+    wait("$('write-note').textContent==='草稿已同步'")
     assert server('GET','/review/drafts/new').json()['bcc']=='record@example.test'
     click('write-bcc-toggle');loc('#write-bcc').fill('changed@example.test');click('write-preview')
     loc('#write-review').wait_for()
