@@ -2530,6 +2530,9 @@ openRow=async function(id,rowHint=null,afterMissing=false){
 };
 const originalChangeTab=changeTab;
 changeTab=async function(value){
+  if(value==='calls'&&(protectEditor()||hasNewChanges()||rewritePending)){
+    return notify('请先保存当前修改或等待正在进行的操作完成，再切换到来电。');
+  }
   if(busy||navigating||uploading||removing||savePromise||dispositionBusy)return;
   if(value===tab&&selected&&(protectEditor()||customerEditing||rewritePending))return load(false,true);
   ++selectionVersion;clearDraftDetails();resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');return originalChangeTab(value);

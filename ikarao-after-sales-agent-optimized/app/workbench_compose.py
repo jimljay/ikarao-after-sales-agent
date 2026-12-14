@@ -202,7 +202,10 @@ async def channels():
 
 
 @router.get('/phone-sync')
-async def phone_status():
+async def phone_status(request:Request):
+    # Connection status is account-wide. The service/launcher fallback cannot open this staff view.
+    if request.state.actor.get('id')=='operator' or request.state.actor.get('role') not in {'admin','staff'}:
+        raise HTTPException(403,detail='请使用工作台账号查看来电状态。')
     return dict(configured=False,status='unconfigured',last_sync=None)
 
 

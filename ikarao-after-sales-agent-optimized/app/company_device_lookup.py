@@ -48,7 +48,7 @@ def configuration():
     return cfg
 
 
-def extract(payload, serial):
+def extract(payload, serial, *, official=False):
     """Use only the exact device code and actAt. Upstream rows may contain private data."""
     data=payload['data']
     total=data['total']
@@ -57,11 +57,17 @@ def extract(payload, serial):
     rows=data['records']
     if type(total) is not int or total<0 or not isinstance(rows,list) or total<len(rows):
         return result('error','unexpected_response')
+    # The official list can return a registered family code with a different
+    # letter case. Match the entire encoded SN, including every suffix digit.
+    from app.sn_device import PREFIX
+    encoded = official and re.fullmatch(PREFIX + r'[A-Z][0-9]{4,46}', serial, re.I | re.ASCII)
     exact=[]
     for row in rows:
         if not isinstance(row,dict) or not isinstance(row.get('sn'),str) or not row['sn']:
             return result('error','unexpected_response')
-        if row['sn']==serial:exact.append(row)
+        registered = row['sn']
+        if registered == serial or (encoded and registered.isascii() and registered.lower()==serial.lower()):
+            exact.append(row)
     if len(exact)>1:return result('conflict','multiple_matches')
     if total!=len(rows):return result('error','incomplete_response')
     if not exact:return result('not_found')
@@ -151,7 +157,7 @@ def fetch_authorized(cfg,serial,secret,transport,*,detect_expiry=False):
                     return result('error','permission_denied' if payload['code'] in (401,403) else 'upstream_error')
                 if 'success_field' in cfg and payload.get(cfg['success_field'])!=cfg['success_value']:
                     return result('error','upstream_error')
-                return extract(payload,serial)
+                return extract(payload,serial,official=cfg['environment']=='production')
             finally:
                 response.close()
     except httpx.TimeoutException:return result('error','timeout')
@@ -217,7 +223,7 @@ def lookup(store,view,email):
     if cfg['environment']=='production':
         authorization=lookup_service_auth.cache_identity(authorization,'COMPANY_SN_PRODUCTION')
     if not authorization:return result('unconfigured','missing_service_authorization')
-    return scoped_lookup(store,view,email,cfg,authorization,'activation-only-scoped-v3',provider,result)
+    return scoped_lookup(store,view,email,cfg,authorization,'activation-only-scoped-v4',provider,result)
 
 
 def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result):

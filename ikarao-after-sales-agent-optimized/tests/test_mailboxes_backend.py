@@ -61,6 +61,15 @@ class Mailboxes(unittest.TestCase):
         self.exchange=p.start()
         self.addCleanup(p.stop)
 
+    def test_phone_status_is_read_only_and_independent_of_selected_mailbox(self):
+        with patch.object(mb,'select',side_effect=AssertionError('unexpected mailbox selection')):
+            for actor in (self.staff,self.admin):
+                response=actor.get('/review/phone-sync')
+                self.assertEqual(response.status_code,200)
+                self.assertEqual(response.json(),dict(configured=False,status='unconfigured',last_sync=None))
+            self.assertIn(self.client.get('/review/phone-sync').status_code,(401,403))
+        self.assertEqual(self.staff.post('/review/phone-sync',json={'mode':'incremental'}).status_code,403)
+
     def login(self,username):
         c=TestClient(main.app,base_url=ORIGIN,headers={'origin':ORIGIN})
         self.assertEqual(c.post('/review/connect',json=dict(username=username,password='testing')).status_code,200)

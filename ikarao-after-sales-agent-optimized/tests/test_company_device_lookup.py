@@ -168,6 +168,29 @@ class DeviceLookup(unittest.TestCase):
             for private in [SERIAL,'admin-api-test.ikarao.com','private-fake-test-token']:
                 self.assertNotIn(private,captured)
 
+    def test_formal_device_registration_uses_unique_complete_ascii_code(self):
+        cfg={**CONFIG,'environment':'production','url':devices.PRODUCTION_URL}
+        source='GDx2m31415926535'
+        entered=source.upper()
+        stamp='2025-07-10 09:37:21'
+        record={'sn':source,'actAt':stamp,'owner_email':'private@example.test'}
+        def query(serial,rows,total=None,status=200):
+            def remote(request):
+                self.assertEqual(json.loads(request.content)['sn'],serial)
+                return httpx.Response(status,json=page(rows,total))
+            with patch.dict(os.environ,COMPANY_SN_PRODUCTION_AUTHORIZATION='mock-authorization'):
+                return devices.fetch(cfg,serial,transport=httpx.MockTransport(remote))
+        self.assertEqual(query(entered,[record]),devices.result('found',first_activated_at=stamp))
+        self.assertEqual(query(entered,[record,{**record,'sn':entered}])['status'],'conflict')
+        self.assertEqual(query(entered,[record],3)['reason'],'incomplete_response')
+        for wrong in [entered[:-1],entered[:-1]+'6',entered+'0',entered.replace('M','N'),
+                      entered.replace('2','02',1)]:
+            self.assertEqual(query(wrong,[record])['status'],'not_found')
+        self.assertEqual(query(entered,[{**record,'sn':source.replace('m','ｍ')}])['status'],'not_found')
+        self.assertEqual(query('LEGACYabc123',[{**record,'sn':'LEGACYABC123'}])['status'],'not_found')
+        self.assertEqual(query(entered,[{**record,'actAt':None}])['reason'],'missing_activation_time')
+        self.assertEqual(query(entered,[],status=403)['reason'],'permission_denied')
+
     def test_transport_statuses_and_response_shapes(self):
         good={'sn':SERIAL,'actAt':'2026-02-02'}
         cases=[(200,[], 'not_found',''),(200,[good,good],'conflict','multiple_matches'),
@@ -223,7 +246,7 @@ class DeviceLookup(unittest.TestCase):
             self.assertEqual(request.headers['Content-Type'],'application/json;charset=UTF-8')
             self.assertEqual(request.headers['Authorization'],'synthetic-production-readonly')
             self.assertNotIn('Cookie',request.headers)
-            return httpx.Response(200,json=page([{'sn':SERIAL,'actAt':'2026-03-11 18:04:22',
+            return httpx.Response(200,json=page([{'sn':SERIAL.upper(),'actAt':'2026-03-11 18:04:22',
                 'countryFilter':'PRIVATE-COUNTRY','updateTime':'PRIVATE-UPDATED','address':'PRIVATE-STREET'}]))
         with patch.dict(os.environ,COMPANY_SN_LOOKUP_CONFIG=json.dumps(config),COMPANY_SN_LOOKUP_TOKEN='demo-only',
                         COMPANY_SN_PRODUCTION_AUTHORIZATION=''),patch.object(devices,'activation_provider') as demo, \

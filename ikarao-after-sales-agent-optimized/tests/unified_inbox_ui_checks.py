@@ -70,7 +70,7 @@ with ExitStack() as stack:
             return route.fulfill(body=html,content_type='text/html',headers={'Content-Security-Policy':csp})
         key=req.headers.get('x-mailbox-id')
         traffic.append((req.method,path,key))
-        if path in ('/review/mailboxes','/review/mailboxes/unified'):
+        if path in ('/review/mailboxes','/review/mailboxes/unified','/review/phone-sync'):
             assert key is None
             reply=pool.submit(actor.get,path+('?'+url.query if url.query else '')).result(timeout=5)
             if path.endswith('/unified') and delay_oldest and parse_qs(url.query).get('sort')==['oldest']:
@@ -285,6 +285,9 @@ with ExitStack() as stack:
     assert page.inner_text('#priority-reason')==reason and row(0).locator('.business-priority').inner_text()=='优先级 1/5'
     assert len(prepare_languages)==starts and page.input_value('#editor')=='Pending manual edit' and attachment.is_visible()
     page.click('#close-details')
+    page.locator('.rail [data-tab="calls"]').click()
+    assert page.evaluate("tab==='drafts'") and page.input_value('#editor')=='Pending manual edit' and attachment.is_visible()
+    assert not any(path=='/review/phone-sync' for _,path,_ in traffic)
     print('PASS Bound priority detail, shared score and reason, manual update, stale revision, restoration, editor and attachment protection')
     page.click('[data-upload-remove="local-attachment"]')
     attachment.wait_for(state='detached')
@@ -543,3 +546,29 @@ with ExitStack() as stack:
         assert result.status_code==200 and result.json()['business_priority']==score
     assert not errors,errors
     print('PASS Return decision, presale comparison and resolved issue show the expected scores in priority order')
+
+
+    # Switch using production controls, with the real account-scoped status endpoint.
+    for width in (1440,390):
+        page.set_viewport_size(dict(width=width,height=900))
+        assert page.get_by_role('group',name='邮箱文件夹').get_by_role('button').all_text_contents()==['待回复','已回复','历史邮件']
+        for folder in ('mail','archive'):
+            page.locator(f'.rail [data-tab="{folder}"]').click()
+            until(f"tab==='{folder}' && !paging")
+        page.locator('.rail [data-tab="calls"]').click()
+        until("tab==='calls' && document.getElementById('phone-state').textContent==='Zoom Phone 尚未配置。'")
+        assert page.locator('#phone-view').is_visible() and not page.locator('#board').is_visible()
+        assert not page.locator('#new-mail').is_visible() and not page.locator('#send').is_visible()
+        assert not page.locator('#phone-retry').is_visible()
+        page.screenshot(path=out/f'calls-{width}.png')
+        after=len(traffic)
+        page.evaluate('refreshBackground()')
+        assert len(traffic)==after
+        page.locator('#mail-entry').click()
+        until("tab==='archive' && !paging")
+        assert not page.locator('#phone-view').is_visible() and page.locator('#board').is_visible()
+        page.locator('.rail [data-tab="drafts"]').click()
+        until("tab==='drafts' && !paging")
+    assert not errors,errors
+    assert all(method=='GET' and box is None for method,path,box in traffic if path=='/review/phone-sync')
+    print('PASS Desktop/mobile mailbox folders, protected read-only calls, status without a mailbox grant, folder return')
