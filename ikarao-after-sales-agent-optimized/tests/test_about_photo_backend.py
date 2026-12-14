@@ -5,11 +5,11 @@ import io
 import unittest
 from unittest.mock import call, patch
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import test_api
 import test_workbench
-from app import document_reading as docs, image_evidence, mail_sync, review_attachments
+from app import document_reading as docs, feature_routes, image_evidence, mail_sync, review_attachments
 from test_photo_serial import SerialPhoto as _Photo
 
 SERIAL = 'GDS02c12345678901'
@@ -40,6 +40,45 @@ class AboutPhoto(unittest.TestCase):
     setUp = test_workbench.TestWorkbench.setUp
     tearDown = test_workbench.TestWorkbench.tearDown
     profile = _Photo.profile
+
+    def test_scoped_attachment_retry_enriches_only_requested_file(self):
+        other = dict(filename='other.png', mime_type='image/png')
+        target = dict(filename='target.png', mime_type='image/png')
+        first, = self.data['turns']
+        first.update(id='m-t1', attachments=[other, target])
+        self.data['turns'].append({**first, 'id': 'm-t2', 'attachments': [other, other]})
+        requested = dict(**target, message_id='m-t1', index=1)
+        reading = dict(**requested, status='read')
+
+        with (patch.object(feature_routes, 'customer_view', wraps=feature_routes.customer_view) as customer_view,
+              patch.object(docs, 'profile_readings', return_value=([], False)) as profile_readings,
+              patch.object(docs, 'enrich', return_value={'attachment_readings': [reading]}) as enrich):
+            response = self.client.post('/review/threads/t1/retry-attachments', headers=test_api.HEADERS,
+                                        json={'confirmed': True, 'message_id': 'm-t1', 'index': 1})
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {'attachment_readings': [reading]})
+        customer_view.assert_awaited_once_with('t1', include_readings=False)
+        profile_readings.assert_not_called()
+        enrich.assert_awaited_once()
+        self.assertEqual(enrich.await_args.args[0]['attachments'], [requested])
+
+    def test_attachment_retry_rejects_index_without_message_id(self):
+        with patch.object(docs, 'enrich') as enrich:
+            response = self.client.post('/review/threads/t1/retry-attachments', headers=test_api.HEADERS,
+                                        json={'confirmed': True, 'index': 0})
+
+        self.assertEqual(response.status_code, 422, response.text)
+        enrich.assert_not_called()
+
+    def test_scoped_attachment_retry_returns_not_found_for_missing_pair(self):
+        self.data['turns'][0].update(id='m-t1', attachments=[dict(filename='photo.png', mime_type='image/png')])
+        with patch.object(docs, 'enrich') as enrich:
+            response = self.client.post('/review/threads/t1/retry-attachments', headers=test_api.HEADERS,
+                                        json={'confirmed': True, 'message_id': 'm-t1', 'index': 1})
+
+        self.assertEqual(response.status_code, 404, response.text)
+        enrich.assert_not_called()
 
     def test_legacy_failed_photo_reopened_in_profile_and_draft(self):
         file = dict(message_id='m-t1', filename='settings.jpeg', index=0, mime_type='image/jpeg')
@@ -166,6 +205,32 @@ class AboutPhoto(unittest.TestCase):
         evidence = image_evidence.local({**row, 'status':'read'})['image_evidence']
         self.assertEqual(evidence['facts'], [])
         self.assertEqual([f['value'] for f in evidence['candidates']], ['Break X2'])
+
+
+class ImageDecoding(unittest.TestCase):
+    def test_frame_count_rejects_two_frame_gif_with_limit_of_one(self):
+        with (io.BytesIO() as encoded,
+              Image.new('RGB', (2, 2), 'red') as first,
+              Image.new('RGB', (2, 2), 'blue') as second):
+            first.save(encoded, format='GIF', save_all=True, append_images=[second])
+            encoded.seek(0)
+            with Image.open(encoded) as image:
+                self.assertEqual(image.n_frames, 2)
+                with self.assertRaises(docs.DocumentError):
+                    docs._image_frame_count(image, 1)
+
+    def test_rgb_composites_transparency_on_white_when_exif_is_corrupt(self):
+        with Image.new('RGBA', (2, 1), (0, 0, 0, 0)) as image:
+            image.putpixel((1, 0), (10, 20, 30, 255))
+            image.info['exif'] = b'Exif\x00\x00bad TIFF header'
+            with image.copy() as corrupt:
+                with self.assertRaises(SyntaxError):
+                    ImageOps.exif_transpose(corrupt)
+
+            with docs._image_rgb(image) as rgb:
+                self.assertEqual(rgb.mode, 'RGB')
+                self.assertEqual(rgb.getpixel((0, 0)), (255, 255, 255))
+                self.assertEqual(rgb.getpixel((1, 0)), (10, 20, 30))
 
 
 # Only borrow the profile helper, avoid rediscovering its source TestCase.

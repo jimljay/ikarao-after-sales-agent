@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from PIL import Image
 import test_api
 import test_workbench
+from app import document_worker
 from app import main, document_reading as docs, image_evidence as evidence, mail_sync
 from app.agent_runner import AfterSalesAgentRunner
 from app.llm_providers import LLMGenerationResult
@@ -123,6 +124,35 @@ class Pipeline(unittest.TestCase):
         self.ocr=patch.object(docs,'ocr_image',side_effect=[reading('SN: '+SN),reading('Amazon Order # '+ORDER)])
         self.ocr.start()
         self.addCleanup(self.ocr.stop)
+
+    def test_vision_thumbnail_worker_handles_rotated_rgba(self):
+        with Image.new('RGBA', (112, 90), (0, 0, 0, 0)) as image:
+            image.paste((0, 0, 0, 255), (56, 0, 112, 90))
+            exif = image.getexif()
+            exif[274] = 6  # Rotate 90 degrees clockwise.
+            with io.BytesIO() as source:
+                image.save(source, format='PNG', exif=exif)
+                data = source.getvalue()
+
+        attachment = dict(self.files[0], data=data)
+        result = {'attachment_readings': [row('SN: '+SN, message_id='m-t1', index=0)]}
+        with (
+            patch.object(docs, '_thumbnail_local', side_effect=AssertionError('thumbnail ran in parent')) as local,
+            patch.object(document_worker, 'vision_thumbnail', wraps=document_worker.vision_thumbnail) as worker,
+        ):
+            asyncio.run(evidence.augment(self.ctx, [attachment], result))
+
+        worker.assert_called_once_with(data)
+        local.assert_not_called()
+        self.provider.generate_with_tools.assert_awaited_once()
+        expected_jpeg = document_worker.vision_thumbnail(data)
+        self.assertEqual(self.provider.generate_with_tools.await_args.kwargs['attachments'], [
+            dict(filename='image.jpg', mime_type='image/jpeg', bytes=expected_jpeg, size=len(expected_jpeg)),
+        ])
+        with Image.open(io.BytesIO(expected_jpeg)) as thumbnail:
+            self.assertEqual((thumbnail.format, thumbnail.mode, thumbnail.size), ('JPEG', 'RGB', (90, 112)))
+            self.assertGreater(min(thumbnail.getpixel((45, 28))), 245)
+            self.assertLess(max(thumbnail.getpixel((45, 84))), 10)
 
     def test_rewrite_real_provider_interface_snapshots_and_cache(self):
         main._agent_runner=AfterSalesAgentRunner(main.get_settings(),provider=self.provider)

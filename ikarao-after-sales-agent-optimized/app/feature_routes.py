@@ -164,13 +164,24 @@ async def manual_draft(thread_id:str,payload:OpenManual):
     return {'draft':await review.draft_details(value),'existing':bool(existing)}
 
 
+class AttachmentRetry(review.AutoDraftConsent):
+    message_id:str|None=Field(default=None,min_length=1)
+    index:int|None=Field(default=None,ge=0)
+
+
 @router.post('/threads/{thread_id}/retry-attachments')
-async def retry_attachments(thread_id:str,payload:review.AutoDraftConsent):
+async def retry_attachments(thread_id:str,payload:AttachmentRetry):
     from app.document_reading import enrich
     from app.customer_profiles import scoped_view
-    view,email=await customer_view(thread_id)
+    if payload.index is not None and payload.message_id is None:
+        raise HTTPException(422,detail='指定附件序号时需要提供邮件标识。')
+    view,email=await customer_view(thread_id,include_readings=payload.message_id is None)
     turns=scoped_view(view,email,store().mailbox)['turns']
-    files=[{**a,'message_id':t['id'],'index':i} for t in turns for i,a in enumerate(t.get('attachments',[]))]
+    files=[{**a,'message_id':t['id'],'index':i}
+           for t in turns if payload.message_id is None or t['id']==payload.message_id
+           for i,a in enumerate(t.get('attachments',[])) if payload.index is None or i==payload.index]
+    if payload.message_id is not None and not files:
+        raise HTTPException(404,detail='未找到该客户来信中的附件。')
     value=await enrich({**view,'turns':turns,'attachments':files})
     return {'attachment_readings':[{k:v for k,v in r.items() if k!='text'} for r in value['attachment_readings']]}
 
@@ -412,7 +423,7 @@ def compose_options(payload,request,previous):
     return s,{'footer':footer,'pixel':pixel_url,'uploads':[{**r,'path':str(s.folder/r['id'])} for r in rows]}
 
 
-async def customer_view(thread_id):
+async def customer_view(thread_id,*,include_readings=True):
     from app.mail_sync import store as mail_store
     from app.customer_history import identity
     view=mail_store().get(thread_id) or await review.gmail('read_review_thread',thread_id)
@@ -421,6 +432,7 @@ async def customer_view(thread_id):
         raise HTTPException(409,detail='该邮件是平台自动通知，无客户咨询资料。')
     email=identity(view,review.services().get_settings().support_email)
     if not email:raise HTTPException(409,detail='无法确认客户邮箱，请核查真实发件人。')
+    if not include_readings:return view,email
     # Read local extraction results only. Old mirrors may predate automatic SN indexing.
     from app.document_reading import profile_readings
     from app.customer_profiles import scoped_view

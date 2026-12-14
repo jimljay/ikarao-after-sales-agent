@@ -3,12 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
 import json
 import re
 import time
 
-from app import sn_device
+from app import document_worker, sn_device
 
 KINDS = ('device','fault','accessory','label','package','about','error','order','shipping','other')
 OBSERVATIONS = {
@@ -279,20 +278,9 @@ def decode(raw):
     return result
 
 
-def _payload(data):
-    from PIL import Image,ImageOps
-    with Image.open(io.BytesIO(data)) as source:
-        if source.width*source.height>30_000_000 or getattr(source,'n_frames',1)>1 and source.format!='MPO':
-            raise ValueError('unsupported image')
-        im=ImageOps.exif_transpose(source).convert('RGB')
-        im.thumbnail((1600,1600))
-        out=io.BytesIO()
-        im.save(out,format='JPEG',quality=90)
-        return out.getvalue()
-
-
-async def _vision(provider,data):
-    payload=await asyncio.to_thread(_payload,data)
+async def _vision(provider, data, thumbnail_slots):
+    async with thumbnail_slots:
+        payload = await asyncio.to_thread(document_worker.vision_thumbnail, data)
     async def denied(*args,**kwargs):raise ValueError('no tools')
     reply=await asyncio.wait_for(provider.generate_with_tools(
         system_instruction=VISION_PROMPT,user_prompt='Classify this one photo. JSON only.',
@@ -320,13 +308,14 @@ async def augment(context,files,result):
     engine=VISION_KEY+hashlib.sha256(json.dumps([settings.llm_provider,settings.llm_model,
         getattr(settings,'llm_base_url','')]).encode()).hexdigest()
     slots=asyncio.Semaphore(3)
+    thumbnail_slots = asyncio.Semaphore(document_worker.CAPACITY)
     tasks={}
     async def read(data):
         async with slots:
             old=await asyncio.to_thread(archive.reading,data,engine)
             if old and old.get('expires',0)>time.time():return old
             try:
-                value=await _vision(provider,data)
+                value=await _vision(provider,data,thumbnail_slots)
             except Exception:
                 value={'retry_after':time.time()+90}
             value['expires']=value.get('retry_after',time.time()+VISION_CACHE_SECONDS)

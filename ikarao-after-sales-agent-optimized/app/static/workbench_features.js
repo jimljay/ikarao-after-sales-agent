@@ -1632,7 +1632,7 @@ const textField=value=>typeof value==='string'?value:'';
 const factText=value=>value===undefined||value===null||String(value).trim()===''?'<span class="customer-empty">—</span>':esc(String(value));
 function resetCustomer(){
   $('thread-priority').classList.add('hidden');$('contact-evidence').textContent='';$('activation-status').textContent='';
-  clearTimeout(customerPollTimer);photoWatch=null;++erpReadVersion;erpBusy=false;erpError='';erpLinkEdits.clear();
+  clearTimeout(customerPollTimer);photoWatch=null;++erpReadVersion;++erpOpVersion;erpBusy=false;erpError='';erpLinkEdits.clear();
   if(customerStaleMessage)customerCache.delete(customerTurnKey);
   customerMessage='';customerStaleMessage='';
   ++customerRequest;customerData=null;customerThread='';customerTurnKey='';customerReading=false;customerEditing=false;customerSaving=false;productEditBase=null;
@@ -1808,6 +1808,7 @@ const imageWarnings={
   '暂无结构化图片证据。':'暂无可核对的识别结果'
 };
 const fileKey=row=>JSON.stringify([row.message_id,row.index]);
+const hasFileKey=row=>!!row.message_id&&Number.isInteger(row.index)&&row.index>=0;
 const imageRows=value=>Array.isArray(value)?value.filter(r=>r&&typeof r==='object'):[];
 function customerImage(row){
   if(!row.message_id||!Number.isInteger(row.index)||row.index<0||row.thread_id&&row.thread_id!==customerThread)return false;
@@ -1820,8 +1821,8 @@ function timedOutReading(row){
   return /timeout|timed out|超时/i.test([row?.error,row?.limitations].filter(v=>typeof v==='string').join(' '));
 }
 function currentImageReading(image,saved){
-  // A projected queue entry contains no newer outcome than a saved file reading.
-  if(!image||image.status==='pending')return saved||image;
+  // The profile may still show the previous failure after a successful retry.
+  if(!image||image.status==='pending'||(image.status==='failed'&&saved?.status==='read'))return saved||image;
   return image;
 }
 function photoStatus(){
@@ -1859,8 +1860,10 @@ function renderImageEvidence(){
   if(!images.size)return;
   const readings=new Map(imageRows(selected.attachment_readings).filter(r=>!r.thread_id||r.thread_id===customerThread).map(r=>[fileKey(r),r]));
   const key=r=>JSON.stringify([r.message_id,r.index,r.field,r.value,r.method]);
-  // Current readings can postdate a saved draft. Only the immutable prompt snapshot proves inclusion.
-  const used=new Set(imageRows(draft?.used_facts).filter(r=>customerImage(r)&&r.field!=='phone').map(key));
+  // A reread updates the outcome while the selected draft keeps its original citations.
+  const usedFacts=draft?[...imageRows(draft.used_facts),...Array.from(readings.values()).flatMap(r=>
+    r.used_for_draft===false?[]:imageRows(r.image_used_facts))]:[];
+  const used=new Set(usedFacts.filter(r=>customerImage(r)&&r.field!=='phone').map(key));
   const conflicts=new Set(imageRows(data.conflicts).filter(customerImage).map(r=>r.field));
   const lines=new Map(),numbers=new Map();
   const restrictions=new Set();
@@ -1895,9 +1898,11 @@ function renderImageEvidence(){
   node.classList.remove('hidden');
   // Refresh status badges only. The original draft snapshot remains immutable.
   for(const button of document.querySelectorAll('#thread-messages [data-file]')){
-    const image=images.get(JSON.stringify([button.dataset.message,Number(button.dataset.file)]));
+    const id=JSON.stringify([button.dataset.message,Number(button.dataset.file)]);
+    const image=images.get(id);
     const badge=button.parentElement.querySelector('.inbound-reading');
     if(!image||!badge||data!==customerData.image_evidence)continue;
+    if(currentImageReading(image,readings.get(id))!==image)continue;
     if(!['read','partial','failed','unsupported'].includes(image.status))continue;
     if(image.status==='failed'&&badge.dataset.state==='retryable_error')continue;
     if(badge.dataset.state===image.status&&!(image.status==='failed'&&timedOutReading(image)))continue;
@@ -1925,7 +1930,7 @@ function renderCandidates(){
 
 // ERP is prepared by the server. Only its confirmed order whitelist is rendered.
 const customerCache=new Map(),erpLinkEdits=new Map();
-let customerPollTimer=null,erpBusy=false,erpError='',erpReadVersion=0,photoWatch=null;
+let customerPollTimer=null,erpBusy=false,erpError='',erpReadVersion=0,erpOpVersion=0,photoWatch=null;
 // Watch only the current customer's image attachments. The profile API owns
 // recognition and provenance; never search the raw OCR text in the browser.
 function observePhotos(view){
@@ -2076,20 +2081,22 @@ function scheduleProfilePoll(request,thread,attempt=0){
 }
 async function refreshErp(){
   if(!customerData||erpBusy)return;
+  const operation=++erpOpVersion;
   const thread=customerThread,request=customerRequest,email=customerData.email;++erpReadVersion;clearTimeout(customerPollTimer);erpBusy=true;erpError='';renderErp();
   try{const value=await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile/erp-refresh','POST',{email});if(!customerCurrent(request,thread))return;acceptErp(value);if(value.status!=='loading')await reconcileErpProfile(request,thread);scheduleProfilePoll(request,thread)}
   catch(e){if(customerCurrent(request,thread)){erpError=e.message;renderErp()}}
-  finally{if(customerCurrent(request,thread)){erpBusy=false;renderErp()}}
+  finally{if(operation===erpOpVersion){erpBusy=false;renderErp()}}
 }
 async function linkErp(id,action){
   if(!customerData?.erp||erpBusy)return;
   const edit=erpLinkEdits.get(id)||{};
   if((edit.reason||'').trim().length<8||(action==='confirm'&&!edit.verified)){erpError='请填写至少 8 字的核对依据；确认关联前还需明确勾选已核实客户身份。';renderErp();return}
+  const operation=++erpOpVersion;
   const thread=customerThread,request=customerRequest,email=customerData.email,revision=customerData.erp.revision;++erpReadVersion;clearTimeout(customerPollTimer);erpBusy=true;erpError='';renderErp();
   try{const value=await api('/review/threads/'+encodeURIComponent(thread)+'/customer-profile/erp-links/'+encodeURIComponent(id),'PUT',{email,revision,action,reason:edit.reason.trim()});
     if(!customerCurrent(request,thread))return;erpLinkEdits.delete(id);acceptErp(value);await reconcileErpProfile(request,thread);scheduleProfilePoll(request,thread);
   }catch(e){if(customerCurrent(request,thread)){erpError=e.message;renderErp()}}
-  finally{if(customerCurrent(request,thread)){erpBusy=false;renderErp()}}
+  finally{if(operation===erpOpVersion){erpBusy=false;renderErp()}}
 }
 
 async function loadCustomer(view,force=false){
@@ -2144,21 +2151,18 @@ async function loadCustomer(view,force=false){
   }catch(e){if(customerCurrent(request,thread)&&!customerStaleMessage){$('inquiry-pending').classList.add('hidden');$('customer-auto-status').textContent=customerData?'更新失败，保留本页缓存资料':'资料暂未载入';$('customer-error').textContent=reload?'重新载入失败，已保留当前资料。':e.message;$('customer-retry').classList.remove('hidden');$('customer-profile-panel').setAttribute('aria-busy','false')}}
   finally{if(request===customerRequest){customerReading=false;$('customer-retry').disabled=!!customerStaleMessage&&customerSaving}}
 }
-async function retryAttachments(view){
-  const thread=view.thread_id,request=opening;
-  for(const btn of document.querySelectorAll('#thread-messages .file-retry')){
-    btn.disabled=true;btn.textContent='正在重试';
-  }
+async function retryAttachments(view,reading,button){
+  const thread=view.thread_id,request=opening,message=latestMessageId(view);
+  button.disabled=true;button.textContent='正在重试';button.removeAttribute('title');
   try{
-    const value=await api('/review/threads/'+encodeURIComponent(thread)+'/retry-attachments','POST',{confirmed:true});
-    if(request!==opening||selected?.thread_id!==thread)return;
-    updateIncomingReadings({...selected,attachment_readings:value.attachment_readings});
+    const value=await api('/review/threads/'+encodeURIComponent(thread)+'/retry-attachments','POST',{
+      confirmed:true,message_id:reading.message_id,index:reading.index
+    });
+    if(request!==opening||selected?.thread_id!==thread||latestMessageId(selected)!==message)return;
+    updateIncomingReadings({...view,attachment_readings:value.attachment_readings});
   }catch(e){
-    if(request!==opening||selected?.thread_id!==thread)return;
-    for(const btn of document.querySelectorAll('#thread-messages .file-retry')){
-      btn.textContent='重试';btn.disabled=false;btn.title=e.message;
-    }
-  }
+    button.title=e.message;
+  }finally{button.textContent='重试';button.disabled=false}
 }
 // A profile read can finish after the draft's attachment snapshot. Only
 // update a uniquely matching file, without claiming the draft used the OCR.
@@ -2180,8 +2184,7 @@ function reflectSerialReading(source){
 }
 function renderAttachmentReadings(view,readings){
   if(selected?.thread_id!==view.thread_id||!Array.isArray(readings))return;
-  const files=new Map(readings.filter(r=>r.message_id&&Number.isInteger(r.index))
-    .map(r=>[JSON.stringify([r.message_id,r.index]),r]));
+  const files=new Map(readings.filter(hasFileKey).map(r=>[fileKey(r),r]));
   for(const btn of document.querySelectorAll('#thread-messages [data-file]')){
     const reading=files.get(JSON.stringify([btn.dataset.message,Number(btn.dataset.file)]));
     if(!reading)continue;
@@ -2195,15 +2198,35 @@ function renderAttachmentReadings(view,readings){
     if(imageFile(reading)||reading.image_evidence)node.removeAttribute('title');
     if(reading.status==='retryable_error'&&reading.retryable===true){
       const retry=document.createElement('button');retry.type='button';retry.className='button subtle file-retry';retry.textContent='重试';
-      retry.setAttribute('aria-label','重新读取附件 '+(reading.filename||''));retry.onclick=()=>retryAttachments(view);
+      retry.setAttribute('aria-label','重新读取附件 '+(reading.filename||''));retry.onclick=()=>retryAttachments(view,reading,retry);
       node.append(' ',retry);
     }
   }
 }
+function mergeAttachmentReading(readings,reading){
+  const keyed=hasFileKey(reading);
+  let index=keyed?readings.findIndex(r=>hasFileKey(r)&&fileKey(r)===fileKey(reading)):-1;
+  if(index<0&&reading.filename){
+    // Legacy rows may lack a message ID or part index. Require a unique match.
+    const matches=readings.flatMap((r,i)=>r.filename===reading.filename&&(!keyed||!hasFileKey(r))&&
+      (!r.message_id||!reading.message_id||r.message_id===reading.message_id)&&
+      (!Number.isInteger(r.index)||!Number.isInteger(reading.index)||r.index===reading.index)?[i]:[]);
+    if(matches.length===1)index=matches[0];
+  }
+  // A status update (including a rewrite preview) cannot change what the selected draft used.
+  const {used_for_draft,image_used_facts,draft_reading_status,...update}=reading;
+  if(!update.message_id)delete update.message_id;
+  if(!Number.isInteger(update.index)||update.index<0)delete update.index;
+  const merged={...readings[index],...update};
+  readings[index<0?readings.length:index]=merged;
+  return merged;
+}
 updateIncomingReadings=function(view){
   if(selected?.thread_id===view.thread_id&&latestMessageId(selected)===latestMessageId(view)&&Array.isArray(view.attachment_readings)){
-    selected.attachment_readings=view.attachment_readings;renderAttachmentReadings(selected,view.attachment_readings);observePhotos(selected);
-    if(customerData&&!customerReading&&!customerEditing&&!customerSaving&&view.attachment_readings.some(r=>imageFile(r)||r.image_evidence)){renderCompactProduct();renderImageEvidence()}
+    const readings=[...imageRows(selected.attachment_readings)];
+    const updated=imageRows(view.attachment_readings).map(r=>mergeAttachmentReading(readings,r));
+    selected.attachment_readings=readings;renderAttachmentReadings(selected,updated);observePhotos(selected);
+    if(customerData&&!customerReading&&!customerEditing&&!customerSaving&&updated.some(r=>imageFile(r)||r.image_evidence)){renderCompactProduct();renderImageEvidence()}
     if(customerData&&conversationValues().serial_number)reflectSerialReading(customerData.profile.product_summary_sources.serial_number);
   }
 };

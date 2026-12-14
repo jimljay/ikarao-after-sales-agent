@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import sqlite3
+import struct
 import subprocess
 import tempfile
 import threading
@@ -19,6 +20,7 @@ from xml.etree import ElementTree as ET
 
 MAX_PAGES=80
 MAX_CHARS=160000
+MAX_IMAGE_PIXELS=30_000_000
 ENGINE='document-ocr-v1'
 IMAGE_ENGINE='image-observations-v2'
 IMAGE_UPGRADE_RETRY_SECONDS=300
@@ -32,13 +34,72 @@ def _bounded(text):
     if len(text)>MAX_CHARS:raise DocumentError('文件文字量超过完整处理限制，需人工核查；未截断后继续起草。')
     return text
 
+def _open_image(data):
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    return Image.open(io.BytesIO(data))
+
+
+def _check_image_size(image):
+    if image.width * image.height > MAX_IMAGE_PIXELS:
+        raise DocumentError('图片分辨率超出处理限制。')
+
+
+def _image_frame_count(image, limit):
+    # Auxiliary MPO images (e.g. phone HDR gain maps) are not evidence pages.
+    if image.format == 'MPO':
+        return 1
+    if image.format in {'GIF', 'TIFF'}:
+        # Pillow's n_frames walks the whole sequence for these formats.
+        if not image.is_animated:
+            return 1
+        if limit > 1:
+            for index in range(1, limit + 1):
+                try:
+                    image.seek(index)
+                except EOFError:
+                    image.seek(0)
+                    return index
+                _check_image_size(image)
+    else:
+        count = getattr(image, 'n_frames', 1)
+        if count <= limit:
+            return count
+    raise DocumentError('图片帧数超过完整识别上限。')
+
+
+def _image_rgb(image):
+    from PIL import Image, ImageOps
+    _check_image_size(image)
+    image.load()
+    try:
+        image = ImageOps.exif_transpose(image)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, SyntaxError, struct.error):
+        # The pixels are readable even when the orientation metadata is damaged.
+        pass
+    if image.has_transparency_data:
+        rgba = image.convert('RGBA')
+        background = Image.new('RGB', rgba.size, (255, 255, 255))
+        background.paste(rgba, mask=rgba.getchannel('A'))
+        return background
+    return image.convert('RGB')
+
+
 def _image_png(data):
-    from PIL import Image,ImageOps
-    Image.MAX_IMAGE_PIXELS=30_000_000
-    with Image.open(io.BytesIO(data)) as image:
-        if image.width*image.height>30_000_000:raise DocumentError('图片分辨率超出处理限制。')
-        image=ImageOps.exif_transpose(image).convert('RGB')
-        out=io.BytesIO();image.save(out,format='PNG');return out.getvalue()
+    with _open_image(data) as image:
+        out = io.BytesIO()
+        _image_rgb(image).save(out, format='PNG')
+        return out.getvalue()
+
+
+def _thumbnail_local(data):
+    with _open_image(data) as image:
+        _image_frame_count(image, 1)
+        thumbnail = _image_rgb(image)
+        thumbnail.thumbnail((1600, 1600))
+        out = io.BytesIO()
+        thumbnail.save(out, format='JPEG', quality=90)
+        return out.getvalue()
 
 def _ocr_result(rows,engine):
     from app.sn_device import normalize_label, matches
@@ -301,17 +362,14 @@ def read_document(data,filename,mime):
 def _read_local(data,filename,mime):
     ext=Path(filename).suffix.lower()
     if mime.startswith('image/') or ext in {'.jpg','.jpeg','.png','.webp','.tif','.tiff','.gif','.bmp'}:
-        from PIL import Image,ImageOps
-        with Image.open(io.BytesIO(data)) as image:
-            # An MPO phone JPEG displays its primary photo. Auxiliary images
-            # (e.g. HDR gain maps) are not pages of customer evidence.
-            count=1 if image.format=='MPO' else getattr(image,'n_frames',1)
-            if count>MAX_PAGES:raise DocumentError('图片帧数超过完整识别上限。')
+        with _open_image(data) as image:
+            _check_image_size(image)
+            count = _image_frame_count(image, MAX_PAGES)
             frames=[]
             for index in range(count):
-                image.seek(index)
-                if image.width*image.height>30_000_000:raise DocumentError('图片分辨率超出处理限制。')
-                frame=ImageOps.exif_transpose(image).convert('RGB')
+                if index:
+                    image.seek(index)
+                frame = _image_rgb(image)
                 out=io.BytesIO();frame.save(out,format='PNG')
                 reading=ocr_image(out.getvalue())
                 if count==1:

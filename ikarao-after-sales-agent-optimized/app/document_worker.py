@@ -67,6 +67,15 @@ def run(command, data, timeout, env, cwd):
 
 
 def decode(data,filename,mime,preview=False,page=None):
+    operation = 'preview' if preview else 'read'
+    return _request(data, operation, filename, mime, page)
+
+
+def vision_thumbnail(data):
+    return _request(data, 'vision_thumbnail')
+
+
+def _request(data, operation, filename='', mime='', page=None):
     from app.document_reading import DocumentError,UnsupportedFormat
     if len(data)>MAX_INPUT:
         raise DocumentError('文件超过处理上限。')
@@ -76,7 +85,7 @@ def decode(data,filename,mime,preview=False,page=None):
     with slot(), tempfile.TemporaryDirectory(prefix='decode-') as temp:
         env.update(HOME=temp,TMPDIR=temp)
         request=Path(temp)/'request'
-        request.write_text(json.dumps([filename,mime,preview,page,timeout,
+        request.write_text(json.dumps([operation,filename,mime,page,timeout,
                                      max(256,min(2048,setting('DOCUMENT_MEMORY_MIB',768)))]))
         run([sys.executable,'-B','-m','app.document_worker',temp],data,timeout,env,Path(__file__).resolve().parents[1])
         path=Path(temp)/'result'
@@ -93,7 +102,7 @@ def decode(data,filename,mime,preview=False,page=None):
 
 
 def child(folder):
-    filename,mime,preview,page,timeout,memory=json.loads((folder/'request').read_text())
+    operation,filename,mime,page,timeout,memory=json.loads((folder/'request').read_text())
     if os.name=='posix':
         import resource
         for key,limit in [(resource.RLIMIT_CORE,0),(resource.RLIMIT_CPU,timeout),(resource.RLIMIT_FSIZE,MAX_OUTPUT)]:
@@ -105,7 +114,12 @@ def child(folder):
     from app import document_reading as docs
     data=sys.stdin.buffer.read(MAX_INPUT+1)
     try:
-        result=docs._preview_local(data,filename,mime,page) if preview else docs._read_local(data,filename,mime)
+        if operation == 'vision_thumbnail':
+            result = docs._thumbnail_local(data)
+        elif operation == 'preview':
+            result = docs._preview_local(data, filename, mime, page)
+        else:
+            result = docs._read_local(data, filename, mime)
         if isinstance(result,bytes):
             (folder/'result').write_bytes(b'B'+result)
             return
