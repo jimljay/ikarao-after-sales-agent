@@ -237,7 +237,9 @@ def select(request, actor, *, require_session=False):
     cookie=request.cookies.get(review.COOKIE)
     sid=digest(cookie) if cookie and actor['id']!='operator' else ''
     with init().connection() as db:
-        role=check_actor(db,actor['id'],sid,require_session=True) if require_session else actor['role']
+        role=actor['role']
+        if sid or (require_session and actor['id']=='operator'):
+            role=check_actor(db,actor['id'],sid,require_session=require_session)
         b=load(db,key or 'default')
         check(b,rev,actor['id'],role)
         if request.method not in ('GET','HEAD') and rev is None and (key or b['revision']):

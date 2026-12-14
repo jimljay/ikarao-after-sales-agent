@@ -530,8 +530,9 @@ def inspect_files(context,files,*,archive=None):
         row={**result,'mime_type':file['mime_type'],'filename':file['filename'],'message_id':file.get('message_id',''),
              'index':file['index'],'retryable':result['status']=='retryable_error'}
         retry_after=time()+IMAGE_UPGRADE_RETRY_SECONDS if local_image and row['status']!='read' else None
-        readings.append(archive.save_message_reading(context.get('thread_id'),ENGINE,row,
-                                                     local_image=local_image,upgrade_retry_after=retry_after))
+        saved=archive.save_message_reading(context.get('thread_id'),ENGINE,row,
+                                           local_image=local_image,upgrade_retry_after=retry_after)
+        readings.append(saved if isinstance(saved,dict) else row)
     available=MAX_CHARS-sum(len(t.get('body','')) for t in context.get('turns',[]))
     included=[]
     for row in readings:
