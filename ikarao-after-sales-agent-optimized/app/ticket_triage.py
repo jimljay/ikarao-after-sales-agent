@@ -70,8 +70,15 @@ IMPACTS = {'return_decision_pending','dispatch_window_at_risk','core_use_blocked
            'continued_disruption','recipient_reports_nonreceipt','claim_window_at_risk','physical_danger_now','information_only',
            'resolved_no_action','no_customer_request','other','unknown'}
 
+_ORDER_REF=re.compile(r"\bIKA\d{3,12}\b|\b\d{3}-\d{7}-\d{7}\b",re.I)
+
+
+def _order_refs(text):
+    return [hashlib.sha256(m[0].upper().encode()).hexdigest()[:12] for m in _ORDER_REF.finditer(text)]
+
+
 def _mask(text):
-    return re.sub(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|https?://\S+|\+?\d[\d ()-]{7,}\d',
+    return re.sub(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|https?://\S+|\+?\d[\d ()-]{7,}\d|' + _ORDER_REF.pattern,
                   '[redacted]',text,flags=re.I)
 
 def source_turns(context):
@@ -86,15 +93,20 @@ def source_rows(context):
         text=authored(turn.get('body') or '')
         if turn is context['turns'][-1] and not re.match(r'(?i)^\s*(?:re|aw|sv|回复)\s*:',context.get('subject') or ''):
             text=(text+'\n'+(context.get('subject') or '')).strip()
+        refs=_order_refs(text)
         text=_mask(text)
         limit=2800 if turn is context['turns'][-1] else 1400
         if len(text)>limit:
             text=text[:limit//2]+' […] '+text[-limit//2:]
-        rows.append({'role':'support' if turn.get('is_support') or turn.get('role')=='support' else 'customer',
-                     'turn':len(rows),'current':turn is context['turns'][-1],'text':text})
+        row={'role':'support' if turn.get('is_support') or turn.get('role')=='support' else 'customer',
+             'turn':len(rows),'current':turn is context['turns'][-1],'text':text}
+        if refs:
+            row['order_refs']=refs
+        rows.append(row)
     return rows
 
 def fingerprint(rows):
+    """Bind evidence to the full local rows, including references hidden from the provider."""
     return hashlib.sha256(json.dumps([SCHEMA,rows],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 
@@ -161,9 +173,7 @@ def verified(raw, rows):
         # preceding support reply. Ignore stale accounts in a long thread.
         idx=result['fact']['turn']
         neighbor=(idx==len(rows)-1 or (idx==len(rows)-2 and rows[idx]['role']=='support'))
-        current=rows[-1]['text']
-        report=rows[idx]['text']
-        result['fact']['same_exchange']=neighbor and not distinct_shipments(report,current)
+        result['fact']['same_exchange']=neighbor and not distinct_shipments(rows[idx],rows[-1])
     if result['goal']['value']=='sell_to_company':
         latest=rows[-1]['text']
         result['goal']['explicit_vendor_direction']=bool(_VENDOR_DIRECTION.search(latest)) and not customer_request(latest)
@@ -179,13 +189,19 @@ SCORES = {'return_decision':4,'dispatch_decision':4,'blocked_use':3,'company_act
 
 
 _OTHER_SHIPMENT=re.compile(r"\b(?:another|other|different|second|separate) (?:order|parcel|package|tracking number)\b|另一(?:个订单|个包裹|单)|不同(?:订单|包裹)",re.I)
-_ORDER_REF=re.compile(r"\bIKA\d{3,12}\b|\b\d{3}-\d{7}-\d{7}\b",re.I)
 
 
 def distinct_shipments(report,current):
-    if _OTHER_SHIPMENT.search(current) or _OTHER_SHIPMENT.search(report):
-        return True
-    refs={m[0].upper() for text in (report,current) for m in _ORDER_REF.finditer(text)}
+    refs=set()
+    for row in (report,current):
+        if isinstance(row,dict):
+            refs.update(row.get('order_refs',()))
+            text=row['text']
+        else:
+            text=row
+        if _OTHER_SHIPMENT.search(text):
+            return True
+        refs.update(_order_refs(text))
     return len(refs)>1
 
 
@@ -261,12 +277,17 @@ def local_decision(rows):
     return bool(_LABEL.search(report) and (_EXPECTED.search(report) or
                 possession_evidence(rows) and _CONTRAST.search(report)))
 
-def combine(summary,parent,code,rank):
+
+def verified_kind(summary,parent):
     triage=summary.get('ticket_triage') or {}
-    kind=''
     if (triage.get('mid')==parent and triage.get('schema')==SCHEMA and triage.get('status')=='ready'
             and triage.get('input_hash')==summary.get('triage_input_hash')):
-        kind=triage.get('kind')
+        return triage.get('kind') or ''
+    return ''
+
+
+def combine(summary,parent,code,rank):
+    kind=verified_kind(summary,parent)
     # Exact policy signals, manual decisions (applied by the caller), and verified clocks win.
     if code in ('promotion','test_notice','danger') or not rank:
         return rank,False

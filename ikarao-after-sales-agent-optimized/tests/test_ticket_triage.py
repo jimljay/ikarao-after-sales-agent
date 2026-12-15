@@ -44,6 +44,27 @@ class TicketTriage(unittest.TestCase):
             return json.loads(db.execute('select summary from mail_threads where mailbox=? and id=?',(BOX,'t')).fetchone()[0])
     def run_worker(self):
         return asyncio.run(worker.process(self.store,self.settings,self.provider))
+
+    def test_amazon_order_changes_local_fingerprint_but_not_model_input(self):
+        orders = ('112-1234567-1234567', '112-7654321-7654321')
+        hashes = []
+        for order in orders:
+            turn = msg(f'Which model did I receive for order {order}?')
+            rows = tt.source_rows({'turns': [turn], 'subject': turn['subject']})
+            self.assertNotIn(order, rows[0]['text'])
+            self.assertIn('[redacted]', rows[0]['text'])
+            self.save(turn)
+            hashes.append(self.summary()['triage_input_hash'])
+            self.assertEqual(hashes[-1], tt.fingerprint(rows))
+            self.assertTrue(self.run_worker())
+            self.assertEqual(self.summary()['ticket_triage']['status'], 'ready')
+            prompt = self.provider.inputs[-1]
+            self.assertEqual(prompt[0]['text'], rows[0]['text'])
+            self.assertNotIn('order_refs', prompt[0])
+            self.assertNotIn(order, json.dumps(prompt))
+        self.assertNotEqual(hashes[0], hashes[1])
+        self.assertEqual(self.provider.inputs[0], self.provider.inputs[1])
+
     def test_semantic_decision_changes_rating_and_survives_repeat_sync(self):
         a=msg('I bought the larger model. The carton carries a different name.')
         b=msg('Which one did you receive?',.12,'support')

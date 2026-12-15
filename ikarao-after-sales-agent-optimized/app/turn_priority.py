@@ -1,6 +1,7 @@
 """Current-inbound business priority. Only compact, controlled evidence is persisted."""
 import re
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, time as day_time, timedelta
 from email.utils import parsedate_to_datetime
 
@@ -11,7 +12,7 @@ from app.priority_evidence import (aging, deadline_clauses, deadline_kind, low_p
 
 from app.shipping_priority import dispatch_cutoffs, shipping_action, timing_evidence
 
-VERSION = 7
+VERSION = 8
 HOUR = 3600000
 RETURN = re.compile(r'\b(?:return(?:ing)?|ship(?:ping)? (?:it|the unit) back|drop[ -]?off|prepaid|return label|rma|ups|fedex|courier|pack(?:ing)? (?:it|the|my)|box it up)\b|退运|退货|面单|寄回|交寄|取件|装箱|投递',re.I)
 PENDING = re.compile(r'\b(?:waiting|still need|not (?:yet )?(?:received|arrived)|any update|where is|checking in|following up|when will|status)\b|等(?:待|着)|未收到|没收到|进度|何时|催',re.I)
@@ -27,8 +28,13 @@ NEAR = re.compile(r'\b(?:today|tomorrow|tonight|this (?:weekend|afternoon|evenin
 DANGER = re.compile(r'\b(?:too hot to (?:touch|handle)|(?:is|was|got|still|getting|currently|feels?) (?:very |extremely |dangerously )?hot(?:ter)?|scalding|electrocut\w*|(?:was|am|is|got) (?:burned|burnt|shocked|injured)|injured (?:me|my)|burned my|burnt my|battery (?:swelled|is swelling))\b|烫手|发热|电到|电伤|烫伤|受伤|灼伤',re.I)
 NEG = re.compile(r"(?:\b(?:no(?: longer| more| signs? of)?|not(?: currently| presently| any| actively)?|without|never|stopped|isn['’]t|wasn['’]t|didn['’]t|doesn['’]t)(?:\s+(?:any|more|visible|signs? of|see|smell|of|any more))?\s*$|(?:没有|并未|未见|不再|没有再|无|停止|不是|不)\s*$)",re.I)
 PAST = re.compile(r'\b(?:used to|previously|originally|earlier incident|last (?:week|month|night)|as (?:previously )?reported|yesterday)\b|此前|曾经|上周|之前|先前|昨天',re.I)
-CURRENT_TIME = re.compile(r'\b(?:right now|now|today|currently)\b|现在|目前|今天', re.I)
-_CLAUSE_SUBJECT = r'\b(?:it|i|we|you|he|she|they|there|(?:the|my|our|this|that|your)\s+\w+)\b'
+CURRENT_TIME = re.compile(r'\b(?:right now|now|today|currently)\b|现在(?:又)?|今天(?:又)?|目前|当前', re.I)
+_ZH_SUBJECT = r'(?:机器|设备|音箱|电池|电源|麦克风|它|我们?|这台|这个)'
+_CLAUSE_SUBJECT = rf'(?:\b(?:it|i|we|you|he|she|they|there|(?:the|my|our|this|that|your)\s+\w+)\b|{_ZH_SUBJECT})'
+_CURRENT_BEFORE_HAZARD = re.compile(
+    r'\b(?:am|is|are|(?:has|have) been|still|currently|just started|now|today)\s*$'
+    rf'|(?:正在|仍在|现在|今天|目前|当前)\s*(?:{_ZH_SUBJECT}\s*)?又?\s*$', re.I,
+)
 _TIME_FRAME = rf'(?:{PAST.pattern}|{CURRENT_TIME.pattern})'
 _CLAUSE_START = (
     rf'(?:{_CLAUSE_SUBJECT}|{_TIME_FRAME}|'
@@ -36,10 +42,9 @@ _CLAUSE_START = (
 )
 HAZARD_CLAUSE = re.compile(
     r'[.;!?。；！？\n]|\b(?:but|however|although|whereas)\b|但是|但'
-    rf'|\b(?:after|before|since|while|when)\s+(?={_CLAUSE_SUBJECT}|{_TIME_FRAME})'
     rf'|\band\s+(?={_CLAUSE_START})'
     rf'|(?P<comma>[,，])\s*(?:and\s+)?(?={_CLAUSE_START})'
-    r'|(?P<activity>\b(?:after|before|since|while|when)\s+(?=\w+ing\b)|\bfollowing\s+)',
+    rf'|(?P<activity>\b(?:after|before|since|while|when)\s+(?={_CLAUSE_SUBJECT}|{_TIME_FRAME}|\w+ing\b)|\bfollowing\s+)',
     re.I,
 )
 SAFE_HANDOVER = re.compile(r'\b(?:safely (?:returned|disposed of)|(?:old (?:unit|device)|it) (?:was |has been )?(?:collected|picked up|returned)|handed (?:it|the unit) over)\b|已安全(?:退回|处理)|旧机已(?:回收|退回)',re.I)
@@ -74,30 +79,70 @@ def _hazard_clauses(text):
     yield text[start:].strip()
 
 
-def hazards(text):
+def _hazard_concept(mention):
+    """Group synonymous reports across languages and inflections."""
+    word = mention.casefold()
+    if re.search(r'smok|fumée|冒烟', word):
+        return 'smoke'
+    if re.search(r'spark|火花', word):
+        return 'spark'
+    if re.search(r'fire|flame|explod|起火|着火|烧毁', word):
+        return 'fire'
+    if 'melt' in word:
+        return 'melt'
+    if re.search(r'burn|烧焦|烫伤|灼伤', word):
+        return 'burn'
+    if re.search(r'shock|electrocut|漏电|电到|电伤', word):
+        return 'shock'
+    if re.search(r'hot|heat|scald|烫手|发热|发烫|过热', word):
+        return 'heat'
+    if re.search(r'swell|swoll|鼓包', word):
+        return 'swell'
+    return 'injury'
+
+
+@dataclass
+class _Hazards:
+    active_concepts: set[str] = field(default_factory=set)
+    history_concepts: set[str] = field(default_factory=set)
+    denied_concepts: set[str] = field(default_factory=set)
+    fire_concepts: set[str] = field(default_factory=set)
+
+
+def _hazards(text):
     """Negation and event time are scoped to the matching clause."""
-    active=history=fire=False
+    result = _Hazards()
     for clause in _hazard_clauses(text):
         for pattern in (*SAFETY_ESCALATION_PATTERNS,DANGER):
             for hit in pattern.finditer(clause):
+                concept = _hazard_concept(hit[0])
                 before=clause[:hit.start()]
                 after=clause[hit.end():]
                 # A negated list can share a single 'no', as in 'no sparks or smoke'.
                 listed=re.search(r"(?i)(?:\b(?:no|without)\b|没有|并无)\s*(?:(?:smok\w*|sparks?|flames?|overheating|火花|冒烟|过热)(?:\s*(?:,|or|and|、|或|和)\s*))+?$",before)
-                if listed or NEG.search(before) or re.search(r'\b(?:if|in case of|what if|risk of)\b[^,]{0,35}$|如果.{0,12}$',before,re.I):
+                if listed or NEG.search(before):
+                    result.denied_concepts.add(concept)
+                    continue
+                if re.search(r'\b(?:if|in case of|what if|risk of)\b[^,]{0,35}$|如果.{0,12}$',before,re.I):
                     continue
                 if re.match(r'\s+(?:has |have |is )?(?:stopped|gone|ended)\b',after,re.I):
-                    history=True
+                    result.history_concepts.add(concept)
                     continue
                 # Recurrence alone can also be historical ("sparked again yesterday").
-                present = (re.search(r'\b(?:still|currently|just started)\s*$|(?:正在|仍在)\s*$',before,re.I)
+                present = (_CURRENT_BEFORE_HAZARD.search(before)
                            or re.match(rf'\s*(?:again\s+)?(?:{CURRENT_TIME.pattern}|正在|仍在)',after,re.I))
                 if PAST.search(clause) and not present:
-                    history=True
+                    result.history_concepts.add(concept)
                 else:
-                    active=True
-                    fire |= pattern in ACTIVE_FIRE_PATTERNS
-    return active,history,fire
+                    result.active_concepts.add(concept)
+                    if pattern in ACTIVE_FIRE_PATTERNS:
+                        result.fire_concepts.add(concept)
+    return result
+
+
+def hazards(text):
+    result = _hazards(text)
+    return bool(result.active_concepts), bool(result.history_concepts), bool(result.fire_concepts)
 
 
 def incident(turns,latest,subject):
@@ -107,17 +152,15 @@ def incident(turns,latest,subject):
     inherited=bool(REPLY_PREFIX.search(title)) or bool(prior and any(
         REPLY_PREFIX.sub('',t.get('subject') or '').strip().casefold()==REPLY_PREFIX.sub('',title).strip().casefold()
         for t in turns[:-1]))
-    a,p,fire=hazards(text)
-    ta,tp,tf=hazards(title)
-    history=p or tp or (ta and inherited) or any(any(hazards(v)[:2]) for v in prior)
-    # A fresh title is direct evidence unless the body expressly dates or denies that hazard.
-    if not inherited and ta and not (p or (re.search(r'no longer|no more|not (?:currently |any )?|不再|没有',text,re.I)
-                                             and any(q.search(text) for q in (*SAFETY_ESCALATION_PATTERNS,DANGER)))):
-        a=True
-        fire |= tf
-    if history and RECUR.search(text):
-        a=True
-    return ('active' if a else 'history' if history else 'none'),fire,text,('' if inherited else title)
+    body = _hazards(text)
+    heading = _hazards(title)
+    history = (body.history_concepts or heading.history_concepts or (inherited and heading.active_concepts)
+               or any(any(hazards(v)[:2]) for v in prior))
+    # Only the matching incident can be dated or denied by the body.
+    fresh = set() if inherited else heading.active_concepts - body.denied_concepts - body.history_concepts
+    active = body.active_concepts or fresh or (history and RECUR.search(text))
+    fire = bool(body.fire_concepts or (fresh & heading.fire_concepts))
+    return ('active' if active else 'history' if history else 'none'),fire,text,('' if inherited else title)
 
 
 def _exact_deadline(text,turn):
@@ -251,6 +294,21 @@ def effective(code, due_ms, irreversible, now_ms=None, day_end=None):
     return code
 
 
+def best_deadline(code, windows, now_ms=None):
+    """Rate all outstanding obligations at the same instant, retaining the winning evidence."""
+    if not windows:
+        return effective(code, None, False, now_ms, None), ('', None, None, False)
+    now = time.time()*1000 if now_ms is None else now_ms
+
+    def preference(item):
+        rated, (_, due, day_end, irreversible) = item
+        end = due if due is not None else day_end
+        return -POLICY[rated][0], not irreversible, end if end is not None else float('inf')
+
+    candidates = ((effective(code, w[1], w[3], now, w[2]), w) for w in windows)
+    return min(candidates, key=preference)
+
+
 def evaluate(turns,latest,subject,intent,legacy_deadline,*,now_ms=None):
     safety,fire,text,title=incident(turns,latest,subject)
     current=(text+' '+title).strip()
@@ -294,7 +352,6 @@ def evaluate(turns,latest,subject,intent,legacy_deadline,*,now_ms=None):
                 if cutoff and (source is last or cutoff>=(last.get('received_ms') or 0)):
                     windows.append(('dispatch',cutoff,None,True))
         windows.sort(key=lambda w:(w[1] or w[2], not w[3]))
-    kind,due,day_end,irreversible=windows[0] if windows else ('',None,None,False)
     carried_impact=False
     if reminder:
         for earlier in reversed(prior):
@@ -349,8 +406,7 @@ def evaluate(turns,latest,subject,intent,legacy_deadline,*,now_ms=None):
     if code is None:return dict(priority=None,priority_version=VERSION,priority_safety=safety)
     if code=='closed':
         windows=[]
-        kind,due,day_end,irreversible='',None,None,False
-    effective_code=effective(code,due,irreversible,now_ms,day_end)
+    effective_code,(kind,due,day_end,irreversible)=best_deadline(code,windows,now_ms)
     rank,reason,action=POLICY[effective_code]
     transport = transport and safety_open and code!='closed'
     if safety=='history' and transport:

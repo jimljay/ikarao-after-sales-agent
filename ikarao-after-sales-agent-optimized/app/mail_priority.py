@@ -11,7 +11,7 @@ from pathlib import Path
 from app.customer_history import identity
 from app.stability_scope import scope_context
 from app.support_plan import assess_turn
-from app.turn_priority import VERSION, POLICY, effective, authored, REPLY_PREFIX
+from app.turn_priority import VERSION, POLICY, best_deadline, authored, REPLY_PREFIX
 
 
 def scoped_input(view, mid, mailbox):
@@ -78,11 +78,15 @@ def projection(view, summary, mailbox):
 def fields(summary, parent, now_ms=None):
     valid=bool(parent and summary.get('priority_version')==VERSION and summary.get('priority_message_id')==parent)
     code=summary.get('priority_code') if valid else None
+    kind=summary.get('priority_deadline_kind','') if valid else ''
     due=summary.get('priority_deadline_ms') if valid else None
     day_end=summary.get('priority_day_end_ms') if valid else None
     safety=summary.get('priority_safety','none') if valid else 'none'
     if code in POLICY:
-        rated=effective(code,due,summary.get('priority_irreversible'),now_ms,day_end)
+        windows=summary.get('priority_deadlines')
+        if not windows and (due is not None or day_end is not None):
+            windows=[(kind,due,day_end,bool(summary.get('priority_irreversible')))]
+        rated,(kind,due,day_end,_)=best_deadline(code,windows,now_ms)
         rank,reason,action=POLICY[rated]
         if safety=='history' and summary.get('priority_transport'):
             if rated!='transport':reason=reason.rstrip('。')+'，同案曾报告设备安全异常。'
@@ -90,7 +94,7 @@ def fields(summary, parent, now_ms=None):
     else:
         rank,reason,action=None,'当前来信资料不足，待评分。','请核对当前来信。'
     start=summary.get('priority_waiting_ms') if valid and summary.get('reply_state','pending')=='pending' else None
-    from app.ticket_triage import combine
+    from app.ticket_triage import combine, verified_kind
     semantic_rank,semantic_closed=combine(summary,parent,code,rank)
     if semantic_rank!=rank:
         reason=''
@@ -98,6 +102,9 @@ def fields(summary, parent, now_ms=None):
         # A partial resolution can require another action even if local wording suggests closure.
         start=summary.get('latest_customer_ms') or start
     rank=semantic_rank
+    if rank and code not in ('promotion','test_notice') and verified_kind(summary,parent)=='active_danger':
+        safety='active'
+        rank,reason,action=POLICY['danger']
     if semantic_closed:
         start=None
         action=POLICY['closed'][2]
@@ -110,7 +117,7 @@ def fields(summary, parent, now_ms=None):
                 priority_reason=override['reason'] if manual else reason,priority_action=action,
                 priority_safety=safety,priority_source='manual' if manual else 'automatic',
                 priority_revision=override.get('revision',''),priority_deadline_ms=due,priority_day_end_ms=day_end,
-                priority_deadline_kind=summary.get('priority_deadline_kind','') if valid else '',
+                priority_deadline_kind=kind,
                 priority_wait_hours=hours,priority_severe_overdue=severe,priority_automatic=rank)
 
 

@@ -64,8 +64,9 @@ async def process(store,settings,provider=None,guard=None):
         async def no_tools(*args,**kwargs):
             raise ValueError('text-only ticket triage')
         if guard:await asyncio.to_thread(guard)
+        prompt_rows=[{key:value for key,value in row.items() if key!='order_refs'} for row in rows]
         response=await asyncio.wait_for((provider or build_llm_provider(settings)).generate_with_tools(
-            system_instruction=triage.PROMPT,user_prompt=json.dumps(rows,ensure_ascii=False),
+            system_instruction=triage.PROMPT,user_prompt=json.dumps(prompt_rows,ensure_ascii=False),
             tools=[],attachments=[],tool_executor=no_tools),35)
         evidence=triage.verified(response.raw_text,rows)
         for item in evidence.values():

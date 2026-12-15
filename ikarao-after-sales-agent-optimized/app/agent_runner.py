@@ -993,6 +993,22 @@ class AfterSalesAgentRunner:
                 guarded['status_label']='AI-Escalation'
                 focus_verdict={'status':'blocked','reason':reason}
                 outgoing=''
+        if thread_ctx.get('thread_id') and customer_turns:
+            from app.mail_sync import archive_path
+            from app.mail_priority import local_rating
+            rating=await asyncio.to_thread(local_rating,archive_path(),self.settings.support_email,
+                                           thread_ctx['thread_id'],customer_turns[-1].get('id'))
+            if rating:
+                manual=rating.get('priority_source')=='manual'
+                downgraded=manual and (rating.get('business_priority') or 0)<5
+                if rating.get('priority_safety')=='active' and not downgraded:
+                    from app.turn_priority import POLICY
+                    rank,reason,action=POLICY['danger']
+                    plan={**plan,'priority_safety':'active','priority_transport':False,'priority_code':'danger',
+                          'priority':rank,'priority_reason':reason,'priority_action':action}
+                if manual:
+                    plan={**plan,'priority':rating['business_priority'],'priority_reason':rating['priority_reason'],
+                          'priority_source':'manual'}
         if plan.get('priority_transport'):
             from app.turn_priority import RETURN_HOLD
             outgoing=RETURN_HOLD[choice]
@@ -1024,14 +1040,6 @@ class AfterSalesAgentRunner:
         guarded['language_repair']=language_repair
         guarded["llm_provider"] = llm_provider
         guarded["llm_model"] = llm_model
-        if thread_ctx.get('thread_id') and customer_turns:
-            from app.mail_sync import archive_path
-            from app.mail_priority import local_rating
-            rating=await asyncio.to_thread(local_rating,archive_path(),self.settings.support_email,
-                                           thread_ctx['thread_id'],customer_turns[-1].get('id'))
-            if rating and rating['priority_source']=='manual':
-                plan={**plan,'priority':rating['business_priority'],'priority_reason':rating['priority_reason'],
-                      'priority_source':'manual'}
         guarded["support_plan"] = plan
         guarded["emotion_level"] = triage.emotion_level
         guarded["priority_level"] = triage.priority_level

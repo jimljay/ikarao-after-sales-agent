@@ -1,8 +1,17 @@
 """Current action, semantic evidence, clocks and corrections go through the normal mirror."""
+import asyncio
 import json
+import os
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
 from app import ticket_triage as tt, ticket_triage_worker as worker
+from app.agent_runner import AfterSalesAgentRunner, SAFETY_HOLDING_REPLIES
+from app.config import Settings
+from app.llm_providers import LLMGenerationResult
 from app.mail_priority import fields
+from app.turn_priority import POLICY
 from test_inbox_priority_language_v3 import msg,START,HOUR
 import test_ticket_triage as fixtures
 from test_ticket_triage import Model
@@ -28,7 +37,49 @@ class WorkflowPriority(unittest.TestCase):
     def test_blind_multilingual_current_physical_danger(self):
         turn=msg("La batería está echando humo ahora. ¿Qué hago?")
         out,s=self.rate([turn],('request_company_action','current_hazard','physical_danger_now'))
-        self.assertEqual(out['business_priority'],5)
+        mid = turn['id']
+        self.assertEqual(tt.verified_kind(s, mid), 'active_danger')
+        self.assertEqual(out['business_priority'], 5)
+        self.assertEqual(out['priority_safety'], 'active')
+        self.assertEqual((out['priority_reason'], out['priority_action']), POLICY['danger'][1:])
+        stale = fields(dict(s, triage_input_hash='changed'), mid, START)
+        self.assertNotEqual(stale['priority_safety'], 'active')
+        self.assertLess(stale['business_priority'], 5)
+        for code in ('promotion', 'test_notice'):
+            with self.subTest(code=code):
+                skipped = fields(dict(s, priority_code=code), mid, START)
+                self.assertEqual(skipped['priority_safety'], 'none')
+                self.assertEqual((skipped['business_priority'], skipped['priority_reason'], skipped['priority_action']),
+                                 POLICY[code])
+        override = dict(message_id=mid, priority=3, reason='人工核对')
+        manual = fields(dict(s, priority_override=override), mid, START)
+        self.assertEqual((manual['priority_source'], manual['business_priority'], manual['priority_reason']),
+                         ('manual', 3, '人工核对'))
+        self.assertEqual((manual['priority_safety'], manual['priority_automatic']), ('active', 5))
+
+    def test_runner_holds_for_active_rating_unless_manually_downgraded(self):
+        with patch.dict(os.environ, {}, clear=True), patch('dotenv.load_dotenv'):
+            settings = Settings.from_env()
+        reply = 'Could you tell me the model number so I can find the correct manual?'
+        raw = json.dumps({'status_label': 'AI-Draft-Ready', 'draft_reply': reply})
+        provider = SimpleNamespace(provider_name='fake', supports_images=False, generate_with_tools=AsyncMock(
+            return_value=LLMGenerationResult(raw, 'fake', 'fixture', [], [])))
+        runner = AfterSalesAgentRunner(settings, provider=provider)
+        thread = {'thread_id': 't', 'turns': [{'id': 'm', 'role': 'customer', 'body': 'Where can I find the manual?'}]}
+        for source, rank, hold in (('automatic', 5, True), ('manual', 5, True), ('manual', 3, False)):
+            rating = dict(priority_safety='active', priority_source=source, business_priority=rank,
+                          priority_reason='人工核对' if source == 'manual' else POLICY['danger'][1])
+            with self.subTest(source=source, rank=rank), \
+                 patch('app.mail_sync.archive_path', return_value=self.store.path), \
+                 patch('app.mail_priority.local_rating', return_value=rating) as lookup, \
+                 patch('app.learning.retrieve', return_value=([], 0)), \
+                 patch('app.agent_runner._cached_order_evidence', return_value={'status': 'not_needed', 'orders': []}):
+                result = asyncio.run(runner.process_ticket(thread))
+                lookup.assert_called_once_with(self.store.path, settings.support_email, 't', 'm')
+                self.assertFalse(result['processing_error'])
+                self.assertEqual(result['support_plan']['priority'], rank)
+                self.assertEqual(result['draft_reply'], SAFETY_HOLDING_REPLIES['en'] if hold else reply)
+                self.assertEqual(result['status_label'], 'AI-Escalation' if hold else 'AI-Draft-Ready')
 
     def test_previous_unsuccessful_attempt_current_return_choice(self):
         a=msg('I tested it on two independent sources and neither restored the sound.')
@@ -100,6 +151,19 @@ class WorkflowPriority(unittest.TestCase):
         again=msg("I still haven't received that parcel.",3)
         out,_=self.rate([status,other,again],('request_company_action','delivery_marked_complete','recipient_reports_nonreceipt'),[2,0,2])
         self.assertLess(out['business_priority'],4)
+
+    def test_redacted_amazon_orders_still_distinguish_shipments(self):
+        status = msg('The carrier marked order 112-1234567-1234567 delivered.', 0, 'support')
+        for order, same in (('112-1234567-1234567', True), ('112-7654321-7654321', False)):
+            with self.subTest(order=order):
+                last = msg(f'I have not received order {order}. Can you investigate?', 1)
+                rows = tt.source_rows({'turns': [status, last]})
+                self.assertEqual(tt.distinct_shipments(*rows), not same)
+                _, summary = self.rate([status, last], ('request_company_action', 'delivery_marked_complete',
+                                                       'recipient_reports_nonreceipt'), [1, 0, 1])
+                triage = summary['ticket_triage']
+                self.assertIs(triage['evidence']['fact']['same_exchange'], same)
+                self.assertEqual(triage['kind'] == 'delivery_dispute', same)
 
     def test_current_stage_can_verify_failed_steps_independently(self):
         a=msg('I performed every step you sent. The unit still cannot produce sound.')
