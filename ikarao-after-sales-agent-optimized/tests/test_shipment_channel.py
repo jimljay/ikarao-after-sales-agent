@@ -35,13 +35,27 @@ class LookupDeadlines(unittest.TestCase):
         yield from chunks
         self.fail('read past the last permitted response chunk')
 
+    def slow_drip(self):
+        yield b'{'
+        self.clock.monotonic.return_value = 13
+        yield b' '
+        self.fail('read another byte after the deadline')
+
+    def test_login_rejects_encoded_response_before_reading(self):
+        def server(request):
+            self.assertEqual(request.headers['Accept-Encoding'], 'identity')
+            return httpx.Response(200, headers={'Content-Encoding': 'gzip'}, content=self.guarded_body())
+        with httpx.Client(transport=httpx.MockTransport(server)) as client:
+            with self.assertRaisesRegex(auth.LoginError, '^authentication_unavailable$'):
+                with auth.service_headers(client, CONFIG['origin'], system='metabase', deadline=12):
+                    self.fail('encoded login accepted')
+
     def test_login_rejects_first_chunk_over_16384_without_draining(self):
         body = b'{"id":"session"}'.ljust(16384)
-        # HTTPX flushes a partial chunk at EOF. A full extra chunk must stop the stream before EOF.
         for extra in (1, 4096):
             with self.subTest(extra_bytes=extra):
-                chunks = iter([body, b' ' * extra])
-                response = httpx.Response(200, content=chunks if extra == 1 else self.guarded_body(chunks))
+                chunks = [body[:-1], body[-1:], b' ' * extra]
+                response = httpx.Response(200, content=self.guarded_body(chunks))
                 with httpx.Client(transport=httpx.MockTransport(lambda _: response)) as client:
                     with self.assertRaisesRegex(auth.LoginError, '^authentication_unavailable$'):
                         with auth.service_headers(client, CONFIG['origin'], system='metabase', deadline=12):
@@ -49,11 +63,7 @@ class LookupDeadlines(unittest.TestCase):
                     self.assertTrue(response.is_closed)
 
     def test_login_deadline_before_request_and_between_chunks(self):
-        def chunks():
-            yield b' ' * 4096
-            self.clock.monotonic.return_value = 13
-            yield b' ' * 4096
-        response = httpx.Response(200, content=self.guarded_body(chunks()))
+        response = httpx.Response(200, content=self.slow_drip())
         requests = []
         def server(request):
             requests.append(request.url.path)
@@ -68,6 +78,7 @@ class LookupDeadlines(unittest.TestCase):
 
     def test_logout_clamps_remaining_time_and_closes_unread_even_on_error(self):
         def server(request):
+            self.assertEqual(request.headers['Accept-Encoding'], 'identity')
             if request.method == 'POST':
                 body = b'{"id":"session"}'.ljust(16384)
                 return httpx.Response(200, content=iter([body[:8192], body[8192:]]))
@@ -75,7 +86,7 @@ class LookupDeadlines(unittest.TestCase):
             self.assertEqual(request.extensions['timeout'], httpx.Timeout(expected).as_dict())
             return logout
         with httpx.Client(transport=httpx.MockTransport(server)) as client:
-            for now, expected in ((11, 1.5), (13.25, 0.75), (15, 0.3)):
+            for now, expected in ((11, 1.0), (13.25, 0.75), (13.9, 0.2), (15, 0.2)):
                 with self.subTest(now=now):
                     self.clock.monotonic.return_value = 10
                     logout = httpx.Response(200, content=self.guarded_body())
@@ -85,6 +96,14 @@ class LookupDeadlines(unittest.TestCase):
                             raise RuntimeError('dataset failed')
                     self.assertTrue(logout.is_closed)
 
+    def test_logout_skipped_past_one_second_grace_period(self):
+        def server(request):
+            self.assertEqual(request.method, 'POST')
+            return httpx.Response(200, json={'id': 'session'})
+        with httpx.Client(transport=httpx.MockTransport(server)) as client:
+            with auth.service_headers(client, CONFIG['origin'], system='metabase', deadline=12):
+                self.clock.monotonic.return_value = 13.01
+
     def mock_transport(self, server):
         transport = httpx.MockTransport(server)
         client = httpx.Client
@@ -92,10 +111,6 @@ class LookupDeadlines(unittest.TestCase):
         return transport
 
     def test_shipment_deadline_during_login_before_dataset_and_during_body(self):
-        def late_body():
-            yield b' ' * 8192
-            self.clock.monotonic.return_value = 13
-            yield b' ' * 8192
         def server(request):
             requests.append((request.method, request.url.path))
             if request.method == 'DELETE':
@@ -105,7 +120,7 @@ class LookupDeadlines(unittest.TestCase):
                 self.clock.monotonic.return_value = login_end
                 return httpx.Response(200, json={'id': 'session'})
             self.assertEqual(request.extensions['timeout'], httpx.Timeout(0.5).as_dict())
-            return httpx.Response(200, content=self.guarded_body(late_body()))
+            return httpx.Response(200, content=self.slow_drip())
         self.mock_transport(server)
         login, dataset, logout = ('POST', '/api/session'), ('POST', '/api/dataset'), ('DELETE', '/api/session')
         for login_end, expected in ((13, [login]), (12, [login, logout]), (11.5, [login, dataset, logout])):
@@ -114,6 +129,29 @@ class LookupDeadlines(unittest.TestCase):
                 self.clock.monotonic.return_value = 10
                 self.assertEqual(shipment.fetch(CONFIG, SERIAL, deadline=12), shipment.result('error', 'timeout'))
                 self.assertEqual(requests, expected)
+
+    def test_device_deadline_after_login_and_during_body_with_bounded_timeout(self):
+        config = {'environment': 'production', 'url': devices.PRODUCTION_URL}
+        def server(request):
+            path = request.url.path
+            requests.append(path)
+            self.assertEqual(request.headers['Accept-Encoding'], 'identity')
+            if path == '/login':
+                self.clock.monotonic.return_value = login_end
+                return httpx.Response(200, json={'code': 200, 'token': 'session'})
+            if path == '/logout':
+                return httpx.Response(204)
+            self.assertEqual(request.extensions['timeout'], httpx.Timeout(expected).as_dict())
+            return httpx.Response(200, content=self.slow_drip())
+        transport = self.mock_transport(server)
+        for login_end, expected in ((12, None), (11.95, 0.1), (11.5, 0.5), (8, 2.0)):
+            with self.subTest(login_end=login_end):
+                requests = []
+                self.clock.monotonic.return_value = 7
+                self.assertEqual(devices.fetch(config, SERIAL, transport=transport, deadline=12),
+                                 devices.result('error', 'timeout'))
+                self.assertEqual(requests, ['/login', '/logout'] if expected is None else
+                                 ['/login', '/sysDevice/list', '/logout'])
 
     def test_production_401_retry_shares_original_deadline(self):
         config = {'environment': 'production', 'url': devices.PRODUCTION_URL}
@@ -134,7 +172,7 @@ class LookupDeadlines(unittest.TestCase):
             return httpx.Response(401)
         transport = self.mock_transport(server)
         first = [('/login', 2), ('/sysDevice/list', 1.75), ('/logout', 1)]
-        retry = [('/login', 0.75), ('/sysDevice/list', 0.5), ('/logout', 0.3)]
+        retry = [('/login', 0.75), ('/sysDevice/list', 0.5), ('/logout', 0.2)]
         for logout_end, expected in ((12, first), (11.25, first + retry)):
             with self.subTest(logout_end=logout_end):
                 requests = []

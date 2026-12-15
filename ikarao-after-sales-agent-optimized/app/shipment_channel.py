@@ -81,12 +81,13 @@ def fetch(cfg, serial, *, deadline=None):
                     if response.headers.get('content-encoding','identity').lower() != 'identity':
                         return result('error', 'unexpected_response')
                     content = bytearray()
-                    for chunk in response.iter_bytes(chunk_size=8192):
+                    chunks = (response.content,) if response.is_stream_consumed else response.iter_raw()
+                    for chunk in chunks:
                         if time.monotonic() > deadline:
                             return result('error', 'timeout')
-                        content.extend(chunk)
-                        if len(content) > MAX_BYTES:
+                        if len(content) + len(chunk) > MAX_BYTES:
                             return result('error', 'incomplete_result')
+                        content.extend(chunk)
                     return extract(json.loads(content), serial)
     except lookup_service_auth.LoginError as exc:
         return result('error', str(exc))
@@ -98,7 +99,7 @@ def fetch(cfg, serial, *, deadline=None):
         return result('error', 'unexpected_response')
 
 
-def lookup(store, view, email):
+def lookup(store, view, email, require_archived=None):
     raw = os.getenv('METABASE_SHIPMENT_CONFIG')
     if not raw:
         return result('unconfigured')
@@ -118,7 +119,8 @@ def lookup(store, view, email):
     key = lookup_service_auth.cache_identity(os.getenv('METABASE_API_KEY'), 'METABASE')
     if not key:
         return result('unconfigured','missing_service_authorization')
-    return scoped_lookup(store,view,email,cfg,key,'metabase-210-channel-v1',fetch,result)
+    return scoped_lookup(store,view,email,cfg,key,'metabase-210-channel-v1',fetch,result,
+                         require_archived=require_archived)
 
 
 def supplement(profile, inquiry, thread_id, shipment):

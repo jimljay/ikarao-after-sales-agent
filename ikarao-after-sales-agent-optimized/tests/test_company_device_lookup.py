@@ -120,6 +120,83 @@ class DeviceLookup(unittest.TestCase):
                 self.assertEqual(sources.get('serial_number',{}).get('method'),method)
                 self.assertEqual('serial_number' in ambiguous,expected is None)
 
+    def test_manual_correction_and_clear_cover_earlier_and_same_turn_serials(self):
+        self.fixture(text='My Break X1. Serial Number: '+SERIAL)
+        first=self.data['turns'][0]
+        self.data['turns'].append({**first,'id':'m1','body':'Break X1. SN: '+SERIAL})
+        archive=mail_sync.store()
+        def reopen():
+            archive.save(self.data,{'reply_state':'pending','customer':'alex@example.com'},[])
+            return self.profile()
+        edited=self.save(reopen(),SECOND)
+        self.assertEqual(edited.status_code,200,edited.text)
+        self.data['turns'].append({**first,'id':'m2','body':'My Break X1 still fails.'})
+        followup=reopen()
+        profile=followup['profile']
+        self.assertEqual(profile['product_summary']['serial_number'],SECOND)
+        self.assertEqual(profile['product_summary_sources']['serial_number']['message_id'],'m1')
+        self.assertNotIn('serial_number',profile['ambiguous_fields'])
+        cleared=self.save(followup,'')
+        self.assertEqual(cleared.status_code,200,cleared.text)
+        self.data['turns'].append({**first,'id':'m3','body':'Any news on my Break X1?'})
+        profile=reopen()['profile']
+        self.assertNotIn('serial_number',profile['product_summary'])
+        self.assertNotIn('serial_number',profile['ambiguous_fields'])
+        self.assertEqual(profile['sources']['serial_number']['message_id'],'m2')
+
+    def test_intervening_serial_after_manual_decision_is_not_ignored(self):
+        models=['Break X1']
+        first={**self.data['turns'][0],'id':'m1','body':'My Break X1.'}
+        self.data['turns']=[first,{**first,'id':'m2','body':'Serial Number: '+SECOND},
+                            {**first,'id':'m3','body':'Any news?'}]
+        source=dict(method='manual',thread_id='t1',message_id='m1',inquiry_models=models)
+        inquiry=dict(models=models,latest_message_id='m3',topic_start_message_id='m1',sn_manual=True)
+        for value in (SERIAL,''):
+            with self.subTest(value=value):
+                profile={'fields':{'serial_number':value},'sources':{'serial_number':source}}
+                summary,ambiguous,sources=customer_inquiry.product_summary(
+                    self.data,'alex@example.com',inquiry,profile,feature_routes.store().mailbox,True)
+                self.assertEqual(summary['serial_number'],SECOND)
+                self.assertEqual(sources['serial_number']['message_id'],'m2')
+                self.assertNotIn('serial_number',ambiguous)
+
+    def test_after_reading_shares_archive_requirement_and_stops_on_change(self):
+        with patch.dict(os.environ,COMPANY_SN_LOOKUP_CONFIG='enabled',METABASE_SHIPMENT_CONFIG='enabled'), \
+                patch.object(devices,'mailboxes'), patch.object(mail_sync,'store') as archive, \
+                patch.object(devices,'lookup') as activation, patch('app.shipment_channel.lookup') as shipment:
+            for snapshot,reason in ((self.data,'changed'),(self.data,''),(None,'')):
+                with self.subTest(archived=snapshot is not None,reason=reason):
+                    archive.reset_mock()
+                    activation.reset_mock()
+                    shipment.reset_mock()
+                    archive.return_value.get.return_value=snapshot
+                    activation.return_value=devices.result('unavailable',reason)
+                    devices.after_reading(self.data)
+                    archive.return_value.get.assert_called_once_with('t1')
+                    activation.assert_called_once()
+                    self.assertIs(activation.call_args.kwargs['require_archived'],snapshot is not None)
+                    if reason=='changed':
+                        shipment.assert_not_called()
+                    else:
+                        shipment.assert_called_once_with(*activation.call_args.args,require_archived=snapshot is not None)
+
+    def test_deletion_between_activation_and_shipment_blocks_stale_lookup(self):
+        self.fixture(text='My Break X1. Serial Number: '+SERIAL)
+        self.profile()
+        config={'origin':'https://metabase.example.test','mailbox_ids':['default']}
+        def finish_activation(*args,**kwargs):
+            mail_sync.store().remove('t1')
+            return devices.result('not_found')
+        with patch.dict(os.environ,COMPANY_SN_LOOKUP_CONFIG='enabled',METABASE_SHIPMENT_CONFIG=json.dumps(config),
+                        METABASE_API_KEY='synthetic'), patch.object(devices,'mailboxes') as boxes, \
+                patch.object(devices,'lookup',side_effect=finish_activation) as activation, \
+                patch('app.shipment_channel.fetch') as fetch:
+            boxes.current.get.return_value.box={'id':'default','email':feature_routes.store().mailbox}
+            devices.after_reading(self.data)
+            activation.assert_called_once()
+            boxes.recheck.assert_called_once()
+            fetch.assert_not_called()
+
     def test_deleted_thread_during_lookup_releases_claim_and_rejects_stale_view(self):
         def server(request):
             mail_sync.store().remove('t1')
@@ -275,6 +352,25 @@ class DeviceLookup(unittest.TestCase):
             for deadline in (10,10.5):
                 self.assertEqual(devices.fetch(CONFIG,SERIAL,transport=transport,deadline=deadline),
                                  devices.result('error','timeout'))
+
+    def test_activation_stops_on_one_late_byte_and_rejects_encoded_body(self):
+        def drip():
+            yield b'{'
+            clock.monotonic.return_value=14
+            yield b' '
+            self.fail('activation read beyond deadline')
+        def server(request):
+            self.assertEqual(request.headers['Accept-Encoding'],'identity')
+            self.assertEqual(request.extensions['timeout'],httpx.Timeout(2).as_dict())
+            return response
+        with patch.object(devices,'time') as clock:
+            for encoding,reason in (('identity','timeout'),('gzip','unexpected_response')):
+                with self.subTest(encoding=encoding):
+                    clock.monotonic.return_value=10
+                    response=httpx.Response(200,headers={'Content-Encoding':encoding},content=drip())
+                    actual=devices.fetch_authorized(CONFIG,SERIAL,'synthetic',httpx.MockTransport(server),deadline=13)
+                    self.assertEqual(actual,devices.result('error',reason))
+                    self.assertTrue(response.is_closed)
 
     def test_new_service_credential_cannot_reuse_previous_authorization(self):
         def server(req):

@@ -57,15 +57,15 @@ def service_headers(client, origin, *, system, static_key='', deadline=None):
     if remaining <= 0:
         raise httpx.TimeoutException('deadline')
     with client.stream('POST', origin + path, json={'username': pair[0], 'password': pair[1]},
-                       timeout=max(0.1, min(3.0, remaining))) as response:
+                       headers={'Accept-Encoding': 'identity'}, timeout=max(0.1, min(3.0, remaining))) as response:
         if response.status_code == 429:
             raise LoginError('rate_limited')
         if response.status_code in (400, 401, 403):
             raise LoginError('permission_denied')
-        if response.status_code != 200:
+        if response.status_code != 200 or response.headers.get('content-encoding', 'identity').lower() != 'identity':
             raise LoginError('authentication_unavailable')
         body = bytearray()
-        chunks = (response.content,) if response.is_stream_consumed else response.iter_bytes(chunk_size=4096)
+        chunks = (response.content,) if response.is_stream_consumed else response.iter_raw()
         for chunk in chunks:
             if time.monotonic() > deadline:
                 raise httpx.TimeoutException('deadline')
@@ -82,12 +82,13 @@ def service_headers(client, origin, *, system, static_key='', deadline=None):
     try:
         yield headers
     finally:
-        logout_timeout = min(1.5, max(0.3, deadline - time.monotonic()))
-        try:
-            with client.stream('DELETE' if metabase else 'POST',
-                               origin + ('/api/session' if metabase else '/logout'),
-                               headers=headers, timeout=logout_timeout):
+        if time.monotonic() <= deadline + 1.0:
+            try:
+                with client.stream('DELETE' if metabase else 'POST',
+                                   origin + ('/api/session' if metabase else '/logout'),
+                                   headers={**headers, 'Accept-Encoding': 'identity'},
+                                   timeout=min(1.0, max(0.2, deadline - time.monotonic()))):
+                    pass
+            except httpx.HTTPError:
+                # Only this independently created session can be affected. Discard it locally.
                 pass
-        except httpx.HTTPError:
-            # Only this independently created session can be affected. Discard it locally.
-            pass

@@ -12,9 +12,14 @@ def observation(view, inquiry, profile, turns):
     if not turns or not mid or turns[-1].get('id') != mid:
         return None, False
     source = profile.get('sources', {}).get('serial_number', {})
-    if (inquiry.get('sn_manual') or 'serial_number' in profile.get('locked_fields', []) or
-            source.get('method') == 'manual' and source.get('thread_id') == view['thread_id']):
-        return None, False
+    manual = inquiry.get('sn_manual')
+    if manual is not False:
+        # Saving a manual SN always locks the field. Its source scopes that lock.
+        if (source.get('method') == 'manual' and source.get('thread_id') == view['thread_id']
+                and (source.get('message_id') == mid or not source.get('message_id'))):
+            return None, False
+        if not source and (manual is True or 'serial_number' in profile.get('locked_fields', [])):
+            return None, False
     turn = turns[-1]
     if presales_inquiry(turn):
         return None, False

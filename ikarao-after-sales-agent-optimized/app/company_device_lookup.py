@@ -146,7 +146,7 @@ def fetch_authorized(cfg,serial,secret,transport,*,detect_expiry=False,deadline=
     try:
         # No browser session, redirects, ambient proxy or HTTP client access log.
         request=httpx.Request('POST',cfg['url'],json=body,headers=headers,
-                              extensions={'timeout':httpx.Timeout(max(0.1,min(3.0,remaining))).as_dict()})
+                              extensions={'timeout':httpx.Timeout(max(0.1,min(2.0,remaining))).as_dict()})
         with (transport if transport is not None else httpx.HTTPTransport(trust_env=False,retries=0)) as connection:
             response=connection.handle_request(request)
             try:
@@ -241,7 +241,7 @@ def claim(store, key):
         return owner,None
 
 
-def lookup(store,view,email):
+def lookup(store,view,email,require_archived=None):
     try:cfg=configuration()
     except (KeyError,TypeError,ValueError):return result('unconfigured','invalid_configuration')
     if not cfg:return result('unconfigured')
@@ -251,10 +251,11 @@ def lookup(store,view,email):
     if cfg['environment']=='production':
         authorization=lookup_service_auth.cache_identity(authorization,'COMPANY_SN_PRODUCTION')
     if not authorization:return result('unconfigured','missing_service_authorization')
-    return scoped_lookup(store,view,email,cfg,authorization,'activation-only-scoped-v4',provider,result)
+    return scoped_lookup(store,view,email,cfg,authorization,'activation-only-scoped-v4',provider,result,
+                         require_archived=require_archived)
 
 
-def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result):
+def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result,require_archived=None):
     """Cache a narrow projection only for the current authorized device and message."""
     from app.mail_sync import store as mail_store
     bound=mailboxes.current.get()
@@ -262,7 +263,8 @@ def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_r
         return status_result('unavailable','mailbox_not_enabled')
     mailboxes.recheck()
     try:
-        require_archived=mail_store().get(view['thread_id']) is not None
+        if require_archived is None:
+            require_archived=mail_store().get(view['thread_id']) is not None
         mid,serial,reason=confirmed(store,view,email,require_archived=require_archived)
         if reason:return status_result('conflict' if reason=='serial_conflict' else 'unavailable',reason)
         credential_scope=hashlib.sha256(authorization.encode()).hexdigest()
@@ -304,14 +306,18 @@ def after_reading(view):
     if not mailboxes.current.get():return
     from app.customer_history import identity
     from app.feature_routes import store as feature_store
+    from app.mail_sync import store as mail_store
     s=feature_store()
     try:
         email=identity(view,s.mailbox)
+        had_archive=mail_store().get(view['thread_id']) is not None
         if os.getenv('COMPANY_SN_LOOKUP_CONFIG'):
-            lookup(s,view,email)
+            res=lookup(s,view,email,require_archived=had_archive)
+            if res.get('reason')=='changed':
+                return
         if os.getenv('METABASE_SHIPMENT_CONFIG'):
             from app.shipment_channel import lookup as shipment_lookup
-            shipment_lookup(s,view,email)
-    except HTTPException:
-        # The viewer may have logged out or lost mailbox access during OCR.
+            shipment_lookup(s,view,email,require_archived=had_archive)
+    except (HTTPException, sqlite3.Error):
+        # Access or the local archive may have become unavailable during OCR.
         return

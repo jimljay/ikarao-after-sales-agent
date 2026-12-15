@@ -366,6 +366,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     summary={'product':models[0] if len(models)==1 else ''};sources={'product':inquiry.get('source',{})}
     ambiguous=['product'] if len(models)>1 else []
     presales=bool(span and presales_inquiry(span[-1]))
+    prior_manual_sn=None
     for key in ('serial_number','channel','order_number','phone'):
         vals=list(dict.fromkeys(c['value'] for c in candidates if c['field']==key)) if key=='phone' or not presales and len(models)<2 else []
         if key=='phone':
@@ -395,11 +396,17 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
             if source.get('inquiry_models')!=models:
                 continue
             if key=='serial_number':
-                # Check all scoped candidates, including those filtered out of vals above.
-                manual_key=registry_key(manual_value)
-                if inquiry.get('sn_conflict') or any(
-                        c['field']==key and not sn_device.prefix_only(c['value'])
-                        and registry_key(c['value'])!=manual_key for c in candidates):
+                if inquiry.get('sn_manual') is False or inquiry.get('sn_conflict'):
+                    continue
+                # A correction or clear already accounts for evidence through its own turn.
+                manual_idx=next((i for i,t in enumerate(turns) if t.get('id')==source.get('message_id')),-1)
+                subsequent_ids=({t.get('id') for t in turns[manual_idx+1:]} if manual_idx>=0
+                                else ({turns[-1].get('id')} if turns else set()))
+                prior_manual_sn=registry_key(manual_value) or None
+                if any(c['field']==key and c.get('message_id') in subsequent_ids
+                       and not sn_device.prefix_only(c['value'])
+                       and (manual_value=='' or registry_key(c['value'])!=prior_manual_sn)
+                       for c in candidates):
                     continue
         summary[key]=manual_value
         sources[key]=source
@@ -412,7 +419,13 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
             from app.attachment_sn_verification import observation
             photo, conflict = observation(view,inquiry,profile,turns)
             prior = summary.get('serial_number')
-            if conflict or (photo and prior and registry_key(prior) != registry_key(photo['value'])):
+            # A later photo can also be an OCR candidate. Compare it to the staff
+            # decision even if that candidate displaced the manual value or clear.
+            if photo:
+                photo_key=registry_key(photo['value'])
+                if (prior and registry_key(prior)!=photo_key) or (prior_manual_sn is not None and prior_manual_sn!=photo_key):
+                    conflict=True
+            if conflict:
                 summary.pop('serial_number',None)
                 sources.pop('serial_number',None)
                 ambiguous.append('serial_number')

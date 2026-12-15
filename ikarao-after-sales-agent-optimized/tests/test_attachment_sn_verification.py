@@ -4,6 +4,7 @@ import os
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -13,6 +14,8 @@ from app import company_device_lookup as devices, document_reading as docs, feat
 from app.customer_inquiry import read
 
 SN='GDS2b24990200123'
+MANUAL_SN='GDS2b24990200234'
+PHOTO_SN='GDS2b24990200345'
 
 
 class VerifySerial(unittest.TestCase):
@@ -37,9 +40,84 @@ class VerifySerial(unittest.TestCase):
 
     def picture(self, serial=SN, **extra):
         meta=self.fixture(text='Here is the requested photo from my Shell S2.')
+        self.save_reading(meta,serial,**extra)
+
+    def save_reading(self, meta, serial, **extra):
         row=image_evidence.local(dict(**meta,kind='image',thread_id='t1',status='read',engine='tesseract',
                                       text='SN: '+serial,confidence=None,image_engine=docs.IMAGE_ENGINE))
         mail_sync.store().save_message_reading('t1',docs.ENGINE,{**row,**extra})
+
+    def manual_followup(self, *, clear=False, swap=False, photo=True):
+        archive=mail_sync.store()
+        state={'reply_state':'pending','customer':'alex@example.com'}
+        first=self.data['turns'][0]
+        first.update(id='m1',body='My Shell S2 stopped working. Serial Number: '+SN,attachments=[])
+        archive.save(self.data,state,[])
+        current=self.profile()
+        self.assertEqual(current['profile']['product_summary']['serial_number'],SN)
+        for value in ([MANUAL_SN,''] if clear else [MANUAL_SN]):
+            saved=self.client.put('/review/threads/t1/customer-profile',headers=test_api.HEADERS,json={
+                'email':current['email'],'fields':{'serial_number':value},'purchases':[],'confirmed':True,
+                'revision':current['profile']['revision'],'inquiry_revision':current['inquiry']['revision']})
+            self.assertEqual(saved.status_code,200,saved.text)
+            current=self.profile()
+            self.assertEqual(current['profile']['product_summary'].get('serial_number',''),value)
+            self.assertEqual(current['profile']['sources']['serial_number']['message_id'],'m1')
+
+        label=dict(filename='label.png',mime_type='image/png')
+        body='换个设备，还是 Shell S2。' if swap else 'My Shell S2 still fails.'
+        self.data['turns'].append({**first,'id':'m2','body':body,'attachments':[label] if photo else []})
+        archive.save(self.data,state,[])
+        if photo:
+            self.save_reading(dict(label,message_id='m2',index=0),PHOTO_SN)
+        if swap:
+            # The shared fixture selects every fact, including the previous device's SN.
+            async def resolve_swap(*,user_prompt,**kwargs):
+                facts=json.loads(user_prompt)['facts']
+                return SimpleNamespace(raw_text=json.dumps({
+                    'models':[{'name':'Shell S2','message_id':'m2'}],
+                    'issue':'Different Shell S2','reason':'Customer explicitly switched devices in m2.',
+                    'fact_ids':[key for key,(mid,_,_) in facts.items() if mid=='m2']}))
+
+            provider=SimpleNamespace(generate_with_tools=resolve_swap)
+            with patch('app.inquiry_resolution.build_llm_provider',return_value=provider):
+                result=self.profile()
+            self.assertEqual(result['inquiry']['resolution_status'],'resolved')
+        else:
+            result=self.profile()
+        self.assertEqual(result['inquiry']['latest_message_id'],'m2')
+        self.assertIs(result['inquiry']['sn_manual'],not swap)
+        if not swap:
+            self.assertEqual(result['inquiry']['models'],current['profile']['sources']['serial_number']['inquiry_models'])
+        if swap:
+            self.assertIn('serial_number',result['profile']['product_summary'],
+                          (result['inquiry'],result['profile']['ambiguous_fields'],result['image_evidence']))
+        return result['profile']
+
+    def test_text_followup_preserves_manual_correction_over_historical_serial(self):
+        profile=self.manual_followup(photo=False)
+        self.assertEqual(profile['product_summary']['serial_number'],MANUAL_SN)
+        self.assertNotIn('serial_number',profile['ambiguous_fields'])
+        source=profile['product_summary_sources']['serial_number']
+        self.assertEqual((source['method'],source['message_id']),('manual','m1'))
+
+    def test_same_model_followup_photo_conflicts_with_manual_serial(self):
+        profile=self.manual_followup()
+        self.assertIn('serial_number',profile['ambiguous_fields'])
+        self.assertNotIn('serial_number',profile['product_summary'])
+        self.assertNotIn('serial_number',profile['product_summary_sources'])
+
+    def assert_followup_photo(self, profile):
+        self.assertEqual(profile['product_summary']['serial_number'],PHOTO_SN)
+        self.assertNotIn('serial_number',profile['ambiguous_fields'])
+        source=profile['product_summary_sources']['serial_number']
+        self.assertEqual((source['method'],source['message_id']),('attachment_format','m2'))
+
+    def test_device_swap_accepts_new_photo_despite_manual_serial(self):
+        self.assert_followup_photo(self.manual_followup(swap=True))
+
+    def test_manual_clear_does_not_conflict_with_later_photo(self):
+        self.assert_followup_photo(self.manual_followup(clear=True))
 
     @staticmethod
     def page(rows):
