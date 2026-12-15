@@ -1948,7 +1948,7 @@ function resetCustomer(){
 function sourceText(source={}){
   const stamp=typeof source.date==='number'?date(source.date):source.date||'';
   const snOrigin={customer_mail:'客户来信',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',manual:'人工修改',selected_fact:'相关会话资料'}[source.evidence_method];
-  const methods={sn_prefix:snOrigin||'本次会话资料',llm_inquiry:'AI 识别本次咨询',customer_attachment_context:'客户提供的附件',manual_inquiry:'客服更正',current_customer_message:'本次客户来信',same_conversation_customer_context:'本次会话较早来信',manual:'人工修改',lingxing_readonly:'领星核对',metabase_shipment:'出货报表 · SN 精确匹配',customer_mail:'客户自述',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',forwarded_receipt:'客户提供的转发凭证'};
+  const methods={sn_prefix:snOrigin||'本次会话资料',llm_inquiry:'AI 识别本次咨询',customer_attachment_context:'客户提供的附件',manual_inquiry:'客服更正',current_customer_message:'本次客户来信',same_conversation_customer_context:'本次会话较早来信',manual:'人工修改',attachment_format:'客户附件 · 完整 SN 读数',lingxing_readonly:'领星核对',metabase_shipment:'出货报表 · SN 精确匹配',customer_mail:'客户自述',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',forwarded_receipt:'客户提供的转发凭证'};
   return [methods[source.method]||(source.attachment?'客户凭证 / OCR':'邮件线索'),['manual','manual_inquiry'].includes(source.method)?source.actor||'':'',stamp,source.message_id&&source.method!=='lingxing_readonly'?'邮件 '+source.message_id:'',source.attachment||''].filter(Boolean).join(' · ');
 }
 function fieldSourceBadge(source){return source?'<small class="customer-origin">'+esc(sourceText(source))+'</small>':''}
@@ -2004,6 +2004,10 @@ function conversationValues(){
         values.channel=summary.channel;
       continue;
     }
+    if(source.method==='attachment_format'){
+      if(key==='serial_number'&&!serialState().conflict&&attachmentSerialMatches(source,summary[key]))values[key]=source.value;
+      continue;
+    }
     if(source.image_method&&(!['ocr','barcode'].includes(source.image_method)||
       (source.index==null?source.message_id!==latestMessageId(selected):!customerImage(source))))continue;
     if(key==='serial_number'&&source.method!=='manual'&&(serialState().conflict||uncertainSerial(source)))continue;
@@ -2055,8 +2059,9 @@ function syncActivation(serial){
   const lookup=customerData?.activation,mid=latestMessageId(selected);
   if(!lookup||!customerTurnKey||inquiryViewKey(selected)!==customerTurnKey)return clearActivation();
   let state=lookup.status;
-  if((lookup.message_id&&lookup.message_id!==mid)||(lookup.serial_number&&lookup.serial_number!==serial)||
-      (['found','not_found'].includes(state)&&(lookup.message_id!==mid||lookup.serial_number!==serial)))state='changed';
+  const boundSerial=!!serial&&serial===lookup.serial_number;
+  if((lookup.message_id&&lookup.message_id!==mid)||(lookup.serial_number&&!boundSerial)||
+     (['found','not_found'].includes(state)&&(lookup.message_id!==mid||!boundSerial)))state='changed';
   else if(['found','not_found'].includes(state)&&!Object.hasOwn(activationEnvironments,lookup.environment))state='changed';
   else if(lookup.reason==='changed')state='changed';
   else if(lookup.reason==='serial_conflict')state='serial_conflict';
@@ -2150,12 +2155,26 @@ const imageWarnings={
 const fileKey=row=>JSON.stringify([row.message_id,row.index]);
 const hasFileKey=row=>!!row.message_id&&Number.isInteger(row.index)&&row.index>=0;
 const imageRows=value=>Array.isArray(value)?value.filter(r=>r&&typeof r==='object'):[];
-function customerImage(row){
-  if(!row.message_id||!Number.isInteger(row.index)||row.index<0||row.thread_id&&row.thread_id!==customerThread)return false;
+function customerImageTurn(row){
+  if(!hasFileKey(row)||row.thread_id&&row.thread_id!==customerThread)return null;
   const turn=selected?.turns?.find(t=>t.id===row.message_id);
-  if(!turn||turn.is_support||turn.role==='support'||turn.profile_eligible===false||!turn.attachments?.[row.index])return false;
+  if(!turn||turn.is_support||turn.role==='support'||turn.profile_eligible===false||!turn.attachments?.[row.index])return null;
+  return turn;
+}
+function customerImage(row){
+  const turn=customerImageTurn(row);
+  if(!turn)return false;
   const sender=viewEmail({turns:[turn]});
   return sender?sender===customerData.email?.toLowerCase():!turn.sender&&!turn.from&&row.message_id===latestMessageId(selected);
+}
+function attachmentSerialMatches(source,value){
+  if(source.reading_status!=='read'||source.value!==value||
+     source.message_id!==latestMessageId(selected))return false;
+  const turn=customerImageTurn(source);
+  if(!turn||turn.is_draft||turn.role==='draft')return false;
+  const file=turn.attachments[source.index],sender=viewEmail({turns:[turn]});
+  return imageFile(file)&&!!source.attachment&&file.filename===source.attachment&&!!sender&&
+    (sender===customerData.email?.toLowerCase()||matchesFormProfile(selected,customerData,source.message_id));
 }
 function timedOutReading(row){
   return /timeout|timed out|超时/i.test([row?.error,row?.limitations].filter(v=>typeof v==='string').join(' '));
@@ -2472,7 +2491,11 @@ async function loadCustomer(view,force=false){
   const viewKey=inquiryViewKey(view);
   if(!force&&viewKey&&viewKey===customerTurnKey&&(customerData||customerReading)){
     observePhotos(view);renderImageEvidence();
-    if(customerData&&conversationValues().serial_number)reflectSerialReading(customerData.profile.product_summary_sources.serial_number);
+    const source=customerData?.profile.product_summary_sources?.serial_number;
+    if(source?.method==='attachment_format'&&!customerEditing&&!customerSaving){
+      // The list snapshot and the loaded message can have different attachment metadata.
+      renderCompactProduct();renderCandidates();
+    }else if(customerData&&conversationValues().serial_number)reflectSerialReading(source);
     return;
   }
   const reload=force&&customerData&&viewKey&&customerTurnKey===viewKey;
@@ -2541,7 +2564,7 @@ function reflectSerialReading(source){
   for(const old of document.querySelectorAll('#thread-messages [data-sn-reminder]')){
     old.textContent=unusedPhotoLabel;delete old.dataset.snReminder;
   }
-  if(source?.method!=='attachment_ocr'||(!source.attachment&&!Number.isInteger(source.index))||!source.message_id)return;
+  if(!['attachment_ocr','attachment_format'].includes(source?.method)||(!source.attachment&&!Number.isInteger(source.index))||!source.message_id)return;
   const files=Array.from(document.querySelectorAll('#thread-messages [data-file]')).filter(
     btn=>btn.dataset.message===source.message_id&&(Number.isInteger(source.index)?Number(btn.dataset.file)===source.index:btn.textContent===source.attachment));
   if(files.length!==1)return;

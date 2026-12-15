@@ -595,13 +595,22 @@ async def customer(thread_id:str):
     from app import shipment_channel
     activation,shipment=await asyncio.gather(asyncio.to_thread(lookup,store(),view,email),
         asyncio.to_thread(shipment_channel.lookup,store(),view,email))
-    if shipment.get('status')=='found':
-        # Staff can change or explicitly clear the channel while the report is running.
-        fresh_profile=store().customer(email)
-        if fresh_profile['revision']!=profile['revision']:
-            profile=fresh_profile
-            profile['product_summary'],profile['ambiguous_fields'],profile['product_summary_sources']=product_summary(view,email,inquiry,profile,store().mailbox,True)
-            profile['summary_scope']='current_inquiry'
+    if activation.get('reason')=='changed':
+        # A slow lookup must not revive a prior message or a concurrently cleared field.
+        updated,current_email=await customer_view(thread_id,include_readings=False)
+        latest_now=scoped_view(updated,current_email,store().mailbox).get('turns') or []
+        if current_email!=email or not latest_now or latest_now[-1].get('id')!=inquiry.get('latest_message_id'):
+            raise HTTPException(409, detail='来信已变化，请重新打开本工单。')
+        view=updated
+        from app.document_reading import ENGINE
+        view={**view,'attachment_readings':mail_store().message_readings(thread_id,ENGINE)}
+        from app.customer_inquiry import ensure
+        inquiry=ensure(store(),view,email)
+    fresh_profile=store().customer(email)
+    if fresh_profile['revision']!=profile['revision'] or activation.get('reason')=='changed':
+        profile=fresh_profile
+        profile['product_summary'],profile['ambiguous_fields'],profile['product_summary_sources']=product_summary(view,email,inquiry,profile,store().mailbox,True)
+        profile['summary_scope']='current_inquiry'
     if shipment.get('serial_number') and (shipment['serial_number']!=profile['product_summary'].get('serial_number')
             or shipment.get('message_id')!=inquiry.get('latest_message_id')):
         shipment=shipment_channel.result('unavailable','changed')

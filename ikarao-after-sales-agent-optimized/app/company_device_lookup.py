@@ -11,7 +11,7 @@ from datetime import date, datetime
 import httpx
 from fastapi import HTTPException
 
-from app import mailboxes, lookup_service_auth
+from app import mailboxes, lookup_service_auth, sn_device
 
 # These endpoints were observed independently on each site's normal device search.
 PRODUCTION_URL='https://admin-api.ikarao.com/sysDevice/list'
@@ -48,6 +48,13 @@ def configuration():
     return cfg
 
 
+def registry_key(serial):
+    # Only this official encoding has verified case-insensitive semantics.
+    if re.fullmatch(sn_device.PREFIX + r'[A-Z][0-9]{4,46}', serial, re.I | re.ASCII):
+        return serial.lower()
+    return serial
+
+
 def extract(payload, serial, *, official=False):
     """Use only the exact device code and actAt. Upstream rows may contain private data."""
     data=payload['data']
@@ -59,21 +66,21 @@ def extract(payload, serial, *, official=False):
         return result('error','unexpected_response')
     # The official list can return a registered family code with a different
     # letter case. Match the entire encoded SN, including every suffix digit.
-    from app.sn_device import PREFIX
-    encoded = official and re.fullmatch(PREFIX + r'[A-Z][0-9]{4,46}', serial, re.I | re.ASCII)
+    key=registry_key(serial) if official else serial
     exact=[]
     for row in rows:
         if not isinstance(row,dict) or not isinstance(row.get('sn'),str) or not row['sn']:
             return result('error','unexpected_response')
         registered = row['sn']
-        if registered == serial or (encoded and registered.isascii() and registered.lower()==serial.lower()):
+        if (registry_key(registered) if official else registered)==key:
             exact.append(row)
     if len(exact)>1:return result('conflict','multiple_matches')
     if total!=len(rows):return result('error','incomplete_response')
     if not exact:return result('not_found')
-    stamp=exact[0]['actAt']
+    stamp=exact[0].get('actAt')
     if stamp is None or stamp=='':return result('found','missing_activation_time')
-    if not valid_time(stamp):return result('error','unexpected_response')
+    if not valid_time(stamp):
+        return result('error','unexpected_response')
     return result('found',first_activated_at=stamp)
 
 
@@ -179,17 +186,29 @@ def confirmed(store, view, email):
     mid=inquiry.get('latest_message_id','')
     from app.customer_profiles import scoped_view
     turns=scoped_view(current,email,store.mailbox)['turns']
-    if not mid or not turns or turns[-1].get('id')!=mid:return '', '', 'changed'
+    if not turns:return '', '', 'changed'
+    latest=turns[-1].get('id')
+    request_turns=scoped_view(view,email,store.mailbox)['turns']
+    if not latest or not request_turns or request_turns[-1].get('id')!=latest:return '', '', 'changed'
     rows=archive.message_readings(tid,ENGINE)
     current={**current,'attachment_readings':rows or view.get('attachment_readings',[])}
-    summary,ambiguous,sources=product_summary(current,email,inquiry,store.customer(email),store.mailbox,True)
+    if mid!=latest and any(
+            row.get('message_id')==latest and any(f.get('field')=='serial_number' for f in
+                (row.get('image_evidence') or {}).get('candidates',[])) for row in rows):
+        # A late OCR completion may precede the first profile GET. Use the current mirror only.
+        from app.customer_inquiry import ensure
+        inquiry=ensure(store,current,email)
+        mid=inquiry.get('latest_message_id','')
+    if mid!=latest:return '', '', 'changed'
+    profile=store.customer(email)
+    summary,ambiguous,sources=product_summary(current,email,inquiry,profile,store.mailbox,True)
     serial=summary.get('serial_number','')
     origin=sources.get('serial_number',{})
     manual=origin.get('method')=='manual'
     if 'serial_number' in ambiguous or (inquiry.get('sn_conflict') and not manual):return mid,'','serial_conflict'
     if not queryable_serial(serial):
         return mid,'','no_confirmed_serial'
-    if origin.get('method') not in {'manual','customer_subject','customer_mail','attachment_ocr','forwarded_receipt'}:
+    if origin.get('method') not in {'manual','customer_subject','customer_mail','attachment_ocr','forwarded_receipt','attachment_format'}:
         return mid,'','no_confirmed_serial'
     if origin['method']=='attachment_ocr' and origin.get('reading_reliability') not in {'text','high_confidence_ocr'}:
         return mid,'','no_confirmed_serial'

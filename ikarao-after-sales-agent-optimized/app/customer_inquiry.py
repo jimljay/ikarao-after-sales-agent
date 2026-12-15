@@ -260,6 +260,10 @@ def manual_value(current,models,actor):
     return sn_device.apply(value,value.get('sn_hints',[]))
 
 
+def presales_inquiry(turn):
+    return bool(re.search(r'(?i)\b(?:compar\w*|vs\.?|versus|consider\w*|looking to buy|interested in|which (?:one|model) (?:should|would) (?:I|we) buy|before (?:I )?buy)\b|售前|想买|对比|比较|考虑买',clean(turn.get('body',''))))
+
+
 def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     """Compact facts belong to the consultation, not any past order's device."""
     from app.workbench_features import extract_candidates
@@ -360,7 +364,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     models=inquiry.get('models',[])
     summary={'product':models[0] if len(models)==1 else ''};sources={'product':inquiry.get('source',{})}
     ambiguous=['product'] if len(models)>1 else []
-    presales=bool(re.search(r'(?i)\b(?:compar\w*|vs\.?|versus|consider\w*|looking to buy|interested in|which (?:one|model) (?:should|would) (?:I|we) buy|before (?:I )?buy)\b|售前|想买|对比|比较|考虑买',clean(span[-1].get('body','')) if span else ''))
+    presales=bool(span and presales_inquiry(span[-1]))
     for key in ('serial_number','channel','order_number','phone'):
         vals=list(dict.fromkeys(c['value'] for c in candidates if c['field']==key)) if key=='phone' or not presales and len(models)<2 else []
         if key=='phone':
@@ -390,4 +394,16 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     if not presales:
         from app.image_evidence import supplement
         supplement(view,inquiry,profile,summary,ambiguous,sources)
+        if 'serial_number' not in ambiguous:
+            from app.attachment_sn_verification import observation
+            from app.company_device_lookup import registry_key
+            photo, conflict = observation(view,inquiry,profile,turns)
+            prior = summary.get('serial_number')
+            if conflict or (photo and prior and registry_key(prior) != registry_key(photo['value'])):
+                summary.pop('serial_number',None)
+                sources.pop('serial_number',None)
+                ambiguous.append('serial_number')
+            elif photo and not prior:
+                summary['serial_number'] = photo['value']
+                sources['serial_number'] = photo
     return (summary,ambiguous,{k:v for k,v in sources.items() if k in summary}) if with_sources else (summary,ambiguous)

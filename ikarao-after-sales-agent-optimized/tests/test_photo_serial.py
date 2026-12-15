@@ -94,7 +94,7 @@ class SerialPhoto(unittest.TestCase):
         self.assertEqual(source['reading_reliability'],'high_confidence_ocr')
         self.gmail.read_review_thread.assert_not_called()
 
-    def test_review_only_uncertain_and_multiple_or_other_device_serials(self):
+    def test_complete_photo_serial_ignores_score_but_not_conflicts_or_missing_suffix(self):
         for i,(text,confidence,ambiguous) in enumerate([
             ('SN: BKX012608010345',None,False),('SN: BKX012608010345',.46,False),
             ('SN: BKX01',.99,False),('SN: GDS22608010345',.99,True),
@@ -104,10 +104,12 @@ class SerialPhoto(unittest.TestCase):
             mail_sync.store().save_message_reading(tid,docs.ENGINE,{**file,'text':text,'status':'read',
                 'confidence':confidence,'engine':'tesseract','image_engine':docs.IMAGE_ENGINE})
             value=self.profile(tid)
-            self.assertNotIn('serial_number',value['profile']['product_summary'],text)
-            if confidence is None or confidence<.85:
-                self.assertEqual(value['profile']['product_summary_sources']['serial_number']['reading_reliability'],'needs_review')
+            if i < 2:
+                self.assertEqual(value['profile']['product_summary']['serial_number'],'BKX012608010345')
+                self.assertEqual(value['profile']['product_summary_sources']['serial_number']['method'],'attachment_format')
                 self.assertTrue(any(c['field']=='serial_number' for c in value['candidates']))
+            else:
+                self.assertNotIn('serial_number',value['profile']['product_summary'],text)
             if ambiguous:self.assertIn('serial_number',value['profile']['ambiguous_fields'])
         self.assertFalse(value['profile']['purchases'])
 

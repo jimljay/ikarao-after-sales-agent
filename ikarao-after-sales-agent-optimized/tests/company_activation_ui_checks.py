@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from unittest.mock import patch
 
 import httpx
-from app import document_reading, image_evidence, mail_sync
+from app import document_reading, feature_routes, image_evidence, mail_sync
 from browser_fixture import synthetic_page
 from test_api import HEADERS
 from test_company_device_lookup import DeviceLookup
@@ -23,7 +23,8 @@ SECOND='BKX1d25120800012'
 FILE={'filename':'Label.png','mime_type':'image/png'}
 
 
-def run(out):
+def run(out,reading='high'):
+    format_reading=reading!='high'
     assert not (ROOT/'.env').exists()
     html=(ROOT/'app/static/workbench.html').read_text().replace('/*__FEATURES__*/',(ROOT/'app/static/workbench_features.js').read_text())
     fixtures='\n'.join((ROOT/'tests'/f).read_text() for f in ['workbench_ui_fixture.js','fast_reply_ui_fixture.js'])
@@ -34,6 +35,7 @@ def run(out):
         st.callback(fx.doCleanups)
         st.callback(fx.tearDown)
         mode='found'; calls=[]; profiles=[]; hold=False; wrong_binding=False; wrong_report=False; missing_env=False; delayed=[]; errors=[]
+        wrong_proof={}
         def mock_company(req):
             assert req.method=='POST' and str(req.url)=='https://admin-api.ikarao.com/sysDevice/list'
             assert req.headers.get('Content-Type','').lower().replace(' ','')=='application/json;charset=utf-8'
@@ -74,6 +76,8 @@ def run(out):
         existing=dict(fx.data,thread_id='case03',latest_customer_message_id='message03',to='case03@example.test',
                       turns=[dict(id='message03',role='customer',sender='case03@example.test',body='Serial Number: '+third)])
         fx.gmail.read_review_thread.side_effect=lambda tid:existing if tid=='case03' else fx.data
+        for conversation in (fx.data, existing):
+            mail_sync.store().save(conversation,{'reply_state':'pending','customer':conversation['to']},[])
         pool=st.enter_context(ThreadPoolExecutor(1))
         page=st.enter_context(synthetic_page(out,viewport={'width':1500,'height':870}))
         page.set_default_timeout(7000);page.on('pageerror',lambda e:errors.append(str(e)))
@@ -86,6 +90,8 @@ def run(out):
             res=pool.submit(fx.client.request,r.request.method,path,headers=HEADERS,**args).result(timeout=8)
             assert res.status_code==200,res.text
             value=res.json();profiles.append(r.request.method)
+            if wrong_proof:
+                value['profile']['product_summary_sources']['serial_number'].update(wrong_proof)
             projection=value.get('activation',{})
             assert set(projection)<={'status','reason','first_activated_at','serial_number','message_id','environment'}
             projected=json.dumps(projection)
@@ -123,11 +129,52 @@ def run(out):
         calls.clear()
         select(TID);reason('请先核对');assert not calls
         loc('#editor').fill('My unsaved reply remains here.')
-        rr=image_evidence.local(dict(FILE,message_id=MID,index=0,kind='image',status='read',engine='ocr',confidence=.99,
+        rr=image_evidence.local(dict(FILE,message_id=MID,index=0,kind='image',status='read',engine='ocr',confidence={'high':.99,'low':.3,'unscored':None}[reading],
                                      text='Serial Number: '+FIRST,image_engine=document_reading.IMAGE_ENGINE))
+        if format_reading:mode='missing'
         mail_sync.store().save_message_reading(TID,document_reading.ENGINE,rr)
+        if format_reading:
+            reason('未匹配到')
+            serial=loc('.serial-field dd')
+            assert serial.inner_text()==FIRST and calls==[FIRST]
+            def recheck(next_mode):
+                nonlocal mode
+                mode=next_mode
+                # Expire only the simulated lookup in our isolated test database.
+                with feature_routes.store().db() as db:db.execute('DELETE FROM company_serial_cache')
+                page.evaluate("void document.querySelector('#customer-retry').onclick()")
+            for next_mode,label in [('denied','没有获得'),('error','未取得结果'),('conflict','不同记录'),('no_date','没有激活时间')]:
+                recheck(next_mode);reason(label)
+                assert serial.inner_text()==FIRST and loc('#editor').input_value()=='My unsaved reply remains here.'
+            with patch.dict(os.environ,COMPANY_SN_LOOKUP_CONFIG=''):
+                page.evaluate("document.querySelector('#customer-retry').onclick()")
+                reason('尚未连接')
+                assert serial.inner_text()==FIRST
+            calls.clear();recheck('found')
         summary('2026-11-18 14:32:06');assert calls==[FIRST]
-        channel('亚马逊')
+        if not format_reading:channel('亚马逊')
+        if format_reading:
+            assert serial.inner_text()==FIRST and '客户附件 · 完整 SN 读数' in loc('#customer-candidates').text_content()
+            loc('#customer-edit').click();assert loc('#customer-serial_number').input_value()==FIRST
+            loc('#customer-edit-cancel').click()
+            for change in [{'message_id':'another'}, {'thread_id':'another'}, {'index':1},
+                           {'attachment':'different.png'}, {'value':'another'}, {'method':'unknown'}, {'reading_status':'failed'}]:
+                wrong_proof=change
+                page.evaluate("document.querySelector('#customer-retry').onclick()")
+                assert serial.inner_text()=='—' and field.inner_text()=='—',change
+            wrong_proof={}
+            page.evaluate("document.querySelector('#customer-retry').onclick()")
+            summary('2026-11-18 14:32:06')
+            values=page.evaluate('''()=>{
+              const turn=selected.turns.find(t=>t.id===selected.latest_customer_message_id);
+              const sender=turn.sender;
+              try{
+                turn.sender='another@example.test';showThread(selected);
+                return document.querySelector('.serial-field dd').innerText;
+              }finally{turn.sender=sender;showThread(selected)}
+            }''')
+            assert values=='—' and serial.inner_text()==FIRST and loc('#editor').input_value()=='My unsaved reply remains here.'
+            print('PASS current attachment SN remains visible and editable across missing, denied, error, conflicting records, missing activation time and unconfigured service',flush=True)
         assert field.locator('..').locator('dt').inner_text()=='激活时间'
         assert field.is_visible() and 'Private street' not in page.locator('body').text_content()
         styles=page.evaluate("""()=>[document.querySelector('#activation-time'),document.querySelector('.device-purchase > div:last-child dd')].map(el=>{
@@ -207,5 +254,5 @@ def run(out):
         print('PASS late prior response cannot populate a different message',flush=True)
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True);out=p.parse_args().output
-    out.mkdir(parents=True,exist_ok=True);run(out)
+    p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True);p.add_argument('--attachment-reading',choices=['high','low','unscored'],default='high');args=p.parse_args();out=args.output
+    out.mkdir(parents=True,exist_ok=True);run(out,args.attachment_reading)
