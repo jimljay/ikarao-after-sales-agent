@@ -138,11 +138,16 @@ def serial_subject(view,turn,mailbox,email,turns=None):
     # A reply may introduce a new serial even when the mail client keeps "Re:".
     pre_swap_subjects = set()
     pre_swap_sns = set()
-    for prior in turns[:swap_idx + 1]:
+    for prior in turns[:swap_idx]:
         title = message_subject(view, prior, mailbox, email)
         pre_swap_subjects.add(_normalized_subject(title))
         pre_swap_sns.update(_serial_keys(title))
         pre_swap_sns.update(_serial_keys(clean(prior.get('body', ''))))
+    if swap_idx == 0:
+        # With no earlier history, only the first title may have carried over.
+        title = message_subject(view, turns[0], mailbox, email)
+        pre_swap_subjects.add(_normalized_subject(title))
+        pre_swap_sns.update(_serial_keys(title))
     subject_sns = _serial_keys(subject)
     if _normalized_subject(subject) in pre_swap_subjects or (subject_sns and subject_sns <= pre_swap_sns):
         return ''

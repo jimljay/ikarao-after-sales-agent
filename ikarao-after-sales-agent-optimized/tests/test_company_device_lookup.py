@@ -201,6 +201,30 @@ class DeviceLookup(unittest.TestCase):
                     self.assertEqual(sources['serial_number']['message_id'],'m3')
 
     def test_third_turn_reply_after_swap_only_uses_new_subject_serial(self):
+        self._check_swap_replies([
+            (SERIAL,'这是另一台 Break X1',SERIAL,None),
+            (SERIAL,'这是另一台 Break X1',SECOND,SECOND),
+        ])
+
+    def test_swap_turn_serial_is_not_pre_swap_evidence(self):
+        swap='这是另一台 Break X1。'
+        self._check_swap_replies([
+            (SERIAL,swap+'SN: '+SECOND,SECOND,SECOND),
+            (SECOND,swap,SECOND,SECOND),
+            (SERIAL,swap,SERIAL,None),
+        ])
+
+        # With no earlier turn, only the swap title can be a carried-over title.
+        mailbox=feature_routes.store().mailbox
+        email='alex@example.com'
+        for serial,expected in ((SERIAL,''),(SECOND,'Re: SN: '+SECOND)):
+            with self.subTest(first_turn_swap=True,serial=serial):
+                turns=[dict(id='m1',sender=email,subject='SN: '+SERIAL,body=swap+'SN: '+SECOND),
+                       dict(id='m2',sender=email,subject='Re: SN: '+serial,body='Any news?')]
+                self.assertEqual(customer_inquiry.serial_subject(
+                    {'turns':turns},turns[-1],mailbox,email,turns=turns),expected)
+
+    def _check_swap_replies(self,cases):
         store=feature_routes.store()
         email='alex@example.com'
         settings=SimpleNamespace(llm_api_key='mock',llm_provider='mock',llm_model='mock')
@@ -212,13 +236,13 @@ class DeviceLookup(unittest.TestCase):
                 'fact_ids':[key for key,(mid,field,_) in facts.items() if mid=='m3' and field=='serial_number'],
                 'issue':'Charging','reason':'The customer switched to the Break X1 in m2.'}))
 
-        for serial,expected in ((SERIAL,None),(SECOND,SECOND)):
-            with self.subTest(serial=serial):
+        for swap_serial,body,serial,expected in cases:
+            with self.subTest(swap_serial=swap_serial,body=body,serial=serial):
                 subject='Re: SN: '+serial
                 turns=[dict(id='m1',sender=email,subject='SN: '+SERIAL,body='It will not charge.'),
-                       dict(id='m2',sender=email,subject='Re: SN: '+SERIAL,body='这是另一台 Break X1'),
+                       dict(id='m2',sender=email,subject='Re: SN: '+swap_serial,body=body),
                        dict(id='m3',sender=email,subject=subject,body='Any news?')]
-                view={'thread_id':'swap-'+serial,'turns':turns}
+                view={'thread_id':'swap-'+swap_serial+'-'+serial,'turns':turns}
                 self.assertEqual(customer_inquiry.serial_subject(
                     view,turns[-1],store.mailbox,email,turns=turns),subject if expected else '')
                 inquiry=customer_inquiry.ensure(store,view,email)
