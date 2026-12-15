@@ -5,7 +5,61 @@ import stat
 import time
 from contextlib import contextmanager
 
+import httpcore
 import httpx
+
+
+def _bounded_timeout(deadline, timeout, error):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise error('deadline')
+    return remaining if timeout is None else min(timeout, remaining)
+
+
+class _DeadlineStream(httpcore.NetworkStream):
+    """Share one budget across all reads, including partial HTTP headers."""
+
+    def __init__(self, inner, deadline):
+        self._inner = inner
+        self._deadline = deadline
+
+    def read(self, max_bytes, timeout=None):
+        timeout = _bounded_timeout(self._deadline, timeout, httpcore.ReadTimeout)
+        return self._inner.read(max_bytes, timeout=timeout)
+
+    def write(self, buffer, timeout=None):
+        timeout = _bounded_timeout(self._deadline, timeout, httpcore.WriteTimeout)
+        return self._inner.write(buffer, timeout=timeout)
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        timeout = _bounded_timeout(self._deadline, timeout, httpcore.ConnectTimeout)
+        stream = self._inner.start_tls(ssl_context, server_hostname=server_hostname, timeout=timeout)
+        return _DeadlineStream(stream, self._deadline)
+
+    def close(self):
+        self._inner.close()
+
+    def get_extra_info(self, info):
+        return self._inner.get_extra_info(info)
+
+
+class _DeadlineBackend(httpcore.SyncBackend):
+    def __init__(self, deadline):
+        self._deadline = deadline
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        timeout = _bounded_timeout(self._deadline, timeout, httpcore.ConnectTimeout)
+        stream = super().connect_tcp(host, port, timeout=timeout, local_address=local_address,
+                                     socket_options=socket_options)
+        return _DeadlineStream(stream, self._deadline)
+
+
+def deadline_transport(deadline):
+    transport = httpx.HTTPTransport(trust_env=False, retries=0)
+    # httpx 0.28 / httpcore 1.0 expose the sync backend only through the pool.
+    if hasattr(transport, '_pool'):
+        transport._pool._network_backend = _DeadlineBackend(deadline)
+    return transport
 
 
 class LoginError(Exception):

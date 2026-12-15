@@ -64,7 +64,8 @@ def fetch(cfg, serial, *, deadline=None):
         'source-table': 'card__210', 'fields': [sn, channel],
         'filter': ['and', ['=', sn, serial], ['not-empty', channel]], 'limit': MAX_ROWS + 1}}
     try:
-        with httpx.Client(trust_env=False, timeout=3, follow_redirects=False) as client:
+        with httpx.Client(trust_env=False, timeout=3, follow_redirects=False,
+                          transport=lookup_service_auth.deadline_transport(deadline + 1.0)) as client:
             with lookup_service_auth.service_headers(client,cfg['origin'],system='metabase',
                     static_key=os.getenv('METABASE_API_KEY',''), deadline=deadline) as auth:
                 remaining = deadline - time.monotonic()

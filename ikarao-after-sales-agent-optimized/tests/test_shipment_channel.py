@@ -2,8 +2,9 @@
 import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import httpcore
 import httpx
 import test_api
 import test_workbench
@@ -106,9 +107,62 @@ class LookupDeadlines(unittest.TestCase):
 
     def mock_transport(self, server):
         transport = httpx.MockTransport(server)
-        client = httpx.Client
-        self.enterContext(patch.object(httpx, 'Client', side_effect=lambda **kw: client(transport=transport, **kw)))
+        self.enterContext(patch.object(httpx, 'HTTPTransport', return_value=transport))
         return transport
+
+    def test_partial_headers_cannot_restart_socket_budget_after_tls(self):
+        config = {'environment': 'production', 'url': devices.PRODUCTION_URL}
+        for fetch, cfg, key, expected in (
+                (devices.fetch, config, 'static', [2, 1]),
+                (devices.fetch, config, '', [2, 2, 1]),
+                (shipment.fetch, CONFIG, '', [2, 2, 1])):
+            with self.subTest(url=cfg, static=bool(key)):
+                self.clock.monotonic.return_value = 10
+                tcp = Mock(spec=httpcore.NetworkStream)
+                tls = tcp.start_tls.return_value
+                tls.get_extra_info.return_value = None
+                timeouts = []
+                def drip(max_bytes, timeout):
+                    timeouts.append(timeout)
+                    self.assertLessEqual(len(timeouts), len(expected))
+                    self.clock.monotonic.return_value += 1
+                    return b'HTTP/1.1 200 OK\r\nX-Slow: ' if len(timeouts) == 1 else b'x'
+                tls.read.side_effect = drip
+                # Exercise the real httpx transport, pool and HTTP/1.1 parser offline.
+                with patch.dict(os.environ, COMPANY_SN_PRODUCTION_AUTHORIZATION=key), \
+                        patch.object(httpcore.SyncBackend, 'connect_tcp', return_value=tcp):
+                    self.assertEqual(fetch(cfg, SERIAL, deadline=12)['reason'], 'timeout')
+                self.assertEqual(timeouts, expected)
+                tls.close.assert_called_once()
+
+    def test_deadline_clamps_tcp_tls_and_writes_and_preserves_shorter_timeouts(self):
+        backend = auth._DeadlineBackend(12)
+        tcp = Mock(spec=httpcore.NetworkStream)
+        tls = tcp.start_tls.return_value
+        with patch.object(httpcore.SyncBackend, 'connect_tcp', return_value=tcp) as connect:
+            stream = backend.connect_tcp('example.test', 443, timeout=9)
+            self.assertEqual(connect.call_args.kwargs['timeout'], 2)
+            self.clock.monotonic.return_value = 11
+            secure = stream.start_tls(None, server_hostname='example.test')
+            tcp.start_tls.assert_called_once_with(None, server_hostname='example.test', timeout=1)
+            secure.write(b'a', timeout=0.25)
+            tls.write.assert_called_once_with(b'a', timeout=0.25)
+            self.clock.monotonic.return_value = 11.5
+            secure.write(b'b')
+            tls.write.assert_called_with(b'b', timeout=0.5)
+            self.clock.monotonic.return_value = 12
+            with self.assertRaisesRegex(httpcore.WriteTimeout, 'deadline'):
+                secure.write(b'c')
+            with self.assertRaisesRegex(httpcore.ReadTimeout, 'deadline'):
+                secure.read(1)
+            with self.assertRaisesRegex(httpcore.ConnectTimeout, 'deadline'):
+                secure.start_tls(None)
+            with self.assertRaisesRegex(httpcore.ConnectTimeout, 'deadline'):
+                backend.connect_tcp('example.test', 443)
+            connect.assert_called_once()
+            self.assertEqual(tls.write.call_count, 2)
+            tls.read.assert_not_called()
+            tls.start_tls.assert_not_called()
 
     def test_shipment_deadline_during_login_before_dataset_and_during_body(self):
         def server(request):
@@ -194,8 +248,7 @@ class Shipment(unittest.TestCase):
                          METABASE_API_KEY='synthetic',COMPANY_SN_LOOKUP_CONFIG='')
         env.start()
         self.addCleanup(env.stop)
-        client = httpx.Client
-        factory = patch.object(httpx,'Client', side_effect=lambda **kw:client(transport=httpx.MockTransport(server),**kw))
+        factory = patch.object(httpx,'HTTPTransport', return_value=httpx.MockTransport(server))
         factory.start()
         self.addCleanup(factory.stop)
 
@@ -318,10 +371,9 @@ class Shipment(unittest.TestCase):
             if req.url.path=='/logout':
                 return httpx.Response(200,json={'code':200})
             return httpx.Response(200,json={'code':200,'data':{'records':[{'sn':SERIAL,'actAt':'2026-12-01'}],'total':1}})
-        client=httpx.Client
         with patch.dict(os.environ,COMPANY_SN_PRODUCTION_AUTHORIZATION='',COMPANY_SN_PRODUCTION_USERNAME='test-user',
-                        COMPANY_SN_PRODUCTION_PASSWORD='test-password'),patch.object(httpx,'Client',
-                        side_effect=lambda **kw:client(transport=httpx.MockTransport(server),**kw)):
+                        COMPANY_SN_PRODUCTION_PASSWORD='test-password'),patch.object(httpx,'HTTPTransport',
+                        side_effect=AssertionError('injected mock transport was ignored')):
             config={'environment':'production','url':devices.PRODUCTION_URL}
             self.assertEqual(devices.fetch(config,SERIAL,transport=httpx.MockTransport(server))['first_activated_at'],'2026-12-01')
             self.assertEqual(paths,['/login','/sysDevice/list','/logout'])

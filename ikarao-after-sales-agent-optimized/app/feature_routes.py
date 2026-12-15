@@ -595,7 +595,8 @@ async def customer(thread_id:str):
     from app import shipment_channel
     activation,shipment=await asyncio.gather(asyncio.to_thread(lookup,store(),view,email),
         asyncio.to_thread(shipment_channel.lookup,store(),view,email))
-    if activation.get('reason')=='changed':
+    lookup_changed=activation.get('reason')=='changed' or shipment.get('reason')=='changed'
+    if lookup_changed:
         # A slow lookup must not revive a prior message or a concurrently cleared field.
         updated,current_email=await customer_view(thread_id,include_readings=False)
         latest_now=scoped_view(updated,current_email,store().mailbox).get('turns') or []
@@ -604,10 +605,10 @@ async def customer(thread_id:str):
         view=updated
         from app.document_reading import ENGINE
         view={**view,'attachment_readings':mail_store().message_readings(thread_id,ENGINE)}
+    fresh_profile=store().customer(email)
+    if lookup_changed or fresh_profile['revision']!=profile['revision']:
         from app.customer_inquiry import ensure
         inquiry=ensure(store(),view,email)
-    fresh_profile=store().customer(email)
-    if fresh_profile['revision']!=profile['revision'] or activation.get('reason')=='changed':
         profile=fresh_profile
         profile['product_summary'],profile['ambiguous_fields'],profile['product_summary_sources']=product_summary(view,email,inquiry,profile,store().mailbox,True)
         profile['summary_scope']='current_inquiry'

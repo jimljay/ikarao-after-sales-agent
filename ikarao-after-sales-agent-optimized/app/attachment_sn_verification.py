@@ -13,13 +13,13 @@ def observation(view, inquiry, profile, turns):
         return None, False
     source = profile.get('sources', {}).get('serial_number', {})
     manual = inquiry.get('sn_manual')
-    if manual is not False:
-        # Saving a manual SN always locks the field. Its source scopes that lock.
-        if (source.get('method') == 'manual' and source.get('thread_id') == view['thread_id']
-                and (source.get('message_id') == mid or not source.get('message_id'))):
+    # A sourced lock belongs to the edited message, even during a stale lookup.
+    if source.get('method') == 'manual' and source.get('thread_id') == view['thread_id']:
+        edited_mid = source.get('message_id')
+        if edited_mid == mid or (not edited_mid and manual is not False):
             return None, False
-        if not source and (manual is True or 'serial_number' in profile.get('locked_fields', [])):
-            return None, False
+    if not source and (manual is True or 'serial_number' in profile.get('locked_fields', [])):
+        return None, False
     turn = turns[-1]
     if presales_inquiry(turn):
         return None, False

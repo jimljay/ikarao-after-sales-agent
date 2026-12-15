@@ -10,6 +10,7 @@ from unittest.mock import patch
 import httpx
 import test_api
 import test_photo_serial
+from app.attachment_sn_verification import observation
 from app import company_device_lookup as devices, document_reading as docs, feature_routes, image_evidence, mail_sync
 from app.customer_inquiry import read
 
@@ -47,14 +48,36 @@ class VerifySerial(unittest.TestCase):
                                       text='SN: '+serial,confidence=None,image_engine=docs.IMAGE_ENGINE))
         mail_sync.store().save_message_reading('t1',docs.ENGINE,{**row,**extra})
 
-    def manual_followup(self, *, clear=False, swap=False, photo=True):
+    def shell_profile_from(self, source_mid):
+        # Cite only the selected device, even when the latest turn has no model name.
+        async def resolve_shell(*,user_prompt,**kwargs):
+            facts=json.loads(user_prompt)['facts']
+            return SimpleNamespace(raw_text=json.dumps({
+                'models':[{'name':'Shell S2','message_id':source_mid}],
+                'issue':'Shell S2 follow-up','reason':'Customer refers to the device in '+source_mid,
+                'fact_ids':[key for key,(mid,_,_) in facts.items() if mid==source_mid]}))
+
+        provider=SimpleNamespace(generate_with_tools=resolve_shell)
+        with patch('app.inquiry_resolution.build_llm_provider',return_value=provider):
+            result=self.profile()
+        self.assertEqual(result['inquiry']['resolution_status'],'resolved')
+        return result
+
+    def manual_followup(self, *, clear=False, swap=False, photo=True, first_ocr=False):
         archive=mail_sync.store()
         state={'reply_state':'pending','customer':'alex@example.com'}
         first=self.data['turns'][0]
-        first.update(id='m1',body='My Shell S2 stopped working. Serial Number: '+SN,attachments=[])
+        label=dict(filename='label.png',mime_type='image/png')
+        first.update(id='m1',body='My Shell S2 stopped working.',attachments=[label] if first_ocr else [])
+        if not first_ocr:
+            first['body']+=' Serial Number: '+SN
         archive.save(self.data,state,[])
+        if first_ocr:
+            self.save_reading(dict(label,message_id='m1',index=0),SN)
         current=self.profile()
         self.assertEqual(current['profile']['product_summary']['serial_number'],SN)
+        if first_ocr:
+            self.assertEqual(current['profile']['product_summary_sources']['serial_number']['method'],'attachment_format')
         for value in ([MANUAL_SN,''] if clear else [MANUAL_SN]):
             saved=self.client.put('/review/threads/t1/customer-profile',headers=test_api.HEADERS,json={
                 'email':current['email'],'fields':{'serial_number':value},'purchases':[],'confirmed':True,
@@ -64,25 +87,17 @@ class VerifySerial(unittest.TestCase):
             self.assertEqual(current['profile']['product_summary'].get('serial_number',''),value)
             self.assertEqual(current['profile']['sources']['serial_number']['message_id'],'m1')
 
-        label=dict(filename='label.png',mime_type='image/png')
         body='换个设备，还是 Shell S2。' if swap else 'My Shell S2 still fails.'
+        if first_ocr:
+            body='When will it ship?'
         self.data['turns'].append({**first,'id':'m2','body':body,'attachments':[label] if photo else []})
         archive.save(self.data,state,[])
         if photo:
             self.save_reading(dict(label,message_id='m2',index=0),PHOTO_SN)
         if swap:
-            # The shared fixture selects every fact, including the previous device's SN.
-            async def resolve_swap(*,user_prompt,**kwargs):
-                facts=json.loads(user_prompt)['facts']
-                return SimpleNamespace(raw_text=json.dumps({
-                    'models':[{'name':'Shell S2','message_id':'m2'}],
-                    'issue':'Different Shell S2','reason':'Customer explicitly switched devices in m2.',
-                    'fact_ids':[key for key,(mid,_,_) in facts.items() if mid=='m2']}))
-
-            provider=SimpleNamespace(generate_with_tools=resolve_swap)
-            with patch('app.inquiry_resolution.build_llm_provider',return_value=provider):
-                result=self.profile()
-            self.assertEqual(result['inquiry']['resolution_status'],'resolved')
+            result=self.shell_profile_from('m2')
+        elif first_ocr:
+            result=self.shell_profile_from('m1')
         else:
             result=self.profile()
         self.assertEqual(result['inquiry']['latest_message_id'],'m2')
@@ -115,6 +130,42 @@ class VerifySerial(unittest.TestCase):
 
     def test_device_swap_accepts_new_photo_despite_manual_serial(self):
         self.assert_followup_photo(self.manual_followup(swap=True))
+
+    def test_third_turn_after_same_model_swap_does_not_restore_manual_serial(self):
+        self.assert_followup_photo(self.manual_followup(swap=True))
+        self.data['turns'].append({**self.data['turns'][-1],'id':'m3','body':'When will it ship?','attachments':[]})
+        mail_sync.store().save(self.data,{'reply_state':'pending','customer':'alex@example.com'},[])
+        result=self.shell_profile_from('m2')
+        inquiry=result['inquiry']
+        self.assertEqual(inquiry['latest_message_id'],'m3')
+        self.assertEqual(inquiry['models'],['Shell S2'])
+        self.assertIs(inquiry['sn_manual'],False)
+        self.assertIn(result['profile']['product_summary'].get('serial_number'),(PHOTO_SN,None))
+
+    def test_plain_followup_keeps_manual_correction_of_first_photo(self):
+        profile=self.manual_followup(first_ocr=True,photo=False)
+        self.assertEqual(profile['product_summary']['serial_number'],MANUAL_SN)
+        source=profile['product_summary_sources']['serial_number']
+        self.assertEqual((source['method'],source['message_id']),('manual','m1'))
+        self.assertNotIn('serial_number',profile['ambiguous_fields'])
+
+    def test_plain_followup_keeps_manual_clear_of_first_photo(self):
+        profile=self.manual_followup(first_ocr=True,photo=False,clear=True)
+        self.assertNotIn('serial_number',profile['product_summary'])
+        self.assertNotIn('serial_number',profile['product_summary_sources'])
+        self.assertNotIn('serial_number',profile['ambiguous_fields'])
+        source=profile['sources']['serial_number']
+        self.assertEqual((source['method'],source['message_id']),('manual','m1'))
+
+    def test_current_manual_clear_blocks_photo_even_with_stale_sn_manual_false(self):
+        self.picture()
+        view={**self.data,'attachment_readings':mail_sync.store().message_readings('t1',docs.ENGINE)}
+        inquiry=dict(latest_message_id='m-t1',models=['Shell S2'],sn_manual=False)
+        photo,conflict=observation(view,inquiry,{},view['turns'])
+        self.assertEqual((photo['value'],conflict),(SN,False))
+        source=dict(method='manual',thread_id='t1',message_id='m-t1')
+        cleared={'fields':{'serial_number':''},'sources':{'serial_number':source}}
+        self.assertEqual(observation(view,inquiry,cleared,view['turns']),(None,False))
 
     def test_manual_clear_does_not_conflict_with_later_photo(self):
         self.assert_followup_photo(self.manual_followup(clear=True))

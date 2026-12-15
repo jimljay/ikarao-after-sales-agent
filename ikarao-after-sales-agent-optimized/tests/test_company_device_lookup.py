@@ -10,6 +10,7 @@ import httpx
 import test_api
 import test_workbench
 from app import company_device_lookup as devices, customer_inquiry, document_reading as docs, feature_routes, mail_sync
+from app import customer_profiles, shipment_channel
 import test_photo_serial
 
 SERIAL='BKX1f14820573619'
@@ -98,6 +99,56 @@ class DeviceLookup(unittest.TestCase):
             finally:release.set()
             self.assertEqual(in_flight.result()['activation']['reason'],'changed')
         self.assertEqual(fetch.call_count,2)
+
+    def profile_during_shipment(self, during_lookup):
+        self.fixture(text='My Break X1. Serial Number: '+SERIAL)
+        def shipment(store,view,email):
+            # Ignore ensure calls from ingestion and resolution before the lookup.
+            ensure.reset_mock()
+            return during_lookup(store,view,email)
+        with patch.object(devices,'lookup',return_value=devices.result('not_found')), \
+                patch.object(shipment_channel,'lookup',side_effect=shipment), \
+                patch.object(customer_inquiry,'ensure',wraps=customer_inquiry.ensure) as ensure, \
+                patch.object(customer_inquiry,'product_summary',wraps=customer_inquiry.product_summary) as summary:
+            result=self.profile()
+        ensure.assert_called_once()
+        self.assertEqual(summary.call_count,2)
+        before,after=summary.call_args_list
+        self.assertEqual(before.args[3]['product_summary']['serial_number'],SERIAL)
+        self.assertIs(after.args[0],ensure.call_args.args[1])
+        self.assertEqual(after.args[2],result['inquiry'])
+        self.assertEqual(result['activation']['status'],'not_found')
+        return result,before.args[3]['revision']
+
+    def test_shipment_changed_alone_refreshes_view_and_rebuilds_summary(self):
+        def refresh_mirror(store,view,email):
+            self.data['turns'][0]['body']='My Break X1. Serial Number: '+SECOND
+            mail_sync.store().save(self.data,{'reply_state':'pending','customer':email},[])
+            return shipment_channel.result('unavailable','changed')
+
+        result,revision=self.profile_during_shipment(refresh_mirror)
+        self.assertEqual(result['shipment_channel']['reason'],'changed')
+        profile=result['profile']
+        self.assertEqual(profile['revision'],revision)
+        self.assertEqual(profile['product_summary']['serial_number'],SECOND)
+        self.assertEqual(profile['product_summary_sources']['serial_number']['value'],SECOND)
+        self.assertNotIn('serial_number',profile['ambiguous_fields'])
+
+    def test_profile_revision_change_alone_rebuilds_inquiry_and_summary(self):
+        def manual_clear(store,view,email):
+            inquiry=customer_inquiry.read(store,view['thread_id'],email)
+            customer_profiles.manual_save(store,email,{'serial_number':''},[],store.customer(email)['revision'],
+                                          'operator',view['thread_id'],inquiry_revision=inquiry['revision'])
+            return shipment_channel.result('not_found')
+
+        result,revision=self.profile_during_shipment(manual_clear)
+        self.assertEqual(result['shipment_channel']['status'],'not_found')
+        self.assertIs(result['inquiry']['sn_manual'],True)
+        profile=result['profile']
+        self.assertGreater(profile['revision'],revision)
+        self.assertNotIn('serial_number',profile['product_summary'])
+        self.assertNotIn('serial_number',profile['product_summary_sources'])
+        self.assertNotIn('serial_number',profile['ambiguous_fields'])
 
     def test_same_model_manual_serial_requires_consistent_evidence_on_followup(self):
         models=['Break X1']

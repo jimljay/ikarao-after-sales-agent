@@ -171,6 +171,11 @@ def read(s,thread_id,email):
             'revision':row[1] if row else 0,'thread_id':thread_id,'email':email}
 
 
+def _has_device_swap(text):
+    return sn_device.multiple_devices(text) or bool(re.search(
+        r'(?i)different (?:device|product|model)|another (?:device|product)|new (?:topic|question)|换个|另一个(?:设备|型号|问题)',text))
+
+
 def ensure(s,view,email):
     initialize(s);tid=view['thread_id']
     turns=[t for t in scoped_view(view,email,s.mailbox).get('turns',[]) if not t.get('profile_file')]
@@ -178,10 +183,10 @@ def ensure(s,view,email):
     latest_key=latest.get('id') or 'body:'+hashlib.sha256(clean(latest.get('body','')).encode()).hexdigest()
     profile=s.customer(email)
     subject=serial_subject(view,latest,s.mailbox,email)
-    serial_hints=sn_device.serial_context(view,latest,profile,clean(latest.get('body','')),subject)
+    latest_body=clean(latest.get('body',''))
+    serial_hints=sn_device.serial_context(view,latest,profile,latest_body,subject)
     selected=last_models;origin=latest
-    several=sn_device.multiple_devices(clean(latest.get('body','')))
-    reset=several or bool(re.search(r'(?i)different (?:device|product|model)|another (?:device|product)|new (?:topic|question)|换个|另一个(?:设备|型号|问题)',clean(latest.get('body',''))))
+    reset=_has_device_swap(latest_body)
     if not selected and not reset and not serial_hints:
         for turn in reversed(turns[:-1]):
             selected=models_in(turn.get('body',''))
@@ -205,13 +210,19 @@ def ensure(s,view,email):
             selected=options;origin={'id':attachment_context[-1].get('message_id',''),'attachment':attachment_context[-1].get('attachment','')}
             topic_start=attachment_context[0].get('message_id','')
     source=profile.get('sources',{}).get('serial_number',{})
-    manual_sn=(source.get('method')=='manual' and source.get('thread_id')==tid
-               and (source.get('message_id')==latest_key or
-                    bool(selected) and source.get('inquiry_models')==selected and not reset))
-    if manual_sn:
-        serial_hints=sn_device.hints(profile.get('fields',{}).get('serial_number',''),latest_key,'manual')
-    fingerprint=hashlib.sha256(json.dumps([8,manual_sn,serial_hints,
-        sorted((f['value'],f.get('attachment',''),f.get('reading_reliability','')) for f in sn_device.attachment_facts(view,latest.get('id',''),include_uncertain=True)),[(t.get('id',''),message_subject(view,t,s.mailbox,email),clean(t.get('body',''))) for t in turns],attachment_context],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    manual_sn=False
+    subsequent_ids=set()
+    if source.get('method')=='manual' and source.get('thread_id')==tid:
+        manual_sn=source.get('message_id')==latest_key
+        if not manual_sn and selected and source.get('inquiry_models')==selected and not reset:
+            manual_idx=next((i for i,t in enumerate(turns) if t.get('id')==source.get('message_id')),-1)
+            later=turns[manual_idx+1:] if manual_idx>=0 else []
+            subsequent_ids={t['id'] for t in later if t.get('id')}
+            manual_sn=topic_start not in subsequent_ids and not any(
+                _has_device_swap(clean(t.get('body',''))) for t in later)
+    attachment_keys=sorted((f['value'],f.get('attachment',''),f.get('reading_reliability',''))
+                           for f in sn_device.attachment_facts(view,latest.get('id',''),include_uncertain=True))
+    turn_keys=[(t.get('id',''),message_subject(view,t,s.mailbox,email),clean(t.get('body',''))) for t in turns]
     with s.db() as db:
         db.execute('BEGIN IMMEDIATE')
         row=db.execute('SELECT value,revision FROM customer_inquiries WHERE mailbox=? AND thread_id=? AND email=?',(s.mailbox,tid,email)).fetchone()
@@ -219,6 +230,15 @@ def ensure(s,view,email):
         # The GET and drafting worker can hold different mirror snapshots.
         if latest_key in current.get('prior_customer_message_ids',[]):
             return {**current,'revision':row[1],'thread_id':tid,'email':email}
+        # The resolver stamps every verdict with its latest message, even when
+        # it explicitly retained the same manual serial on a plain follow-up.
+        retained=current.get('source',{}).get('method')=='llm_inquiry' and current.get('sn_manual')
+        if current.get('topic_start_message_id') in subsequent_ids and not retained:
+            manual_sn=False
+        if manual_sn:
+            serial_hints=sn_device.hints(profile.get('fields',{}).get('serial_number',''),latest_key,'manual')
+        fingerprint=hashlib.sha256(json.dumps([8,manual_sn,serial_hints,attachment_keys,turn_keys,attachment_context],
+                                              ensure_ascii=False,sort_keys=True).encode()).hexdigest()
         if current.get('fingerprint')==fingerprint:return {**current,'revision':row[1],'thread_id':tid,'email':email}
         keep_manual=current.get('manual') and (not last_models and not reset or current.get('latest_message_id')==latest_key)
         history=copy.deepcopy(current.get('history',[]))
@@ -236,7 +256,7 @@ def ensure(s,view,email):
         value['sn_manual']=manual_sn
         value['sn_hints']=serial_hints
         sn_device.apply(value,serial_hints)
-        if several and not manual_sn:
+        if not manual_sn and sn_device.multiple_devices(latest_body):
             value.update(sn_conflict=True,sn_color='')
         revision=(row[1] if row else 0)+1
         db.execute('INSERT OR REPLACE INTO customer_inquiries VALUES (?,?,?,?,?)',(s.mailbox,tid,email,json.dumps(value,ensure_ascii=False),revision))
@@ -308,6 +328,8 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
         candidates.extend(e for e in record.get('evidence',[]) if e.get('field')!='phone' and e.get('method')=='attachment_ocr' and e.get('reading_status')=='read' and e.get('reading_reliability') in {'text','high_confidence_ocr'} and e.get('thread_id')==view['thread_id'] and e.get('message_id') in span_ids)
     if 'relevant_facts' in inquiry:
         candidates.extend(receipt_fields(view,span))
+    unfiltered_sn_candidates=[c for c in candidates if c['field']=='serial_number' and not sn_device.prefix_only(c['value'])]
+    if 'relevant_facts' in inquiry:
         relevant={tuple(f) for f in inquiry['relevant_facts']}
         # A matching label in this customer turn is direct evidence even if a cached
         # semantic verdict omitted the SN fact or staff corrected just the model.
@@ -400,13 +422,14 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
                     continue
                 # A correction or clear already accounts for evidence through its own turn.
                 manual_idx=next((i for i,t in enumerate(turns) if t.get('id')==source.get('message_id')),-1)
+                if manual_idx>=0 and any(_has_device_swap(clean(t.get('body',''))) for t in turns[manual_idx+1:]):
+                    continue
                 subsequent_ids=({t.get('id') for t in turns[manual_idx+1:]} if manual_idx>=0
                                 else ({turns[-1].get('id')} if turns else set()))
                 prior_manual_sn=registry_key(manual_value) or None
-                if any(c['field']==key and c.get('message_id') in subsequent_ids
-                       and not sn_device.prefix_only(c['value'])
+                if any(c.get('message_id') in subsequent_ids
                        and (manual_value=='' or registry_key(c['value'])!=prior_manual_sn)
-                       for c in candidates):
+                       for c in unfiltered_sn_candidates):
                     continue
         summary[key]=manual_value
         sources[key]=source
