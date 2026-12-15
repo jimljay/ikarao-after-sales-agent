@@ -1,0 +1,170 @@
+"""Server-side Zoom Phone media access. Only a workbench-authorized record may call this module."""
+import base64
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlencode, urljoin, urlsplit
+
+import httpx
+from fastapi import HTTPException
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
+
+SCOPE = {'phone:read:call_recording:admin', 'phone:read:recording_transcript:admin'}
+_token_lock = threading.Lock()
+_cached = None
+_MEDIA_ID = re.compile(r'[A-Za-z0-9._~-]{1,512}')
+
+
+def media_id(url, kind):
+    if not isinstance(url, str):
+        return None
+    path = urlsplit(url)
+    prefix = {'audio':'recording','transcript':'recording_transcript'}[kind]
+    marker = '/' + prefix + '/download/'
+    if path.scheme != 'https' or not zoom_host(path.hostname) or marker not in path.path:
+        return None
+    value = path.path.rsplit(marker, 1)[1]
+    return value if _MEDIA_ID.fullmatch(value) and value not in ('.', '..') else None
+
+
+def zoom_host(host):
+    return bool(host and (host == 'zoom.us' or host.endswith('.zoom.us') or host == 'zoom.com' or host.endswith('.zoom.com')))
+
+
+def request(transport, method, url, headers, body=b''):
+    # Low-level transport avoids HTTP client logs of signed media URLs.
+    return transport.handle_request(httpx.Request(method, url, headers=headers, content=body,
+                extensions={'timeout':httpx.Timeout(12,connect=5).as_dict()}))
+
+
+def limited(response, maximum):
+    body = bytearray()
+    for piece in response.iter_bytes():
+        if len(body) + len(piece) > maximum:
+            raise HTTPException(502, detail='Zoom 返回的内容超过了读取上限。')
+        body.extend(piece)
+    return body
+
+
+def token(transport):
+    global _cached
+    try:
+        client_id = os.environ['ZOOM_PHONE_CLIENT_ID'].strip()
+        account_id = os.environ['ZOOM_PHONE_ACCOUNT_ID'].strip()
+        secret = Path(os.environ['ZOOM_PHONE_CLIENT_SECRET_FILE']).read_text().strip()
+    except (KeyError, OSError, UnicodeError):
+        raise HTTPException(503, detail='Zoom 服务授权尚未配置。') from None
+    if not all((client_id,account_id,secret)):
+        raise HTTPException(503,detail='Zoom 服务授权尚未配置。')
+    identity = hashlib.sha256(json.dumps([account_id,client_id,secret]).encode()).digest()
+    with _token_lock:
+        if _cached and _cached[0]==identity and _cached[1]>time.monotonic():
+            return _cached[2]
+        auth=base64.b64encode((client_id+':'+secret).encode()).decode()
+        form=urlencode({'grant_type':'account_credentials','account_id':account_id}).encode()
+        response=request(transport,'POST','https://zoom.us/oauth/token',
+                         {'Authorization':'Basic '+auth,'Content-Type':'application/x-www-form-urlencoded'},form)
+        try:
+            if response.status_code != 200:
+                raise HTTPException(503,detail='Zoom 服务授权未生效。')
+            data=json.loads(limited(response,65536))
+            if not isinstance(data,dict) or not isinstance(data.get('access_token'),str) or not data['access_token']:
+                raise HTTPException(502,detail='Zoom 授权响应无效。')
+            lifetime=data.get('expires_in')
+            if type(lifetime) is not int or lifetime<=0:
+                raise HTTPException(502,detail='Zoom 授权响应无效。')
+            if not isinstance(data.get('scope'),str) or not SCOPE.issubset(data['scope'].split()):
+                raise HTTPException(403,detail='Zoom 应用缺少电话录音或转写权限。')
+            _cached=(identity,time.monotonic()+min(3600,lifetime)-60,data['access_token'])
+            return _cached[2]
+        finally:
+            response.close()
+
+
+def get_media(record, kind, byte_range=None):
+    file_id = record.get(kind+'_file')
+    if not file_id:
+        raise HTTPException(404,detail='Zoom 尚未提供可读的媒体文件。')
+    folder='recording' if kind=='audio' else 'recording_transcript'
+    path='https://api.zoom.us/v2/phone/'+folder+'/download/'+file_id
+    transport=httpx.HTTPTransport(trust_env=False,retries=0)
+    response=None
+    closed=False
+    def close():
+        nonlocal closed
+        if closed:
+            return
+        closed=True
+        if response is not None:
+            response.close()
+        transport.close()
+    try:
+        headers={'Authorization':'Bearer '+token(transport), 'Accept-Encoding':'identity'}
+        if byte_range and re.fullmatch(r'bytes=\d{0,15}-\d{0,15}',byte_range) and byte_range!='bytes=-':
+            headers['Range']=byte_range
+        response=request(transport,'GET',path,headers)
+        for _ in range(3):
+            if response.status_code not in (301,302,303,307,308):
+                break
+            url=urlsplit(urljoin(path,response.headers.get('location','')))
+            if (url.scheme!='https' or not zoom_host(url.hostname) or url.username or url.password
+                    or url.port not in (443,None) or url.fragment):
+                raise HTTPException(502,detail='Zoom 文件跳转地址未获允许。')
+            response.close()
+            path=url.geturl()
+            # A signed destination gets its own URL only, never the app bearer.
+            headers.pop('Authorization',None)
+            response=request(transport,'GET',path,headers)
+        if response.status_code not in (200,206):
+            status=response.status_code if response.status_code in (403,404,416,429) else 502
+            raise HTTPException(status,detail='Zoom 暂未提供可访问的录音或文字稿。')
+        if kind=='transcript':
+            try:
+                data=json.loads(limited(response,4*1024*1024))
+            finally:
+                close()
+            return {'text':transcript_text(data)}
+        mime=response.headers.get('content-type','').split(';')[0].lower()
+        if not (mime.startswith('audio/') or mime in ('application/octet-stream','video/mp4')):
+            raise HTTPException(502,detail='Zoom 返回了无法播放的文件类型。')
+        safe={k:response.headers[k] for k in ('content-length','content-range','accept-ranges') if k in response.headers}
+        safe.update({'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+        def chunks():
+            try:
+                yield from response.iter_bytes()
+            finally:
+                close()
+        return StreamingResponse(chunks(),status_code=response.status_code,headers=safe,
+                                 media_type=mime,background=BackgroundTask(close))
+    except (httpx.HTTPError,ValueError,UnicodeError):
+        close()
+        raise HTTPException(502,detail='Zoom 媒体读取失败。') from None
+    except BaseException:
+        close()
+        raise
+
+
+def transcript_text(data):
+    lines=[]
+    def visit(value):
+        if isinstance(value,list):
+            for item in value:
+                visit(item)
+        elif isinstance(value,dict):
+            for key in ('text','transcript','transcript_text','transcription','sentence','content'):
+                if isinstance(value.get(key),str) and value[key].strip():
+                    lines.append(value[key].strip())
+                    return
+            for key in ('transcript','transcripts','transcription','segments','lines','result','data','recording_transcript','content','timeline'):
+                if isinstance(value.get(key),(dict,list)):
+                    visit(value[key])
+                    return
+    visit(data)
+    if not lines:
+        raise HTTPException(502,detail='Zoom 返回了尚不能解析的文字稿格式。')
+    return '\n'.join(lines)

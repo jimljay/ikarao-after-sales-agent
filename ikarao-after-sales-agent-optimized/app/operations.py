@@ -212,6 +212,19 @@ class OperationsStore:
             return old,True
         return sum(self._atomic(key,skip) for key in keys)
 
+    def zoom_recordings(self, account, owner_type, owner_id, limit=100):
+        if self.backend == 'firestore':
+            query = self._collection.where('kind','==','zoom_recording').where('account_id','==',account)
+            query = query.where('owner_type','==',owner_type).where('owner_id','==',owner_id)
+            return [doc.to_dict() for doc in query.order_by('date_time',direction='DESCENDING').limit(limit).stream()]
+        with self._lock:
+            rows = self._conn.execute("""
+                SELECT data FROM operations WHERE kind='zoom_recording'
+                AND json_extract(data,'$.account_id')=? AND json_extract(data,'$.owner_type')=?
+                AND json_extract(data,'$.owner_id')=? ORDER BY json_extract(data,'$.date_time') DESC LIMIT ?
+            """, (account,owner_type,owner_id,limit)).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
     def jobs(self, limit: int = 100) -> list[dict]:
         limit = max(1, min(100, limit))
         if self.backend == "firestore":

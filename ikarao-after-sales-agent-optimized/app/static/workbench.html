@@ -400,7 +400,14 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 #mail-folders{display:grid;gap:2px;border-left:1px solid #ccd8d0;margin:0 0 6px 13px;padding-left:4px}
 #mail-folders .nav{width:100%;height:33px;justify-content:flex-start;padding:0 8px;font-size:13px;white-space:nowrap}
 #phone-view{margin:12px;padding:18px 20px;border:1px solid var(--line);border-radius:8px;background:white;min-height:160px}
-#phone-retry[hidden]{display:none}
+#phone-retry[hidden],#phone-content[hidden]{display:none}
+#phone-content{display:grid;grid-template-columns:minmax(145px,1fr) minmax(170px,1.6fr) minmax(185px,1fr);gap:18px}
+#phone-list{display:grid;align-content:start;gap:6px}
+#phone-list button{text-align:left}
+#phone-list button[aria-pressed=true]{font-weight:700;border-color:var(--accent)}
+#phone-audio{width:100%;margin:10px 0}
+#phone-transcript{white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto}
+@media(max-width:760px){#phone-content{grid-template-columns:1fr}}
 #phone-heading{margin:0;font-size:17px}#phone-state{color:var(--sub)}
 .workspace.phone-open :is(#board,#health-strip,#toggle-list,#new-mail,#refresh,#auto-status,.top .mailbox){display:none!important}
 @media(max-width:760px){.app{grid-template-columns:77px minmax(0,1fr)}.rail{padding:8px 2px}
@@ -426,6 +433,28 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 <section id="phone-view" aria-labelledby="phone-heading" hidden>
   <h2 id="phone-heading">Zoom 来电</h2><p id="phone-state" role="status"></p>
   <button type="button" class="button subtle" id="phone-retry" hidden>重新读取</button>
+  <div id="phone-content" hidden>
+    <div id="phone-list" aria-label="当前分机的来电"></div>
+    <section aria-label="来电详情">
+      <h3 id="phone-detail-title"></h3><audio id="phone-audio" controls preload="none" hidden></audio>
+      <p id="phone-recording-state" role="status"></p>
+      <h4>通话文字稿</h4><p id="phone-transcript" role="status"></p>
+    </section>
+    <section aria-label="工单跟进">
+      <h3>工单跟进</h3>
+      <label>邮箱 <select id="phone-case-mailbox"></select></label>
+      <fieldset id="phone-case-fields" disabled>
+        <label>查找工单 <input id="phone-case-query" maxlength="500" placeholder="客户邮箱或邮件主题"></label>
+        <button type="button" class="button subtle" id="phone-case-search">搜索本邮箱</button>
+        <select id="phone-case-results" aria-label="匹配的工单" hidden></select>
+        <label>关联工单 <input id="phone-case-thread" maxlength="256" placeholder="输入本邮箱的会话 ID"></label>
+        <label>跟进记录 <textarea id="phone-case-note" maxlength="2000"></textarea></label>
+        <button type="button" class="button subtle" id="phone-case-save">保存跟进</button>
+      </fieldset>
+      <button type="button" id="phone-case-reset" class="button subtle" hidden>放弃本页改动，读取已保存内容</button>
+      <p role="status" id="phone-case-state"></p>
+    </section>
+  </div>
 </section>
 <section class="board" id="board"><aside class="list"><div class="list-top"><div class="list-title hidden"><span id="list-title">待审核草稿</span> <span class="count" id="draft-count">0</span></div><label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" placeholder="搜索邮件…" aria-label="搜索草稿"></label><div class="mail-order"><select class="hidden" id="mail-source-filter" aria-label="邮箱来源"><option value="all">全部邮箱</option></select><select class="hidden" id="mail-channel" aria-label="来信渠道"><option value="all">全部渠道</option><option value="official">官网邮箱</option></select><button type="button" id="mail-sort" title="切换为最早在前">最新在前 ↓</button></div><div class="filters"><button class="filter active" data-filter="all">全部</button><button class="filter" data-filter="ready">有草稿</button><button class="filter" data-filter="attention">待起草</button><button type="button" id="priority-sort" class="hidden" role="switch" aria-checked="false"><span aria-hidden="true"></span>紧急优先</button></div><div class="filters hidden" id="history-filters" aria-label="历史邮件范围"><button class="filter active" data-archive="all">全部</button><button class="filter" data-archive="no_reply">不回复</button><button class="filter" data-archive="notice">系统通知</button></div></div><div id="history-export-bar" class="history-export-bar hidden">
 <span id="history-export-count" role="status"></span><button type="button" id="choose-export" title="选择要导出的邮件" aria-label="选择要导出的邮件">选择邮件</button>
@@ -575,7 +604,7 @@ function mailboxUrl(path,box=inbox){
   url.searchParams.set('mailbox_revision',box.revision);
   return url.pathname+url.search;
 }
-const unscopedPath=(path,method)=>(method==='GET'&&path==='/review/phone-sync')||/^\/review\/(?:mailboxes|connect|disconnect|auth-state|setup|users|account-audit|account|password|start-link)(?:[/?]|$)/.test(path);
+const unscopedPath=(path,method)=>(method==='GET'&&(path==='/review/phone-sync'||path.startsWith('/review/phone-sync/')))||/^\/review\/(?:mailboxes|connect|disconnect|auth-state|setup|users|account-audit|account|password|start-link)(?:[/?]|$)/.test(path);
 async function api(path,method='GET',body,box=inbox,expectedActor=null){
   const epoch=inboxEpoch,implicit=arguments.length<4;
   const scoped=!unscopedPath(path,method)&&!(['/review/status','/review/profile'].includes(path)&&!liveBox(box));
@@ -1193,14 +1222,127 @@ function highlightNavigation(){
     if(active)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
   }
 }
+let phoneSelectedKey='',phoneDetailVersion=0;
+let phoneCaseVersion=0, phoneCaseRevision=0;
+const phoneCaseEdits=new Map();
+function phoneCaseScope(box){
+  return JSON.stringify([status.user?.id,box.id,box.revision,phoneSelectedKey]);
+}
+function phoneCaseBox(){
+  return boxList().find(box=>boxValid(box)&&box.id===$('phone-case-mailbox').value);
+}
+function rememberPhoneCase(){
+  const box=phoneCaseBox();
+  if(box&&!$('phone-case-fields').disabled)phoneCaseEdits.set(phoneCaseScope(box),{
+    revision:phoneCaseRevision,thread_id:$('phone-case-thread').value,note:$('phone-case-note').value});
+}
+$('phone-case-note').oninput=rememberPhoneCase;
+$('phone-case-thread').oninput=rememberPhoneCase;
+async function loadPhoneCase(){
+  const version=++phoneCaseVersion, box=phoneCaseBox(), panel=$('phone-case-fields'), state=$('phone-case-state');
+  panel.disabled=true;$('phone-case-query').value='';$('phone-case-results').hidden=true;$('phone-case-results').replaceChildren();$('phone-case-reset').hidden=true;$('phone-case-note').value='';$('phone-case-thread').value='';
+  if(!box){state.textContent='当前账号没有可用于关联的邮箱。';return}
+  const scope=phoneCaseScope(box),path='/review/phone-case/'+encodeURIComponent(phoneSelectedKey);
+  state.textContent='正在读取跟进…';
+  try{
+    const saved=await api(path,'GET',undefined,box);
+    if(version!==phoneCaseVersion)return;
+    const pending=phoneCaseEdits.get(scope),value=pending||saved;
+    phoneCaseRevision=value.revision;$('phone-case-thread').value=value.thread_id;$('phone-case-note').value=value.note;
+    panel.disabled=false;state.textContent=pending?'当前页面有未保存的跟进。':'';
+    if(pending&&pending.revision!==saved.revision){
+      phoneCaseRevision=saved.revision;
+      state.textContent='跟进已被其他人修改。请复制自己的文字后重新读取并核对。';
+      panel.disabled=true;$('phone-case-reset').hidden=false;
+    }
+  }catch(error){if(version===phoneCaseVersion)state.textContent=error.message}
+}
+function showPhoneCase(){
+  const select=$('phone-case-mailbox'),previous=select.value;select.replaceChildren();
+  for(const box of boxList().filter(boxValid))select.add(new Option(box.email,box.id));
+  if(Array.from(select.options).some(o=>o.value===previous))select.value=previous;
+  void loadPhoneCase();
+}
+let phoneCaseSearchVersion=0;
+$('phone-case-search').onclick=async()=>{
+  const box=phoneCaseBox(),q=$('phone-case-query').value.trim();
+  const select=$('phone-case-results'),version=phoneCaseVersion,search=++phoneCaseSearchVersion;
+  select.replaceChildren();select.hidden=true;
+  if(!box||!q)return;
+  try{
+    const page=await api('/review/mailbox?state=all&scope=archive&q='+encodeURIComponent(q),'GET',undefined,box,status.user?.id);
+    if(version!==phoneCaseVersion||search!==phoneCaseSearchVersion)return;
+    select.add(new Option('请选择工单',''));
+    for(const row of page.threads||[])select.add(new Option(row.subject||row.thread_id,row.thread_id));
+    select.hidden=select.options.length<2;
+    $('phone-case-state').textContent=select.hidden?'此邮箱未找到匹配工单。':'';
+  }catch(error){if(version===phoneCaseVersion&&search===phoneCaseSearchVersion)$('phone-case-state').textContent=error.message}
+};
+$('phone-case-results').onchange=()=>{
+  if($('phone-case-results').value){$('phone-case-thread').value=$('phone-case-results').value;rememberPhoneCase()}
+};
+$('phone-case-mailbox').onchange=loadPhoneCase;
+$('phone-case-reset').onclick=()=>{const box=phoneCaseBox();if(box){phoneCaseEdits.delete(phoneCaseScope(box));void loadPhoneCase()}};
+$('phone-case-save').onclick=async()=>{
+  const box=phoneCaseBox();if(!box)return;
+  const key=phoneSelectedKey, scope=phoneCaseScope(box), version=phoneCaseVersion;
+  const payload={revision:phoneCaseRevision,thread_id:$('phone-case-thread').value.trim(),note:$('phone-case-note').value};
+  $('phone-case-fields').disabled=true;
+  try{
+    const saved=await api('/review/phone-case/'+encodeURIComponent(key),'PUT',payload,box,status.user?.id);
+    const recorded=phoneCaseEdits.get(scope);
+    if(recorded&&recorded.revision===payload.revision&&recorded.note===payload.note&&recorded.thread_id.trim()===payload.thread_id)phoneCaseEdits.delete(scope);
+    if(version===phoneCaseVersion){phoneCaseRevision=saved.revision;$('phone-case-state').textContent='已保存跟进。'}
+  }catch(error){if(version===phoneCaseVersion)$('phone-case-state').textContent=error.message}
+  finally{if(version===phoneCaseVersion)$('phone-case-fields').disabled=false}
+};
+function clearPhoneContent(){
+  ++phoneDetailVersion;++phoneCaseVersion;
+  $('phone-content').hidden=true;$('phone-list').replaceChildren();
+  const audio=$('phone-audio');audio.pause();audio.removeAttribute('src');audio.load();audio.hidden=true;
+  $('phone-transcript').textContent='';$('phone-detail-title').textContent='';
+}
+async function showPhoneRecord(record){
+  const version=++phoneDetailVersion;
+  phoneSelectedKey=record.key;showPhoneCase();
+  for(const button of $('phone-list').children)button.setAttribute('aria-pressed',String(button.dataset.key===record.key));
+  $('phone-detail-title').textContent=record.caller_number||'号码未提供';
+  const base='/review/phone-sync/'+encodeURIComponent(record.key);
+  const audio=$('phone-audio');
+  audio.pause();audio.removeAttribute('src');audio.load();audio.hidden=!record.audio_ready;
+  if(record.audio_ready)audio.src=base+'/audio';
+  $('phone-recording-state').textContent=record.audio_ready?'':'等待 Zoom 提供录音';
+  audio.onerror=()=>{if(version===phoneDetailVersion)$('phone-recording-state').textContent='录音暂时无法播放，请重新读取。'};
+  $('phone-transcript').textContent=record.transcript_ready?'正在读取文字稿…':'等待 Zoom 提供转写';
+  if(!record.transcript_ready)return;
+  try{
+    const data=await api(base+'/transcript');
+    if(tab==='calls'&&version===phoneDetailVersion)$('phone-transcript').textContent=data.text;
+  }catch(error){
+    if(tab==='calls'&&version===phoneDetailVersion)$('phone-transcript').textContent=error.message||'文字稿暂时无法读取。';
+  }
+}
+function showPhoneList(records){
+  const list=$('phone-list');list.replaceChildren();
+  $('phone-content').hidden=!records.length;
+  for(const record of records){
+    const button=document.createElement('button');button.type='button';button.className='button subtle';
+    button.dataset.key=record.key;button.textContent=[record.caller_number||'号码未提供',record.date_time?new Date(record.date_time).toLocaleString():''].filter(Boolean).join(' · ');
+    button.onclick=()=>void showPhoneRecord(record);list.appendChild(button);
+  }
+  if(records.length)void showPhoneRecord(records.find(row=>row.key===phoneSelectedKey)||records[0]);
+}
 async function readPhoneStatus(){
-  const read=++phoneRead;
+  const read=++phoneRead;clearPhoneContent();
   $('phone-state').textContent='正在读取来电状态…';$('phone-retry').hidden=true;
   try{
     const state=await api('/review/phone-sync');
     if(tab!=='calls'||read!==phoneRead)return;
     if(state.configured===false&&state.status==='unconfigured'){
       $('phone-state').textContent='Zoom Phone 尚未配置。';
+    }else if(state.configured&&Array.isArray(state.records)){
+      $('phone-state').textContent=state.records.length?'最近来电':'尚未收到此分机的来电录音。';
+      $('phone-retry').hidden=false;showPhoneList(state.records);
     }else{
       $('phone-state').textContent='当前版本无法显示此电话渠道的来电状态。';
       $('phone-retry').hidden=false;
@@ -1214,6 +1356,7 @@ $('phone-retry').onclick=readPhoneStatus;
 $('mail-entry').onclick=()=>{if(tab==='calls')void changeTab(lastMailFolder)};
 async function changeTab(value){if(busy||navigating)return;navigating=true;const safe=await cleanToLeave();navigating=false;if(!safe)return;lastMailFolder=tab==='calls'?lastMailFolder:tab;
   document.querySelector('.workspace').classList.toggle('phone-open',value==='calls');
+  if(value!=='calls')clearPhoneContent();
   $('phone-view').hidden=value!=='calls';
   clearTimeout(queryTimer);
   if(value==='calls'){

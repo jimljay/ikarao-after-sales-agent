@@ -1165,3 +1165,5 @@ from app.knowledge_routes import router as knowledge_router
 app.include_router(knowledge_router)
 from app.learning_routes import router as learning_router
 app.include_router(learning_router)
+from app.zoom_phone import router as zoom_phone_router
+app.include_router(zoom_phone_router)

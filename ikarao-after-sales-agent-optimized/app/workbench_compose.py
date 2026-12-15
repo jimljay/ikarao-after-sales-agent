@@ -206,7 +206,62 @@ async def phone_status(request:Request):
     # Connection status is account-wide. The service/launcher fallback cannot open this staff view.
     if request.state.actor.get('id')=='operator' or request.state.actor.get('role') not in {'admin','staff'}:
         raise HTTPException(403,detail='请使用工作台账号查看来电状态。')
-    return dict(configured=False,status='unconfigured',last_sync=None)
+    from app.zoom_phone import channel_status
+    return await asyncio.to_thread(channel_status, request.state.actor)
+
+
+@router.get('/phone-sync/{key}/{kind}')
+def phone_media(request:Request,key:str,kind:Literal['audio','transcript']):
+    from app.zoom_phone import authorized_record
+    from app.zoom_phone_media import get_media
+    record=authorized_record(key,request.state.actor)
+    return get_media(record,kind,request.headers.get('range') if kind=='audio' else None)
+
+
+
+class PhoneFollowup(BaseModel):
+    thread_id: str = Field(default='', max_length=256)
+    note: str = Field(default='', max_length=2000)
+    revision: int = Field(ge=0)
+
+
+def phone_followup_key(recording_key, actor):
+    from app import mailboxes
+    from app.zoom_phone import authorized_record
+    record = authorized_record(recording_key, actor)
+    bound = mailboxes.current.get()
+    if bound is None:
+        raise HTTPException(403, detail='请选择有权限的邮箱。')
+    mailboxes.recheck()
+    group = record['followup_group']
+    identity = [record['account_id'], record['owner_id'], group, bound.box['id']]
+    return 'zoom_followup_' + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+@router.get('/phone-case/{key}')
+def read_phone_followup(key: str, request: Request):
+    from app.main import base_operations
+    record_key = phone_followup_key(key, request.state.actor)
+    saved = base_operations().get(record_key) or {}
+    return {name: saved.get(name, default) for name, default in
+            [('revision', 0), ('thread_id', ''), ('note', '')]}
+
+
+@router.put('/phone-case/{key}')
+def save_phone_followup(key: str, payload: PhoneFollowup, request: Request):
+    from app import mail_sync, mailboxes
+    from app.main import base_operations
+    record_key = phone_followup_key(key, request.state.actor)
+    if payload.thread_id and not mail_sync.store().get(payload.thread_id):
+        raise HTTPException(404, detail='当前邮箱未找到此工单。')
+    def update(old):
+        revision = (old or {}).get('revision', 0)
+        if revision != payload.revision:
+            raise HTTPException(409, detail='跟进已更新，请重新读取后核对。')
+        value = dict(revision=revision+1, thread_id=payload.thread_id, note=payload.note)
+        return dict(value, kind='zoom_followup'), value
+    mailboxes.recheck()
+    return base_operations()._atomic(record_key, update)
 
 
 class SyncMode(BaseModel):
