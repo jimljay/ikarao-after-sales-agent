@@ -69,6 +69,13 @@ with ExitStack() as stack:
     page.goto('https://fixture.test/workbench')
     page.wait_for_function("status.user?.id==='demo-user'")
     loc = page.locator
+    def check_navigation():
+        order = page.locator(".rail .channel-nav").all_text_contents()
+        assert [name.strip() for name in order] == ["邮箱", "社交私信", "来电"], order
+        for group in ("mail", "social"):
+            assert page.locator(f"#{group}-entry + #{group}-folders").count() == 1
+    check_navigation()
+
     nav = lambda name: loc('[data-tab="'+name+'"]')
     mail_value = page.evaluate("() => {const e=$('editor');e.value='Local unsaved fixture';return e.value}")
     for selector in ['#mail-entry', '#social-entry', '#mail-entry']:
@@ -141,6 +148,7 @@ with ExitStack() as stack:
     loc('#settings-back').click()
     loc('#settings-back').click()
     page.set_viewport_size({'width':390,'height':844})
+    check_navigation()
     page.evaluate("document.querySelector('#social-view').dataset.pane='list'")
     cards.filter(has_text='IG').click()
     expect(loc('#social-messages')).to_be_visible()
