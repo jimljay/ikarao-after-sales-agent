@@ -1585,15 +1585,9 @@ async def change_thread_priority(thread_id:str,payload:PriorityEdit,request:Requ
         raise HTTPException(422,'请填写本轮人工更正理由。')
     edit=(payload.revision,payload.priority,reason,request.state.actor['id'])
     async with services().draft_create_lock(thread_id):
-        call = asyncio.create_task(asyncio.to_thread(
+        return await services().run_to_completion(
             store().turn_rating, thread_id, payload.message_id, edit=edit
-        ))
-        try:
-            return await asyncio.shield(call)
-        except asyncio.CancelledError:
-            with contextlib.suppress(Exception):
-                await call
-            raise
+        )
 
 
 @api.get('/threads/{thread_id}')

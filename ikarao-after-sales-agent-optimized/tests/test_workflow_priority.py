@@ -22,7 +22,7 @@ class WorkflowPriority(unittest.TestCase):
     summary=fixtures.TicketTriage.summary
     run_worker=fixtures.TicketTriage.run_worker
 
-    def test_cancel_during_priority_put_holds_lock_until_edit_commits(self):
+    def test_double_cancel_during_priority_put_holds_lock_until_edit_commits(self):
         from app import review_routes
 
         turn = msg('Which cable can I use?')

@@ -155,6 +155,22 @@ def verify_leases():
             raise HTTPException(409,detail='操作租约已失效，请刷新后重试。')
 
 
+async def run_to_completion(fn, *args, **kwargs):
+    """Keep the caller's lock until the thread exits, even on repeated cancellation."""
+    call = asyncio.create_task(asyncio.to_thread(fn, *args, **kwargs))
+    cancelled = None
+    while not call.done():
+        try:
+            await asyncio.shield(call)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is not None:
+        with contextlib.suppress(Exception):
+            call.result()
+        raise cancelled
+    return call.result()
+
+
 @contextlib.asynccontextmanager
 async def resource_lease(keys,*,wait_seconds=10,ttl=180):
     ops,owner=get_mailbox_operations(),uuid.uuid4().hex
@@ -162,7 +178,20 @@ async def resource_lease(keys,*,wait_seconds=10,ttl=180):
     key=None
     while not key:
         for candidate in keys:
-            if await asyncio.to_thread(ops.acquire,candidate,owner,ttl):
+            # A late successful acquire needs compensation before we can exit.
+            acquire_call = asyncio.create_task(asyncio.to_thread(ops.acquire, candidate, owner, ttl))
+            cancelled = None
+            while not acquire_call.done():
+                try:
+                    await asyncio.shield(acquire_call)
+                except asyncio.CancelledError as exc:
+                    cancelled = exc
+            if cancelled is not None:
+                with contextlib.suppress(Exception):
+                    if acquire_call.result():
+                        await run_to_completion(ops.release, candidate, owner)
+                raise cancelled
+            if acquire_call.result():
                 key=candidate
                 break
         if key:break
@@ -181,9 +210,17 @@ async def resource_lease(keys,*,wait_seconds=10,ttl=180):
     finally:
         _held_leases.reset(handle)
         heartbeat.cancel()
-        with contextlib.suppress(asyncio.CancelledError,Exception):
-            await heartbeat
-        await asyncio.to_thread(ops.release,key,owner)
+        # Consume the heartbeat's own cancellation separately from the caller's.
+        stopped = asyncio.gather(heartbeat, return_exceptions=True)
+        cancelled = None
+        while not stopped.done():
+            try:
+                await asyncio.shield(stopped)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        await run_to_completion(ops.release, key, owner)
+        if cancelled is not None:
+            raise cancelled
 
 
 def draft_create_lock(thread_id, *, phase='create', wait_seconds=10, ttl=180):

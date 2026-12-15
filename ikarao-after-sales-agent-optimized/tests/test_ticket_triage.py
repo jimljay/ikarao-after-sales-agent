@@ -12,6 +12,7 @@ from unittest.mock import patch
 from app import ticket_triage as tt, ticket_triage_worker as worker
 from app.mail_archive import MailArchive
 from app.mail_priority import fields
+from app.operations import OperationsStore
 from test_inbox_priority_language_v3 import msg, BOX, START, HOUR
 
 class Model:
@@ -29,6 +30,15 @@ def returns(rows):
             for k,v,ix in [('goal','decide_keep_or_return',len(rows)-1),
                            ('impact','return_decision_pending',len(rows)-1),
                            ('fact','ordered_vs_received',0)]}
+
+
+async def cancel_twice_while_blocked(test, task):
+    for _ in range(2):
+        test.assertTrue(task.cancel())
+        # Deliver each cancellation separately, including any wake-up via a child task.
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        test.assertFalse(task.done())
 
 
 async def assert_cancelled_write_locked(test, operation, owner, method):
@@ -60,15 +70,84 @@ async def assert_cancelled_write_locked(test, operation, owner, method):
         task = asyncio.create_task(operation)
         try:
             await asyncio.wait_for(started.wait(), 5)
-            task.cancel()
-            await asyncio.sleep(0)
-            test.assertFalse(task.done())
+            await cancel_twice_while_blocked(test, task)
             test.assertEqual(events, [('locked', 't'), 'started'])
         finally:
             resume.set()
         with test.assertRaises(asyncio.CancelledError):
             await asyncio.wait_for(task, 5)
         test.assertEqual(events, [('locked', 't'), 'started', 'finished', 'released'])
+
+
+class LeaseCancellation(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.ops = OperationsStore('sqlite', ':memory:')
+        self.addCleanup(self.ops.close)
+        mailbox = patch('app.main.get_mailbox_operations', return_value=self.ops)
+        mailbox.start()
+        self.addCleanup(mailbox.stop)
+
+    async def cancel_during(self, method, *, expect_release=True):
+        from app import main
+
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        resume = threading.Event()
+        original = getattr(self.ops, method)
+        entered = []
+
+        def blocked(*args):
+            loop.call_soon_threadsafe(started.set)
+            if not resume.wait(5):
+                raise TimeoutError('lease operation was never resumed')
+            return original(*args)
+
+        async def use_lease():
+            async with main.resource_lease(['draft'], wait_seconds=0):
+                entered.append(True)
+
+        with patch.object(self.ops, 'acquire', wraps=self.ops.acquire) as acquire, \
+             patch.object(self.ops, 'release', wraps=self.ops.release) as release:
+            getattr(self.ops, method).side_effect = blocked
+            task = asyncio.create_task(use_lease())
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                await cancel_twice_while_blocked(self, task)
+            finally:
+                resume.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+            acquire.assert_called_once()
+            owner = acquire.call_args.args[1]
+            if expect_release:
+                release.assert_called_once_with('draft', owner)
+            else:
+                release.assert_not_called()
+        self.assertEqual(entered, [True] if method == 'release' else [])
+
+    async def test_double_cancel_during_successful_acquire_releases_late_lease(self):
+        await self.cancel_during('acquire')
+        self.assertTrue(self.ops.acquire('draft', 'next'))
+
+    async def test_double_cancel_during_busy_acquire_preserves_other_owner(self):
+        self.assertTrue(self.ops.acquire('draft', 'other'))
+        await self.cancel_during('acquire', expect_release=False)
+        self.assertTrue(self.ops.renew_lease('draft', 'other', 180))
+
+    async def test_double_cancel_during_finally_waits_for_release(self):
+        await self.cancel_during('release')
+        self.assertTrue(self.ops.acquire('draft', 'next'))
+
+    async def test_cancel_during_heartbeat_shutdown_propagates_after_release(self):
+        from app import main
+
+        async def use_lease():
+            async with main.resource_lease(['draft']):
+                asyncio.get_running_loop().call_soon(asyncio.current_task().cancel)
+
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(use_lease(), 5)
+        self.assertTrue(self.ops.acquire('draft', 'next'))
 
 
 class TicketTriage(unittest.TestCase):
@@ -89,7 +168,7 @@ class TicketTriage(unittest.TestCase):
     def run_worker(self):
         return asyncio.run(worker.process(self.store,self.settings,self.provider))
 
-    def test_cancel_during_finish_holds_lock_until_triage_commits(self):
+    def test_double_cancel_during_finish_holds_lock_until_triage_commits(self):
         self.save(msg('Which model did I receive?'))
         operation = worker.process(self.store, self.settings, self.provider)
         asyncio.run(assert_cancelled_write_locked(self, operation, worker, 'finish'))
