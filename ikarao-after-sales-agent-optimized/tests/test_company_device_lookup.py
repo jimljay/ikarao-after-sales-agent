@@ -1,16 +1,18 @@
 """Mock-only company backend and synthetic mailbox tests."""
+import asyncio
 import json
 import os
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
 import test_api
 import test_workbench
 from app import company_device_lookup as devices, customer_inquiry, document_reading as docs, feature_routes, mail_sync
-from app import customer_profiles, shipment_channel
+from app import customer_profiles, image_evidence, inquiry_resolution, shipment_channel
 import test_photo_serial
 
 SERIAL='BKX1f14820573619'
@@ -170,6 +172,84 @@ class DeviceLookup(unittest.TestCase):
                 self.assertEqual(summary.get('serial_number'),expected)
                 self.assertEqual(sources.get('serial_number',{}).get('method'),method)
                 self.assertEqual('serial_number' in ambiguous,expected is None)
+
+    def test_inherited_serial_subject_on_third_turn_respects_device_swap(self):
+        store=feature_routes.store()
+        email='alex@example.com'
+        first={**self.data['turns'][0],'id':'m1','subject':'SN: '+SERIAL,'body':'It will not charge.'}
+        reply={**first,'subject':'Re: '+first['subject']}
+        for swap in (False,True):
+            with self.subTest(swap=swap):
+                view={'thread_id':'swap' if swap else 'same','turns':[first]}
+                initial=customer_inquiry.ensure(store,view,email)
+                self.assertEqual(initial['sn_hints'][0]['method'],'customer_subject')
+                view['turns'].append({**reply,'id':'m2','body':'换个设备，还是 Break X1。' if swap else 'My Break X1.'})
+                customer_inquiry.ensure(store,view,email)
+                view['turns'].append({**reply,'id':'m3','body':'Any news?'})
+                inquiry=customer_inquiry.ensure(store,view,email)
+                self.assertEqual(inquiry['latest_message_id'],'m3')
+                summary,ambiguous,sources=customer_inquiry.product_summary(
+                    view,email,inquiry,store.customer(email),store.mailbox,True)
+                self.assertNotIn('serial_number',ambiguous)
+                if swap:
+                    self.assertEqual(inquiry['sn_hints'],[])
+                    self.assertNotIn('serial_number',summary)
+                    self.assertNotIn('serial_number',sources)
+                else:
+                    self.assertEqual(inquiry['sn_hints'][0]['method'],'customer_subject')
+                    self.assertEqual(summary['serial_number'],SERIAL)
+                    self.assertEqual(sources['serial_number']['message_id'],'m3')
+
+    def test_same_model_in_body_preserves_manual_serial_after_subject_or_photo(self):
+        store=feature_routes.store()
+        settings=SimpleNamespace(llm_api_key='mock',llm_provider='mock',llm_model='mock')
+        async def identify(**kwargs):
+            return SimpleNamespace(raw_text=json.dumps({
+                'models':[{'name':'Break X1','message_id':'m1'}],'fact_ids':[],
+                'issue':'Charging','reason':'The customer identifies the model in m1.'}))
+
+        for method in ('email_subject','attachment'):
+            for value in (SECOND,''):
+                with self.subTest(method=method,clear=not value):
+                    tid=method+('-edit' if value else '-clear')
+                    email=tid+'@example.com'
+                    first=dict(id='m1',sender=email,subject='Charging',body='It will not charge.')
+                    view={'thread_id':tid,'turns':[first]}
+                    if method=='email_subject':
+                        first['subject']='Break X1 SN: '+SERIAL
+                    else:
+                        label=dict(filename='label.png',mime_type='image/png')
+                        first['attachments']=[label]
+                        view['attachment_readings']=[image_evidence.local(dict(
+                            **label,message_id='m1',index=0,kind='image',status='read',engine='tesseract',
+                            confidence=.98,text='Model: Break X1\nSN: '+SERIAL))]
+                    inquiry=asyncio.run(inquiry_resolution.resolve(
+                        store,view,email,settings,SimpleNamespace(generate_with_tools=identify)))
+                    self.assertEqual(inquiry['model_sources'],[
+                        {'model':'Break X1','method':method,'message_id':'m1'}])
+                    for serial in ([SECOND] if value else [SECOND,'']):
+                        saved=customer_profiles.manual_save(store,email,{'serial_number':serial},[],
+                            store.customer(email)['revision'],'operator',tid,inquiry_revision=inquiry['revision'])
+                        inquiry=saved['inquiry']
+                    self.assertIs(inquiry['sn_manual'],True)
+                    view['turns'].append(dict(id='m2',sender=email,body='My Break X1 still will not charge.'))
+                    followup=customer_inquiry.ensure(store,view,email)
+                    self.assertEqual(followup['latest_message_id'],'m2')
+                    self.assertEqual(followup['models'],['Break X1'])
+                    self.assertIs(followup['sn_manual'],True)
+                    profile=store.customer(email)
+                    source=profile['sources']['serial_number']
+                    self.assertEqual((source['method'],source['message_id']),('manual','m1'))
+                    self.assertEqual(profile['fields']['serial_number'],value)
+                    summary,ambiguous,sources=customer_inquiry.product_summary(
+                        view,email,followup,profile,store.mailbox,True)
+                    self.assertNotIn('serial_number',ambiguous)
+                    if value:
+                        self.assertEqual(summary['serial_number'],value)
+                        self.assertEqual(sources['serial_number'],source)
+                    else:
+                        self.assertNotIn('serial_number',summary)
+                        self.assertNotIn('serial_number',sources)
 
     def test_manual_correction_and_clear_cover_earlier_and_same_turn_serials(self):
         self.fixture(text='My Break X1. Serial Number: '+SERIAL)

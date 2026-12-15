@@ -103,12 +103,19 @@ def order_subject(view,turn,mailbox,email,*,mixed_senders=None):
     return subject
 
 
-def serial_subject(view,turn,mailbox,email):
+def serial_subject(view,turn,mailbox,email,turns=None):
     subject=message_subject(view,turn,mailbox,email)
     body=clean(turn.get('body',''))
     # A corrected number or explicitly new topic supersedes a carried-over title.
     if re.search(r'(?i)\b(?:correction|correct (?:serial|s/?n)|different device|another device|new (?:question|topic)|wrong serial)\b|更正|纠正|另一台|换个',body):
         return ''
+    if turns is not None and re.match(r'(?i)^\s*(?:re|fw|fwd|aw|回复|答复)\s*[:：]',subject):
+        idx=next((i for i,t in enumerate(turns)
+                  if t is turn or (turn.get('id') and t.get('id')==turn.get('id'))),-1)
+        for t in turns[:idx+1]:
+            text=clean(t.get('body',''))
+            if _has_device_swap(text) or re.search(r'(?i)\b(?:correction|correct (?:serial|s/?n)|wrong serial)\b|更正|纠正',text):
+                return ''
     return subject
 
 
@@ -182,7 +189,7 @@ def ensure(s,view,email):
     latest=turns[-1] if turns else {};last_models=models_in(latest.get('body',''))
     latest_key=latest.get('id') or 'body:'+hashlib.sha256(clean(latest.get('body','')).encode()).hexdigest()
     profile=s.customer(email)
-    subject=serial_subject(view,latest,s.mailbox,email)
+    subject=serial_subject(view,latest,s.mailbox,email,turns=turns)
     latest_body=clean(latest.get('body',''))
     serial_hints=sn_device.serial_context(view,latest,profile,latest_body,subject)
     selected=last_models;origin=latest
@@ -218,8 +225,12 @@ def ensure(s,view,email):
             manual_idx=next((i for i,t in enumerate(turns) if t.get('id')==source.get('message_id')),-1)
             later=turns[manual_idx+1:] if manual_idx>=0 else []
             subsequent_ids={t['id'] for t in later if t.get('id')}
-            manual_sn=topic_start not in subsequent_ids and not any(
-                _has_device_swap(clean(t.get('body',''))) for t in later)
+            selected_models={m.casefold() for m in selected}
+            manual_sn=not any(
+                _has_device_swap(clean(t.get('body','')))
+                or ((t_models:=models_in(t.get('body','')))
+                    and {m.casefold() for m in t_models}!=selected_models)
+                for t in later)
     attachment_keys=sorted((f['value'],f.get('attachment',''),f.get('reading_reliability',''))
                            for f in sn_device.attachment_facts(view,latest.get('id',''),include_uncertain=True))
     turn_keys=[(t.get('id',''),message_subject(view,t,s.mailbox,email),clean(t.get('body',''))) for t in turns]
@@ -230,10 +241,8 @@ def ensure(s,view,email):
         # The GET and drafting worker can hold different mirror snapshots.
         if latest_key in current.get('prior_customer_message_ids',[]):
             return {**current,'revision':row[1],'thread_id':tid,'email':email}
-        # The resolver stamps every verdict with its latest message, even when
-        # it explicitly retained the same manual serial on a plain follow-up.
-        retained=current.get('source',{}).get('method')=='llm_inquiry' and current.get('sn_manual')
-        if current.get('topic_start_message_id') in subsequent_ids and not retained:
+        # A newer topic boundary only invalidates a serial explicitly dropped there.
+        if current.get('sn_manual') is False and current.get('topic_start_message_id') in subsequent_ids:
             manual_sn=False
         if manual_sn:
             serial_hints=sn_device.hints(profile.get('fields',{}).get('serial_number',''),latest_key,'manual')
@@ -312,7 +321,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
         candidates.extend(c for c in added if (c['field']=='phone' or c['message_id'] in span_ids)
                           and (c['message_id'],c['field'],c['value'].casefold()) not in existing)
     for turn in span:
-        candidates.extend(sn_device.subject_facts(serial_subject(view,turn,mailbox,email),turn,view))
+        candidates.extend(sn_device.subject_facts(serial_subject(view,turn,mailbox,email,turns=turns),turn,view))
     span_ids={t.get('id') for t in span}
     for mid in span_ids:
         candidates.extend(sn_device.attachment_facts(view,mid))

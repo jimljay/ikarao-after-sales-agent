@@ -1,12 +1,14 @@
 """Short-lived service sessions for the two operator-configured read-only lookups."""
 import json
 import os
+import socket
 import stat
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import httpcore
 import httpx
+from httpcore._backends.sync import SyncStream, map_exceptions
 
 
 def _bounded_timeout(deadline, timeout, error):
@@ -48,10 +50,37 @@ class _DeadlineBackend(httpcore.SyncBackend):
         self._deadline = deadline
 
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
-        timeout = _bounded_timeout(self._deadline, timeout, httpcore.ConnectTimeout)
-        stream = super().connect_tcp(host, port, timeout=timeout, local_address=local_address,
-                                     socket_options=socket_options)
-        return _DeadlineStream(stream, self._deadline)
+        _bounded_timeout(self._deadline, timeout, httpcore.ConnectTimeout)
+        with map_exceptions({socket.timeout: httpcore.ConnectTimeout, OSError: httpcore.ConnectError}):
+            addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            # socket.create_connection would reuse the full timeout for each address.
+            for family, socktype, proto, _, sockaddr in addresses:
+                attempt_timeout = _bounded_timeout(self._deadline, timeout, httpcore.ConnectTimeout)
+                sock = None
+                try:
+                    sock = socket.socket(family, socktype, proto)
+                    if local_address is not None:
+                        sock.bind((local_address, 0))
+                    sock.settimeout(attempt_timeout)
+                    sock.connect(sockaddr)
+                except OSError as exc:
+                    if sock is not None:
+                        with suppress(OSError):
+                            sock.close()
+                    last_error = exc
+                    continue
+                try:
+                    for option in socket_options or ():
+                        sock.setsockopt(*option)
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    return _DeadlineStream(SyncStream(sock), self._deadline)
+                except BaseException:
+                    with suppress(OSError):
+                        sock.close()
+                    raise
+            if not addresses:
+                raise OSError('getaddrinfo returned no addresses')
+            raise last_error
 
 
 def deadline_transport(deadline):

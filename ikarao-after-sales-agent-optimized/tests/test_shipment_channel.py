@@ -1,8 +1,9 @@
 """Offline, synthetic tests for the question 210 channel projection."""
 import json
 import os
+import socket
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import httpcore
 import httpx
@@ -17,6 +18,8 @@ from app import lookup_service_auth as auth
 SERIAL = 'BKX1f14820573619'
 SECOND = 'BKX1z24930684720'
 CONFIG = {'origin':'https://metabase.example.test','mailbox_ids':['default']}
+ADDRESSES = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (ip, 443))
+             for ip in ('192.0.2.1', '192.0.2.2')]
 
 
 def data(rows):
@@ -118,8 +121,7 @@ class LookupDeadlines(unittest.TestCase):
                 (shipment.fetch, CONFIG, '', [2, 2, 1])):
             with self.subTest(url=cfg, static=bool(key)):
                 self.clock.monotonic.return_value = 10
-                tcp = Mock(spec=httpcore.NetworkStream)
-                tls = tcp.start_tls.return_value
+                tls = Mock(spec=httpcore.NetworkStream)
                 tls.get_extra_info.return_value = None
                 timeouts = []
                 def drip(max_bytes, timeout):
@@ -130,21 +132,25 @@ class LookupDeadlines(unittest.TestCase):
                 tls.read.side_effect = drip
                 # Exercise the real httpx transport, pool and HTTP/1.1 parser offline.
                 with patch.dict(os.environ, COMPANY_SN_PRODUCTION_AUTHORIZATION=key), \
-                        patch.object(httpcore.SyncBackend, 'connect_tcp', return_value=tcp):
+                        patch.object(socket, 'getaddrinfo', return_value=ADDRESSES[:1]), \
+                        patch.object(socket, 'socket'), \
+                        patch.object(auth.SyncStream, 'start_tls', return_value=tls):
                     self.assertEqual(fetch(cfg, SERIAL, deadline=12)['reason'], 'timeout')
                 self.assertEqual(timeouts, expected)
                 tls.close.assert_called_once()
 
     def test_deadline_clamps_tcp_tls_and_writes_and_preserves_shorter_timeouts(self):
         backend = auth._DeadlineBackend(12)
-        tcp = Mock(spec=httpcore.NetworkStream)
-        tls = tcp.start_tls.return_value
-        with patch.object(httpcore.SyncBackend, 'connect_tcp', return_value=tcp) as connect:
+        tls = Mock(spec=httpcore.NetworkStream)
+        with patch.object(socket, 'getaddrinfo', return_value=ADDRESSES[:1]) as resolve, \
+                patch.object(socket, 'socket') as make_socket, \
+                patch.object(auth.SyncStream, 'start_tls', return_value=tls) as start_tls:
             stream = backend.connect_tcp('example.test', 443, timeout=9)
-            self.assertEqual(connect.call_args.kwargs['timeout'], 2)
+            tcp = make_socket.return_value
+            tcp.settimeout.assert_called_once_with(2)
             self.clock.monotonic.return_value = 11
             secure = stream.start_tls(None, server_hostname='example.test')
-            tcp.start_tls.assert_called_once_with(None, server_hostname='example.test', timeout=1)
+            start_tls.assert_called_once_with(None, server_hostname='example.test', timeout=1)
             secure.write(b'a', timeout=0.25)
             tls.write.assert_called_once_with(b'a', timeout=0.25)
             self.clock.monotonic.return_value = 11.5
@@ -159,10 +165,44 @@ class LookupDeadlines(unittest.TestCase):
                 secure.start_tls(None)
             with self.assertRaisesRegex(httpcore.ConnectTimeout, 'deadline'):
                 backend.connect_tcp('example.test', 443)
-            connect.assert_called_once()
+            resolve.assert_called_once_with('example.test', 443, type=socket.SOCK_STREAM)
+            make_socket.assert_called_once()
+            tcp.connect.assert_called_once_with(ADDRESSES[0][-1])
             self.assertEqual(tls.write.call_count, 2)
             tls.read.assert_not_called()
             tls.start_tls.assert_not_called()
+
+    def test_connect_tcp_shares_deadline_across_resolved_addresses(self):
+        def resolve(host, port, type):
+            self.clock.monotonic.return_value = 10.25
+            return ADDRESSES
+
+        def fail_first(address):
+            self.clock.monotonic.return_value = failed_at
+            raise ConnectionRefusedError()
+
+        for timeout, first_budget, failed_at in ((9, 1.75, 11.5), (1, 1, 11.5), (9, 1.75, 12)):
+            first, second = Mock(), Mock()
+            first.connect.side_effect = fail_first
+            self.clock.monotonic.return_value = 10
+            backend = auth._DeadlineBackend(12)
+            with self.subTest(timeout=timeout, failed_at=failed_at), \
+                    patch.object(socket, 'getaddrinfo', side_effect=resolve), \
+                    patch.object(socket, 'socket', side_effect=[first, second]) as make_socket:
+                if failed_at == 12:
+                    with self.assertRaisesRegex(httpcore.ConnectTimeout, '^deadline$'):
+                        backend.connect_tcp('example.test', 443, timeout=timeout)
+                    make_socket.assert_called_once()
+                    second.connect.assert_not_called()
+                else:
+                    stream = backend.connect_tcp('example.test', 443, timeout=timeout)
+                    self.assertEqual(second.method_calls, [
+                        call.settimeout(0.5), call.connect(ADDRESSES[1][-1]),
+                        call.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)])
+                    stream.close()
+                    second.close.assert_called_once()
+                self.assertEqual(first.method_calls, [
+                    call.settimeout(first_budget), call.connect(ADDRESSES[0][-1]), call.close()])
 
     def test_shipment_deadline_during_login_before_dataset_and_during_body(self):
         def server(request):
