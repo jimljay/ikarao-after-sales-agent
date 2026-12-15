@@ -435,13 +435,13 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
     async with draft_create_lock(thread_id):
         if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
             return ignored
-        await _refresh_draft_safety(result, thread_id, message_id, reply_language)
         if workbench_prepare:
             existing=await gmail_call('find_workbench_draft',thread_id,rfc_id)
             if existing:
                 if (previous and existing.get('revision') and existing['revision']==previous.get('revision') and
                         existing['id']==previous['id'] and existing.get('thread_revision')==previous.get('thread_revision') and
                         await asyncio.to_thread(archive().legacy_preview,existing,reply_language)=={}):
+                    await _refresh_draft_safety(result, thread_id, message_id, reply_language)
                     await asyncio.to_thread(archive().event,thread_id,existing['id'],'replacement_preview',
                         {**{k:v for k,v in result.items() if k.startswith('knowledge_') or k in {'language_repair','erp_status','erp_evidence','attachment_readings','support_plan','reply_focus_review','status_label','processing_error'}},
                          'base_revision':existing['revision'],'thread_revision':existing.get('thread_revision'),
@@ -454,6 +454,7 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
             raise RuntimeError("conversation_changed")
         if auto_payload and not automatic_scan_active(auto_payload):
             return {"thread_id":thread_id,"action":"skipped","reason":"automatic_scan_paused"}
+        await _refresh_draft_safety(result, thread_id, message_id, reply_language)
         draft_id = await gmail_call(
             "create_thread_draft_and_label", thread_id=thread_id, to_email=ctx["sender"],
             subject=ctx["subject"], rfc_message_id=rfc_id,

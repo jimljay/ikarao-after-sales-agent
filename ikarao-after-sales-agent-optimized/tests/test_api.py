@@ -272,6 +272,66 @@ class TestAPI(unittest.TestCase):
                 self.assertNotIn(SAFETY_HOLDING_REPLIES["en"], body)
                 self.assertEqual(label, "AI-Draft-Ready")
 
+    def test_safety_refresh_immediately_precedes_draft_or_preview_commit(self):
+        existing = {"id": "existing", "revision": "r1", "thread_revision": "v1"}
+        for preview in (True, False):
+            with self.subTest(preview=preview):
+                calls = MagicMock()
+                calls.gmail.find_workbench_draft.return_value = existing
+                calls.archive.legacy_preview.return_value = {}
+                calls.gmail.thread_has_draft_for_rfc_id.return_value = False
+                calls.gmail.get_latest_message_id.return_value = "m-t1"
+                calls.gmail.create_thread_draft_and_label.return_value = "draft-1"
+                calls.scan_active.return_value = True
+                calls.refresh = AsyncMock(wraps=main._refresh_draft_safety)
+                self.runner.process_ticket.return_value = good_result()
+                payload = None if preview else {"reply_language": "en"}
+                with patch("app.review_routes.draft_lookup", new=AsyncMock(return_value=existing)), \
+                        patch("app.review_routes.archive", return_value=calls.archive), \
+                        patch.object(main, "automatic_scan_active", calls.scan_active), \
+                        patch.object(main, "_refresh_draft_safety", calls.refresh), \
+                        patch.object(main, "_gmail_client", calls.gmail):
+                    asyncio.run(main._prepare_current_message(
+                        self.gmail.contexts["t1"], "t1", "m-t1", preview, payload, "en"))
+                calls.refresh.assert_awaited_once()
+                names = [name for name, _, _ in calls.method_calls]
+                index = names.index("refresh")
+                if preview:
+                    self.assertEqual(names[index-2:index+2], [
+                        "gmail.find_workbench_draft", "archive.legacy_preview", "refresh", "archive.event"])
+                    self.assertEqual(calls.archive.event.call_args.args[2], "replacement_preview")
+                else:
+                    self.assertEqual(names[index-2:index+2], [
+                        "gmail.get_latest_message_id", "scan_active", "refresh", "gmail.create_thread_draft_and_label"])
+
+    def test_triage_locks_only_the_finish_step_for_the_same_thread(self):
+        from app import ticket_triage_worker as worker
+        from app.mail_archive import MailArchive
+        from test_inbox_priority_language_v3 import msg
+
+        store = MailArchive(str(Path(self.tmp.name) / "mirror.db"), self.settings.support_email)
+        turn = msg("Which cable should I buy?")
+        store.save({"thread_id": "t1", "subject": turn["subject"], "turns": [turn]},
+                   {"latest_customer_message_id": turn["id"], "reply_state": "pending"}, [])
+        finish = worker.finish
+        steps = []
+
+        async def generate(**kwargs):
+            steps.append(("model", [key for _, key, _, _ in main._held_leases.get()]))
+            return MagicMock(raw_text=json.dumps({k: {"value": "other"} for k in ("goal", "fact", "impact")}))
+
+        def commit(store, tid, mark, result):
+            steps.append(("finish", [key for _, key, _, _ in main._held_leases.get()]))
+            self.assertEqual(result["status"], "ready")
+            return finish(store, tid, mark, result)
+
+        provider = MagicMock(generate_with_tools=generate)
+        with patch.object(main, "draft_create_lock", wraps=main.draft_create_lock) as lock, \
+                patch.object(worker, "finish", side_effect=commit):
+            self.assertTrue(asyncio.run(worker.process(store, self.settings, provider)))
+        lock.assert_called_once_with("t1")
+        self.assertEqual(steps, [("model", []), ("finish", [f"draft-create:{store.mailbox}:t1"])])
+
     def test_generation_failure_is_retriable_and_does_not_create_placeholder_draft(self):
         self.ready()
         self.runner.process_ticket.return_value = {**good_result(), "processing_error": True}

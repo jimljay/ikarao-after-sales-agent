@@ -137,8 +137,14 @@ def _hazards(text):
                     and not (re.match(r'(?:still|currently)\b', hit[0], re.I)
                              and re.search(r'\b(?:yesterday|last\s+\w+)\s*$', before, re.I))
                 )
+                present_after = bool(re.match(
+                    r'\s+(?:(?:am|is|are)(?:\s+(?:still|currently|actively|really|very|now))?\s+(?:\w+ing|hot|burning|smoking|sparking|melting|swelling|out|visible|present|coming|happening|on\s+fire)\b'
+                    r'|(?:has|have)\s+(?:just\s+|still\s+)?been\b'
+                    r'|(?:keeps?|continues?)\b)',
+                    after, re.I,
+                ))
                 # Recurrence alone can also be historical ("sparked again yesterday").
-                present = (ongoing or _CURRENT_BEFORE_HAZARD.search(before)
+                present = (ongoing or present_after or _CURRENT_BEFORE_HAZARD.search(before)
                            or re.match(rf'\s*(?:again\s+)?(?:{CURRENT_TIME.pattern}|正在|仍在)',after,re.I))
                 if PAST.search(clause) and not present:
                     result.history_concepts.add(concept)

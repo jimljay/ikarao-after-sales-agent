@@ -30,6 +30,8 @@ class TurnEvidence(unittest.TestCase):
     def test_yesterday_dates_the_plug_in_but_not_todays_fire(self):
         for body, expected in (
             ('It sparked when I plugged it in yesterday.', ('history', 3, False)),
+            ('Flames are coming out of the battery after I charged it yesterday.', ('active', 5, True)),
+            ('Flames were coming out of the battery after I charged it yesterday.', ('history', 3, False)),
             ('My speaker is on fire today after it stopped charging yesterday.', ('active', 5, True)),
         ):
             with self.subTest(body=body):

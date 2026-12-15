@@ -80,7 +80,9 @@ async def process(store,settings,provider=None,guard=None):
         n=mark['attempts']
         result.update(status='exhausted' if n>=3 else 'retry',next=time.time()+min(3600,120*2**min(n,4)))
     if guard:await asyncio.to_thread(guard)
-    return await asyncio.to_thread(finish,store,tid,mark,result)
+    from app import main
+    async with main.draft_create_lock(tid):
+        return await asyncio.to_thread(finish, store, tid, mark, result)
 
 
 async def loop():
