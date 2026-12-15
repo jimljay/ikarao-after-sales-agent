@@ -86,7 +86,7 @@ def _inputs(store, view, email, base):
                 elif item['field'] != 'phone':
                     evidence.append(item)
     for turn in customer_turns:
-        subject=customer_inquiry.serial_subject(view,turn,store.mailbox,email)
+        subject=customer_inquiry.serial_subject(view,turn,store.mailbox,email,turns=customer_turns)
         evidence.extend(sn_device.subject_facts(subject,turn,view))
     from app.image_evidence import aggregate
     for fact in aggregate(view.get('attachment_readings',[]),set(by_id),view['thread_id'])['facts']:

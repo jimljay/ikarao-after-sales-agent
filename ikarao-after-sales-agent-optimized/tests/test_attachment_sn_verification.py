@@ -12,6 +12,7 @@ import test_api
 import test_photo_serial
 from app.attachment_sn_verification import observation
 from app import company_device_lookup as devices, document_reading as docs, feature_routes, image_evidence, mail_sync
+from app import customer_inquiry, customer_profiles
 from app.customer_inquiry import read
 
 SN='GDS2b24990200123'
@@ -141,6 +142,41 @@ class VerifySerial(unittest.TestCase):
         self.assertEqual(inquiry['models'],['Shell S2'])
         self.assertIs(inquiry['sn_manual'],False)
         self.assertIn(result['profile']['product_summary'].get('serial_number'),(PHOTO_SN,None))
+
+    def test_chinese_same_model_swap_stops_manual_edit_and_clear_on_plain_followup(self):
+        store=feature_routes.store()
+        for clear in (False,True):
+            with self.subTest(clear=clear):
+                tid='swap-clear' if clear else 'swap-edit'
+                email=tid+'@example.com'
+                turns=[dict(id='m1',sender=email,body='My Break X1 will not charge.')]
+                view={'thread_id':tid,'turns':turns}
+                inquiry=customer_inquiry.ensure(store,view,email)
+                serial='BKX1f14820573619'
+                for value in ([serial,''] if clear else [serial]):
+                    saved=customer_profiles.manual_save(store,email,{'serial_number':value},[],
+                        store.customer(email)['revision'],'operator',tid,inquiry_revision=inquiry['revision'])
+                    inquiry=saved['inquiry']
+                self.assertIs(inquiry['sn_manual'],True)
+                profile=store.customer(email)
+                self.assertEqual(profile['fields']['serial_number'],'' if clear else serial)
+                self.assertEqual(profile['sources']['serial_number']['message_id'],'m1')
+
+                turns.append(dict(id='m2',sender=email,body='这是另一台 Break X1'))
+                swapped=customer_inquiry.ensure(store,view,email)
+                self.assertIs(swapped['sn_manual'],False)
+                self.assertEqual(swapped['topic_start_message_id'],'m2')
+                turns.append(dict(id='m3',sender=email,body='Any news?'))
+                followup=customer_inquiry.ensure(store,view,email)
+                self.assertEqual(followup['models'],['Break X1'])
+                self.assertIs(followup['sn_manual'],False)
+                self.assertEqual(followup['sn_hints'],[])
+                # The summary also guards against a stale manual flag from an earlier snapshot.
+                for row in (followup,dict(followup,sn_manual=True)):
+                    summary,ambiguous,sources=customer_inquiry.product_summary(view,email,row,profile,store.mailbox,True)
+                    self.assertNotIn('serial_number',summary)
+                    self.assertNotIn('serial_number',sources)
+                    self.assertNotIn('serial_number',ambiguous)
 
     def test_plain_followup_keeps_manual_correction_of_first_photo(self):
         profile=self.manual_followup(first_ocr=True,photo=False)

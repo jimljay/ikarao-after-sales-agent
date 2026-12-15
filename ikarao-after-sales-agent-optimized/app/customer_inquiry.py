@@ -11,6 +11,9 @@ from app.workbench_features import FeatureConflict
 
 MODEL=re.compile(r'(?<![A-Za-z0-9_])(?:Break\s*X0?[12](?:[-\s]*(?:power\s+cable|carrying\s+case|dust\s+bag))?|Shell\s*S0?[123]|Sparkle\s*K1|Sense\s*(?:500|Sub)|TurnUp|Prism\s*L1|MICBOX\s*PRO|M(?:27|29B?|36)|K(?:10|30|50|70|90)|(?:SS|MS|DB|LUG|STRAP)\s*\d+|X0?[12]|S0?[123]|WBT\d+[A-Z]?)(?![A-Za-z0-9_])',re.I)
 QUESTION=re.compile(r'\?|？|\b(?:about|compar\w*|vs\.?|versus|which|difference|interested|consider\w*|buy|purchase|looking\s+(?:at|for)|new question)\b|咨询|想问|对比|比较|哪个|区别|想买',re.I)
+_DEVICE_SWAP = re.compile(r'(?i)different (?:device|product|model)|another (?:device|product)|new (?:topic|question)|换个|另一(?:台|个(?:设备|型号|问题))')
+_SERIAL_CORRECTION = re.compile(r'(?i)\b(?:correction|correct (?:serial|s/?n)|wrong serial)\b|更正|纠正')
+_REPLY_PREFIX = re.compile(r'(?i)^\s*(?:re|fw|fwd|aw|回复|答复)\s*[:：]')
 
 
 def initialize(s):
@@ -103,19 +106,46 @@ def order_subject(view,turn,mailbox,email,*,mixed_senders=None):
     return subject
 
 
+def _normalized_subject(subject):
+    while prefix := _REPLY_PREFIX.match(subject):
+        subject = subject[prefix.end():]
+    return subject.strip().casefold()
+
+
+def _serial_keys(text):
+    from app.company_device_lookup import registry_key
+    return {registry_key(match.group()) for match in sn_device.matches(text, complete=True)}
+
+
 def serial_subject(view,turn,mailbox,email,turns=None):
     subject=message_subject(view,turn,mailbox,email)
     body=clean(turn.get('body',''))
     # A corrected number or explicitly new topic supersedes a carried-over title.
-    if re.search(r'(?i)\b(?:correction|correct (?:serial|s/?n)|different device|another device|new (?:question|topic)|wrong serial)\b|更正|纠正|另一台|换个',body):
+    if _DEVICE_SWAP.search(body) or _SERIAL_CORRECTION.search(body):
         return ''
-    if turns is not None and re.match(r'(?i)^\s*(?:re|fw|fwd|aw|回复|答复)\s*[:：]',subject):
-        idx=next((i for i,t in enumerate(turns)
-                  if t is turn or (turn.get('id') and t.get('id')==turn.get('id'))),-1)
-        for t in turns[:idx+1]:
-            text=clean(t.get('body',''))
-            if _has_device_swap(text) or re.search(r'(?i)\b(?:correction|correct (?:serial|s/?n)|wrong serial)\b|更正|纠正',text):
-                return ''
+    if turns is None or not _REPLY_PREFIX.match(subject):
+        return subject
+
+    idx = next((i for i, t in enumerate(turns)
+                if t is turn or (turn.get('id') and t.get('id') == turn.get('id'))), -1)
+    for swap_idx in range(idx - 1, -1, -1):
+        text = clean(turns[swap_idx].get('body', ''))
+        if _has_device_swap(text) or _SERIAL_CORRECTION.search(text):
+            break
+    else:
+        return subject
+
+    # A reply may introduce a new serial even when the mail client keeps "Re:".
+    pre_swap_subjects = set()
+    pre_swap_sns = set()
+    for prior in turns[:swap_idx + 1]:
+        title = message_subject(view, prior, mailbox, email)
+        pre_swap_subjects.add(_normalized_subject(title))
+        pre_swap_sns.update(_serial_keys(title))
+        pre_swap_sns.update(_serial_keys(clean(prior.get('body', ''))))
+    subject_sns = _serial_keys(subject)
+    if _normalized_subject(subject) in pre_swap_subjects or (subject_sns and subject_sns <= pre_swap_sns):
+        return ''
     return subject
 
 
@@ -179,8 +209,7 @@ def read(s,thread_id,email):
 
 
 def _has_device_swap(text):
-    return sn_device.multiple_devices(text) or bool(re.search(
-        r'(?i)different (?:device|product|model)|another (?:device|product)|new (?:topic|question)|换个|另一个(?:设备|型号|问题)',text))
+    return sn_device.multiple_devices(text) or bool(_DEVICE_SWAP.search(text))
 
 
 def ensure(s,view,email):

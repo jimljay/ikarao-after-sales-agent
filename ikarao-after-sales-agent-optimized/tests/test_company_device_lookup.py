@@ -200,6 +200,50 @@ class DeviceLookup(unittest.TestCase):
                     self.assertEqual(summary['serial_number'],SERIAL)
                     self.assertEqual(sources['serial_number']['message_id'],'m3')
 
+    def test_third_turn_reply_after_swap_only_uses_new_subject_serial(self):
+        store=feature_routes.store()
+        email='alex@example.com'
+        settings=SimpleNamespace(llm_api_key='mock',llm_provider='mock',llm_model='mock')
+
+        async def cite_latest(*,user_prompt,**kwargs):
+            facts=json.loads(user_prompt)['facts']
+            return SimpleNamespace(raw_text=json.dumps({
+                'models':[{'name':'Break X1','message_id':'m2'}],
+                'fact_ids':[key for key,(mid,field,_) in facts.items() if mid=='m3' and field=='serial_number'],
+                'issue':'Charging','reason':'The customer switched to the Break X1 in m2.'}))
+
+        for serial,expected in ((SERIAL,None),(SECOND,SECOND)):
+            with self.subTest(serial=serial):
+                subject='Re: SN: '+serial
+                turns=[dict(id='m1',sender=email,subject='SN: '+SERIAL,body='It will not charge.'),
+                       dict(id='m2',sender=email,subject='Re: SN: '+SERIAL,body='这是另一台 Break X1'),
+                       dict(id='m3',sender=email,subject=subject,body='Any news?')]
+                view={'thread_id':'swap-'+serial,'turns':turns}
+                self.assertEqual(customer_inquiry.serial_subject(
+                    view,turns[-1],store.mailbox,email,turns=turns),subject if expected else '')
+                inquiry=customer_inquiry.ensure(store,view,email)
+                self.assertEqual([h['method'] for h in inquiry['sn_hints']],['customer_subject'] if expected else [])
+                summary,_=customer_inquiry.product_summary(view,email,inquiry,store.customer(email),store.mailbox)
+                self.assertEqual(summary.get('serial_number'),expected)
+                resolved=asyncio.run(inquiry_resolution.resolve(
+                    store,view,email,settings,SimpleNamespace(generate_with_tools=cite_latest)))
+                self.assertEqual(resolved['resolution_status'],'resolved')
+                self.assertEqual(resolved['relevant_facts'],[['m3','serial_number',expected]] if expected else [])
+
+    def test_reply_subject_after_correction_compares_titles_and_complete_body_serials(self):
+        mailbox=feature_routes.store().mailbox
+        email='alex@example.com'
+        turns=[dict(id='m1',sender=email,subject='Charging',body='SN: '+SERIAL),
+               dict(id='m2',sender=email,subject='Re: Charging',body='Correction: wrong serial.'),
+               dict(id='m3',sender=email,body='Any news?')]
+        view={'thread_id':'correction','turns':turns}
+        for subject,keep in (('答复： Fwd: AW: CHARGING',False),('Re: New details',True),
+                             ('Re: Label '+SERIAL.upper(),False),('Re: '+SERIAL+' and '+SECOND,True)):
+            with self.subTest(subject=subject):
+                turns[-1]['subject']=subject
+                self.assertEqual(customer_inquiry.serial_subject(
+                    view,dict(turns[-1]),mailbox,email,turns=turns),subject if keep else '')
+
     def test_same_model_in_body_preserves_manual_serial_after_subject_or_photo(self):
         store=feature_routes.store()
         settings=SimpleNamespace(llm_api_key='mock',llm_provider='mock',llm_model='mock')
