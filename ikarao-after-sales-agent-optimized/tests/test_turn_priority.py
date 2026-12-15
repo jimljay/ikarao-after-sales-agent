@@ -52,6 +52,15 @@ class TurnEvidence(unittest.TestCase):
         self.assertEqual((result['priority_safety'], result['priority']), ('active', 5))
         self.assertIs(result['priority_fire'], True)
 
+    def test_only_unqualified_denial_retires_subject_fire(self):
+        for title, body, expected in (
+            ('Charger is on fire', 'No flames from the speaker, only from the charger.', ('active', 5, True)),
+            ('Battery on fire', 'No flames anymore.', ('none', 2, False)),
+        ):
+            with self.subTest(title=title, body=body):
+                result = rate(body, title=title)
+                self.assertEqual((result['priority_safety'], result['priority'], result['priority_fire']), expected)
+
     def test_body_only_suppresses_the_matching_subject_hazard(self):
         for body, expected in (
             ('It smoked yesterday.', ('active', 5, True)),

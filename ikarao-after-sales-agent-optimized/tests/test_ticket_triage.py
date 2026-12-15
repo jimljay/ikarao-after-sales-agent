@@ -2,9 +2,12 @@
 import asyncio
 import json
 import tempfile
+import threading
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from app import ticket_triage as tt, ticket_triage_worker as worker
 from app.mail_archive import MailArchive
@@ -27,6 +30,47 @@ def returns(rows):
                            ('impact','return_decision_pending',len(rows)-1),
                            ('fact','ordered_vs_received',0)]}
 
+
+async def assert_cancelled_write_locked(test, operation, owner, method):
+    """Pause a real SQLite write until cancellation has reached the caller."""
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    resume = threading.Event()
+    events = []
+    write = getattr(owner, method)
+
+    @asynccontextmanager
+    async def lock(tid):
+        events.append(('locked', tid))
+        try:
+            yield
+        finally:
+            events.append('released')
+
+    def blocked_write(*args, **kwargs):
+        events.append('started')
+        loop.call_soon_threadsafe(started.set)
+        if not resume.wait(5):
+            raise TimeoutError('write was never resumed')
+        result = write(*args, **kwargs)
+        events.append('finished')
+        return result
+
+    with patch('app.main.draft_create_lock', lock), patch.object(owner, method, blocked_write):
+        task = asyncio.create_task(operation)
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            test.assertFalse(task.done())
+            test.assertEqual(events, [('locked', 't'), 'started'])
+        finally:
+            resume.set()
+        with test.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        test.assertEqual(events, [('locked', 't'), 'started', 'finished', 'released'])
+
+
 class TicketTriage(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
@@ -44,6 +88,12 @@ class TicketTriage(unittest.TestCase):
             return json.loads(db.execute('select summary from mail_threads where mailbox=? and id=?',(BOX,'t')).fetchone()[0])
     def run_worker(self):
         return asyncio.run(worker.process(self.store,self.settings,self.provider))
+
+    def test_cancel_during_finish_holds_lock_until_triage_commits(self):
+        self.save(msg('Which model did I receive?'))
+        operation = worker.process(self.store, self.settings, self.provider)
+        asyncio.run(assert_cancelled_write_locked(self, operation, worker, 'finish'))
+        self.assertEqual(self.summary()['ticket_triage']['status'], 'ready')
 
     def test_amazon_order_changes_local_fingerprint_but_not_model_input(self):
         orders = ('112-1234567-1234567', '112-7654321-7654321')

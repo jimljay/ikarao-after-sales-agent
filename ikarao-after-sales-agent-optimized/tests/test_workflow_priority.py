@@ -22,6 +22,26 @@ class WorkflowPriority(unittest.TestCase):
     summary=fixtures.TicketTriage.summary
     run_worker=fixtures.TicketTriage.run_worker
 
+    def test_cancel_during_priority_put_holds_lock_until_edit_commits(self):
+        from app import review_routes
+
+        turn = msg('Which cable can I use?')
+        self.save(turn)
+        mid = turn['id']
+        current = self.store.turn_rating('t', mid)
+        payload = review_routes.PriorityEdit(message_id=mid, revision=current['priority_revision'],
+                                             priority=3, reason='Manual review')
+        request = SimpleNamespace(state=SimpleNamespace(actor={'id': 'reviewer'}))
+        with patch('app.mail_sync.store', return_value=self.store):
+            operation = review_routes.change_thread_priority('t', payload, request)
+            asyncio.run(fixtures.assert_cancelled_write_locked(self, operation, self.store, 'turn_rating'))
+        saved = self.store.turn_rating('t', mid)
+        self.assertEqual((saved['priority_source'], saved['business_priority'], saved['priority_reason']),
+                         ('manual', 3, 'Manual review'))
+        with self.store.connection() as db:
+            rows = db.execute('SELECT thread_id, message_id, actor FROM mail_priority_audit').fetchall()
+        self.assertEqual([tuple(row) for row in rows], [('t', mid, 'reviewer')])
+
     def rate(self,turns,values,refs=None):
         self.save(*turns)
         def answer(rows):

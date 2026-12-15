@@ -123,7 +123,9 @@ def _hazards(text):
                 # A negated list can share a single 'no', as in 'no sparks or smoke'.
                 listed=re.search(r"(?i)(?:\b(?:no|without)\b|没有|并无)\s*(?:(?:smok\w*|sparks?|flames?|overheating|火花|冒烟|过热)(?:\s*(?:,|or|and|、|或|和)\s*))+?$",before)
                 if listed or NEG.search(before):
-                    result.denied_concepts.add(concept)
+                    # A denial about one device may leave the subject's hazard active on another.
+                    if not re.search(r'(?i)\b(?:only|except|instead|rather|but)\b|只是|而是|除了', after):
+                        result.denied_concepts.add(concept)
                     continue
                 if re.search(r'\b(?:if|in case of|what if|risk of)\b[^,]{0,35}$|如果.{0,12}$',before,re.I):
                     continue

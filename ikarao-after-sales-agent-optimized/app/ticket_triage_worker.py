@@ -1,5 +1,6 @@
 """One leased mirror item per authorized inbox per cycle; no Gmail reads or writes."""
 import asyncio
+import contextlib
 import json
 import os
 import time
@@ -82,7 +83,13 @@ async def process(store,settings,provider=None,guard=None):
     if guard:await asyncio.to_thread(guard)
     from app import main
     async with main.draft_create_lock(tid):
-        return await asyncio.to_thread(finish, store, tid, mark, result)
+        call = asyncio.create_task(asyncio.to_thread(finish, store, tid, mark, result))
+        try:
+            return await asyncio.shield(call)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await call
+            raise
 
 
 async def loop():
