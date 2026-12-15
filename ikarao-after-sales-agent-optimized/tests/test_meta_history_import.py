@@ -1,0 +1,51 @@
+import tempfile
+import unittest
+from collections import Counter
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from app.operations import OperationsStore
+from app.social_inbox import digest, save_message
+from scripts.import_meta_history import HistoricalRecords, GraphFailure, collect, pages
+
+
+class HistoryImport(unittest.TestCase):
+    def test_two_channels_pagination_and_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = OperationsStore('sqlite', str(Path(tmp) / 'test.db'))
+            self.addCleanup(store.close)
+            for channel, owner, peer in [('facebook','123','visitor'), ('instagram','789','visitor')]:
+                time = '2026-12-14T10:00:00+00:00'
+                def msg(mid, sender, recipient):
+                    return {'id':mid,'from':{'id':sender},'to':{'data':[{'id':recipient}]},
+                            'created_time':time,'message':'sample'}
+                def http(request):
+                    self.assertEqual(request.method,'GET')
+                    self.assertNotIn('access_token',request.url.params)
+                    if request.url.params.get('after')=='more':
+                        return httpx.Response(200,json={'data':[msg('m2',owner,peer)]})
+                    return httpx.Response(200,json={'data':[{'id':'conv','messages':{
+                        'data':[msg('m1',peer,owner),msg('other','foreign','foreign2')],
+                        'paging':{'next':'https://graph.facebook.com/v27.0/conv/messages?after=more&access_token=fixture'}}}]})
+                # A newer signed inbound arrives before the history run.
+                obj='page' if channel=='facebook' else 'instagram'
+                save_message(store,dict(channel=obj,asset_id=owner,peer_id=peer,message_id='recent',
+                                        direction='inbound',text='current',timestamp_ms=1800000000000))
+                evidence_key='social-evidence:'+digest(channel,owner)
+                evidence=store.get(evidence_key)
+                for _ in range(2):
+                    counts=Counter()
+                    with httpx.Client(base_url='https://graph.facebook.com/v27.0/',transport=httpx.MockTransport(http)) as client:
+                        collect(client,channel,'123','123',owner,HistoricalRecords(store),counts,1800000000000)
+                    self.assertEqual(counts['processed'],2)
+                    self.assertEqual(counts['unresolved_identity_or_time'],1)
+                thread_id=digest(channel,owner,peer)
+                self.assertEqual(store.get('social-thread:'+thread_id)['last_message'],'current')
+                self.assertEqual(store.get(evidence_key),evidence)
+                self.assertEqual(store._conn.execute('select count(*) from operations where kind=?',
+                                                     ('social-messages:'+thread_id,)).fetchone()[0],3)
+
+    def test_pagination_never_follows_foreign_host(self):
+        with self.assertRaises(GraphFailure):
+            list(pages(None, {'data':[],'paging':{'next':'https://other.invalid/'}}))
