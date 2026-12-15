@@ -70,7 +70,7 @@ IMPACTS = {'return_decision_pending','dispatch_window_at_risk','core_use_blocked
            'continued_disruption','recipient_reports_nonreceipt','claim_window_at_risk','physical_danger_now','information_only',
            'resolved_no_action','no_customer_request','other','unknown'}
 
-_ORDER_REF=re.compile(r"\bIKA\d{3,12}\b|\b\d{3}-\d{7}-\d{7}\b",re.I)
+_ORDER_REF = re.compile(r'(?<![A-Za-z0-9])(?:IKA\d{3,12}|\d{3}-\d{7}-\d{7})(?![A-Za-z0-9])', re.I)
 
 
 def _order_refs(text):

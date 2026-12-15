@@ -65,6 +65,29 @@ class TicketTriage(unittest.TestCase):
         self.assertNotEqual(hashes[0], hashes[1])
         self.assertEqual(self.provider.inputs[0], self.provider.inputs[1])
 
+    def test_cjk_adjacent_order_refs_distinguish_shipments_only_locally(self):
+        for first, second in (('IKA12345', 'IKA54321'), ('112-1234567-1234567', '112-7654321-7654321')):
+            with self.subTest(first=first, second=second):
+                samples = []
+                for order in (first, second):
+                    turn = msg(f'订单{order}未收到')
+                    turn['subject'] = 'Re: Order'
+                    rows = tt.source_rows({'turns': [turn], 'subject': turn['subject']})
+                    self.assertEqual(rows[0]['text'], '订单[redacted]未收到')
+                    self.save(turn)
+                    self.assertEqual(self.summary()['triage_input_hash'], tt.fingerprint(rows))
+                    self.assertTrue(self.run_worker())
+                    prompt = self.provider.inputs[-1]
+                    self.assertEqual(prompt[0]['text'], rows[0]['text'])
+                    self.assertNotIn('order_refs', prompt[0])
+                    self.assertNotIn(order, json.dumps(prompt))
+                    samples.append(rows)
+                a, b = samples
+                self.assertNotEqual(tt.fingerprint(a), tt.fingerprint(b))
+                self.assertTrue(tt.distinct_shipments(a[0], b[0]))
+                self.assertFalse(tt.distinct_shipments(a[0], a[0]))
+                self.assertEqual(self.provider.inputs[-2], self.provider.inputs[-1])
+
     def test_semantic_decision_changes_rating_and_survives_repeat_sync(self):
         a=msg('I bought the larger model. The carton carries a different name.')
         b=msg('Which one did you receive?',.12,'support')

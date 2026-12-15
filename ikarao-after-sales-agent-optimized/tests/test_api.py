@@ -14,7 +14,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi.testclient import TestClient
 
 from app import main
+from app.agent_runner import SAFETY_HOLDING_REPLIES
 from app.config import Settings
+from app.mail_display import initial_reply_body
 from app.operations import OperationsStore
 from app.state_store import SQLiteStateStore
 
@@ -217,6 +219,58 @@ class TestAPI(unittest.TestCase):
             asyncio.run(main.run_one_job())
         self.assertEqual(len(self.gmail.created), 1)
         self.assertTrue(self.processed.is_processed("m-t1"))
+
+    def _prepare_with_late_rating(self, workbench_prepare, rating):
+        tid = "t1"
+        ctx = self.gmail.contexts[tid]
+        mid = ctx["latest_message_id"]
+        existing = {"id": "existing", "revision": "r1", "thread_revision": "v1"}
+        self.gmail.find_workbench_draft = MagicMock(return_value=existing)
+        self.runner.process_ticket.return_value = {**good_result(), "support_plan": {"priority_safety": "none"}}
+
+        def late_rating(path, mailbox, thread_id, message_id):
+            # Triage finished during generation. Only expose it under this thread's create lock.
+            self.assertEqual((mailbox, thread_id, message_id), (self.settings.support_email, tid, mid))
+            self.runner.process_ticket.assert_awaited()
+            self.assertIn(f"draft-create:{mailbox}:{tid}", [key for _, key, _, _ in main._held_leases.get()])
+            return rating
+
+        with patch("app.mail_priority.local_rating", side_effect=late_rating) as lookup, \
+                patch("app.review_routes.draft_lookup", new=AsyncMock(return_value=existing)), \
+                patch("app.review_routes.archive") as archive:
+            archive.return_value.legacy_preview.return_value = {}
+            result = asyncio.run(main._prepare_current_message(
+                ctx, tid, mid, workbench_prepare=workbench_prepare, auto_payload=None, requested_language="en"))
+            lookup.assert_called_once()
+        if workbench_prepare:
+            self.assertEqual(result["action"], "draft_available")
+            self.assertEqual(self.gmail.created, [])
+            event = archive.return_value.event
+            event.assert_called_once()
+            self.assertEqual(event.call_args.args[:3], (tid, existing["id"], "replacement_preview"))
+            preview = event.call_args.args[3]
+            return preview["preview_body"], preview["status_label"]
+        self.assertEqual(result["action"], "draft_created")
+        self.assertEqual(len(self.gmail.created), 1)
+        draft = self.gmail.created[0]
+        return draft["reply_body"], draft["status_label"]
+
+    def test_late_active_safety_replaces_generated_reply_in_draft_and_preview(self):
+        rating = {"priority_safety": "active", "business_priority": 5, "priority_source": "automatic"}
+        for preview in (True, False):
+            with self.subTest(preview=preview):
+                body, label = self._prepare_with_late_rating(preview, rating)
+                self.assertEqual(body, initial_reply_body(SAFETY_HOLDING_REPLIES["en"]))
+                self.assertEqual(label, "AI-Escalation")
+
+    def test_late_manual_downgrade_keeps_generated_reply_in_draft_and_preview(self):
+        rating = {"priority_safety": "active", "business_priority": 3, "priority_source": "manual"}
+        for preview in (True, False):
+            with self.subTest(preview=preview):
+                body, label = self._prepare_with_late_rating(preview, rating)
+                self.assertIn(good_result()["draft_reply"], body)
+                self.assertNotIn(SAFETY_HOLDING_REPLIES["en"], body)
+                self.assertEqual(label, "AI-Draft-Ready")
 
     def test_generation_failure_is_retriable_and_does_not_create_placeholder_draft(self):
         self.ready()

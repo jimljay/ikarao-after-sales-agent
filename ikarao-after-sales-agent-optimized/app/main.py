@@ -17,7 +17,7 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from app.agent_runner import AfterSalesAgentRunner, apply_safety_guardrails
+from app.agent_runner import AfterSalesAgentRunner, SAFETY_HOLDING_REPLIES, apply_safety_guardrails
 from app.config import Settings
 from app.diagnostics import check_connection, configuration_status, safe_error, valid_secret
 from app.gmail_client import GmailServiceClient
@@ -320,6 +320,38 @@ async def handle_thread(thread_id: str, dry_run: bool = False, auto_payload: dic
             return await _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,auto_payload,requested_language)
 
 
+async def _refresh_draft_safety(result, thread_id, message_id, reply_language):
+    """Pick up triage completed while the generated draft waited for the create lock."""
+    settings = get_settings()
+    plan = result.get("support_plan") or {}
+    if settings.state_backend != "sqlite" or plan.get("priority_safety") == "active":
+        return
+
+    from app.mail_display import initial_reply_body
+    from app.mail_priority import local_rating
+    from app.mail_sync import archive_path
+    from app.turn_priority import POLICY
+
+    rating = await asyncio.to_thread(local_rating, archive_path(), settings.support_email, thread_id, message_id)
+    if not rating or rating.get("priority_safety") != "active":
+        return
+    manual = rating.get("priority_source") == "manual"
+    if manual and (rating.get("business_priority") or 0) < 5:
+        return
+
+    rank, reason, action = POLICY["danger"]
+    plan = dict(plan, priority_safety="active", priority_transport=False, priority_code="danger",
+                priority=rank, priority_reason=reason, priority_action=action)
+    if manual:
+        plan.update(priority_source="manual", priority=rating["business_priority"],
+                    priority_reason=rating.get("priority_reason", reason))
+        if "priority_revision" in rating:
+            plan["priority_revision"] = rating["priority_revision"]
+    body = SAFETY_HOLDING_REPLIES.get(reply_language, SAFETY_HOLDING_REPLIES["en"])
+    result.update(draft_reply=initial_reply_body(body), status_label="AI-Escalation",
+                  processing_error=False, support_plan=plan)
+
+
 async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,auto_payload,requested_language):
     from app.mail_disposition import active as marked_no_reply
     ignored={'thread_id':thread_id,'message_id':message_id,'action':'skipped','reason':'no_reply'}
@@ -403,6 +435,7 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
     async with draft_create_lock(thread_id):
         if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
             return ignored
+        await _refresh_draft_safety(result, thread_id, message_id, reply_language)
         if workbench_prepare:
             existing=await gmail_call('find_workbench_draft',thread_id,rfc_id)
             if existing:
@@ -410,7 +443,7 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
                         existing['id']==previous['id'] and existing.get('thread_revision')==previous.get('thread_revision') and
                         await asyncio.to_thread(archive().legacy_preview,existing,reply_language)=={}):
                     await asyncio.to_thread(archive().event,thread_id,existing['id'],'replacement_preview',
-                        {**{k:v for k,v in result.items() if k.startswith('knowledge_') or k in {'language_repair','erp_status','erp_evidence','attachment_readings','support_plan','reply_focus_review'}},
+                        {**{k:v for k,v in result.items() if k.startswith('knowledge_') or k in {'language_repair','erp_status','erp_evidence','attachment_readings','support_plan','reply_focus_review','status_label','processing_error'}},
                          'base_revision':existing['revision'],'thread_revision':existing.get('thread_revision'),
                          'requested_language':requested,'parent_message_id':message_id,
                          'target_reply_language':reply_language,'generated_replacement':True,'preview_body':result['draft_reply']})

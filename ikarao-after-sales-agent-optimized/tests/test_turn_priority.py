@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 
 from app.mail_priority import fields
-from app.turn_priority import HOUR, POLICY, best_deadline, evaluate, hazards
+from app.turn_priority import HOUR, POLICY, best_deadline, evaluate, hazards, outstanding_windows
 
 
 BASE = int(datetime(2026, 12, 9, 10, tzinfo=timezone.utc).timestamp() * 1000)
@@ -35,6 +35,20 @@ class TurnEvidence(unittest.TestCase):
             with self.subTest(body=body):
                 result = rate(body)
                 self.assertEqual((result['priority_safety'], result['priority'], result['priority_fire']), expected)
+
+    def test_yesterday_can_date_charging_or_the_heat_itself(self):
+        for body, expected in (
+            ('The battery is dangerously hot after I charged it yesterday.', ('active', 5)),
+            ('The battery was dangerously hot yesterday.', ('history', 3)),
+        ):
+            with self.subTest(body=body):
+                result = rate(body)
+                self.assertEqual((result['priority_safety'], result['priority']), expected)
+
+    def test_no_flames_does_not_negate_subject_explosion(self):
+        result = rate('No flames. What should I do?', title='Battery exploded')
+        self.assertEqual((result['priority_safety'], result['priority']), ('active', 5))
+        self.assertIs(result['priority_fire'], True)
 
     def test_body_only_suppresses_the_matching_subject_hazard(self):
         for body, expected in (
@@ -153,6 +167,21 @@ class TurnEvidence(unittest.TestCase):
                 self.assertEqual((row['business_priority'], row['priority_reason'], row['priority_action']),
                                  POLICY['last_chance'])
                 self.assertEqual((row['priority_deadline_kind'], row['priority_deadline_ms']), cutoff[:2])
+
+    def test_irreversible_return_beats_earlier_deadline_of_same_kind(self):
+        prior = [turn('My deadline is in 10 minutes.'), turn('My return deadline is in 30 minutes.')]
+        latest = 'Any update?'
+        due = ('other', BASE + 10 * 60000, None, False)
+        cutoff = ('other', BASE + 30 * 60000, None, True)
+        windows = outstanding_windows(latest, turn(latest), prior, reminder=True, waiting=True)
+        self.assertCountEqual(windows, [due, cutoff])
+        result = rate(latest, prior)
+        code = result['priority_code']
+        self.assertEqual(best_deadline(code, [due], BASE), ('due', due))
+        self.assertEqual(best_deadline(code, windows, BASE), ('last_chance', cutoff))
+        self.assertEqual(result['priority'], 5)
+        self.assertEqual(result['priority_reason'], POLICY['last_chance'][1])
+        self.assertEqual(result['priority_deadline_ms'], cutoff[1])
 
     def test_empty_windows_preserve_legacy_exact_and_day_only_deadlines(self):
         summary = dict(rate('Which cable should I use?'), priority_message_id='m', priority_deadlines=[])

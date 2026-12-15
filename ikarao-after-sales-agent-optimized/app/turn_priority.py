@@ -86,7 +86,9 @@ def _hazard_concept(mention):
         return 'smoke'
     if re.search(r'spark|火花', word):
         return 'spark'
-    if re.search(r'fire|flame|explod|起火|着火|烧毁', word):
+    if re.search(r'explod|爆炸', word):
+        return 'explosion'
+    if re.search(r'fire|flame|起火|着火|烧毁', word):
         return 'fire'
     if 'melt' in word:
         return 'melt'
@@ -128,8 +130,15 @@ def _hazards(text):
                 if re.match(r'\s+(?:has |have |is )?(?:stopped|gone|ended)\b',after,re.I):
                     result.history_concepts.add(concept)
                     continue
+                # Some matches include the verb, as in "is dangerously hot".
+                ongoing = bool(
+                    re.search(r'\b(?:am|is|are|still|currently|getting|feels?)\b', hit[0], re.I)
+                    and not re.search(r'\b(?:was|were|got|used to|previously)\s*$', before, re.I)
+                    and not (re.match(r'(?:still|currently)\b', hit[0], re.I)
+                             and re.search(r'\b(?:yesterday|last\s+\w+)\s*$', before, re.I))
+                )
                 # Recurrence alone can also be historical ("sparked again yesterday").
-                present = (_CURRENT_BEFORE_HAZARD.search(before)
+                present = (ongoing or _CURRENT_BEFORE_HAZARD.search(before)
                            or re.match(rf'\s*(?:again\s+)?(?:{CURRENT_TIME.pattern}|正在|仍在)',after,re.I))
                 if PAST.search(clause) and not present:
                     result.history_concepts.add(concept)
@@ -257,7 +266,7 @@ def outstanding_windows(current,last,prior,reminder,waiting):
                          if same_issue or (item[0] in kinds and item[0]!='other'))
     earliest={}
     for item in sorted(items,key=lambda x:x[1] or x[2]):
-        earliest.setdefault(item[0],item)
+        earliest.setdefault((item[0], bool(item[3])), item)
     return list(earliest.values())
 
 
