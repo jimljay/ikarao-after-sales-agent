@@ -51,7 +51,9 @@ def extract(payload, serial):
     return result('found', channel=value, question_id=210)
 
 
-def fetch(cfg, serial):
+def fetch(cfg, serial, *, deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + 10.0
     # The saved question returns raw rows. Project only these fields and check
     # the case of every returned SN again regardless of database collation.
     if not queryable_serial(serial):
@@ -62,12 +64,16 @@ def fetch(cfg, serial):
         'source-table': 'card__210', 'fields': [sn, channel],
         'filter': ['and', ['=', sn, serial], ['not-empty', channel]], 'limit': MAX_ROWS + 1}}
     try:
-        deadline = time.monotonic() + 4
         with httpx.Client(trust_env=False, timeout=3, follow_redirects=False) as client:
             with lookup_service_auth.service_headers(client,cfg['origin'],system='metabase',
-                    static_key=os.getenv('METABASE_API_KEY','')) as auth:
+                    static_key=os.getenv('METABASE_API_KEY',''), deadline=deadline) as auth:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return result('error', 'timeout')
                 with client.stream('POST', cfg['origin'] + '/api/dataset', json=query, headers={
-                        **auth, 'Accept-Encoding': 'identity'}) as response:
+                        **auth, 'Accept-Encoding': 'identity'}, timeout=max(0.1, min(3.0, remaining))) as response:
+                    if time.monotonic() > deadline:
+                        return result('error', 'timeout')
                     if response.status_code in (401, 403):
                         return result('error', 'permission_denied')
                     if response.status_code not in (200,202):

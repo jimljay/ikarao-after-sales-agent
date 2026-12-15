@@ -2,6 +2,7 @@
 import json
 import os
 import stat
+import time
 from contextlib import contextmanager
 
 import httpx
@@ -41,7 +42,9 @@ def cache_identity(static_key, prefix):
 
 
 @contextmanager
-def service_headers(client, origin, *, system, static_key=''):
+def service_headers(client, origin, *, system, static_key='', deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + 10.0
     metabase = system == 'metabase'
     if static_key:
         yield {'X-API-Key' if metabase else 'Authorization': static_key}
@@ -50,14 +53,26 @@ def service_headers(client, origin, *, system, static_key=''):
     if not pair:
         raise LoginError('missing_service_authorization')
     path = '/api/session' if metabase else '/login'
-    response = client.post(origin + path, json={'username': pair[0], 'password': pair[1]})
-    if response.status_code == 429:
-        raise LoginError('rate_limited')
-    if response.status_code in (400, 401, 403):
-        raise LoginError('permission_denied')
-    if response.status_code != 200 or len(response.content) > 16384:
-        raise LoginError('authentication_unavailable')
-    payload = response.json()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise httpx.TimeoutException('deadline')
+    with client.stream('POST', origin + path, json={'username': pair[0], 'password': pair[1]},
+                       timeout=max(0.1, min(3.0, remaining))) as response:
+        if response.status_code == 429:
+            raise LoginError('rate_limited')
+        if response.status_code in (400, 401, 403):
+            raise LoginError('permission_denied')
+        if response.status_code != 200:
+            raise LoginError('authentication_unavailable')
+        body = bytearray()
+        chunks = (response.content,) if response.is_stream_consumed else response.iter_bytes(chunk_size=4096)
+        for chunk in chunks:
+            if time.monotonic() > deadline:
+                raise httpx.TimeoutException('deadline')
+            if len(body) + len(chunk) > 16384:
+                raise LoginError('authentication_unavailable')
+            body.extend(chunk)
+    payload = json.loads(body)
     if not metabase and payload.get('code') != 200:
         raise LoginError('permission_denied')
     token = payload.get('id' if metabase else 'token')
@@ -67,11 +82,12 @@ def service_headers(client, origin, *, system, static_key=''):
     try:
         yield headers
     finally:
+        logout_timeout = min(1.5, max(0.3, deadline - time.monotonic()))
         try:
-            if metabase:
-                client.delete(origin + '/api/session', headers=headers)
-            else:
-                client.post(origin + '/logout', headers=headers)
+            with client.stream('DELETE' if metabase else 'POST',
+                               origin + ('/api/session' if metabase else '/logout'),
+                               headers=headers, timeout=logout_timeout):
+                pass
         except httpx.HTTPError:
             # Only this independently created session can be affected. Discard it locally.
             pass

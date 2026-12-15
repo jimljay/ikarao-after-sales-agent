@@ -266,6 +266,7 @@ def presales_inquiry(turn):
 
 def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     """Compact facts belong to the consultation, not any past order's device."""
+    from app.company_device_lookup import registry_key
     from app.workbench_features import extract_candidates
     turns=[t for t in scoped_view(view,email,mailbox).get('turns',[]) if not t.get('profile_file')]
     origin=inquiry.get('topic_start_message_id') or inquiry.get('source',{}).get('message_id')
@@ -386,17 +387,29 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
         if len(vals)==1:sources[key]=next(c for c in reversed(candidates) if c['field']==key and c['value']==vals[0])
         if len(vals)>1:ambiguous.append(key)
         source=profile.get('sources',{}).get(key,{})
-        if source.get('method')=='manual' and source.get('thread_id')==view['thread_id'] and (key=='phone' or source.get('inquiry_models')==models or key in {'serial_number','channel','order_number'} and source.get('message_id')==inquiry.get('latest_message_id') and source.get('message_id')):
-            summary[key]=profile.get('fields',{}).get(key,'')
-            sources[key]=source
-            if key in ambiguous:ambiguous.remove(key)
+        if source.get('method')!='manual' or source.get('thread_id')!=view['thread_id']:
+            continue
+        current=source.get('message_id') and source['message_id']==inquiry.get('latest_message_id')
+        manual_value=profile.get('fields',{}).get(key,'')
+        if key!='phone' and not current:
+            if source.get('inquiry_models')!=models:
+                continue
+            if key=='serial_number':
+                # Check all scoped candidates, including those filtered out of vals above.
+                manual_key=registry_key(manual_value)
+                if inquiry.get('sn_conflict') or any(
+                        c['field']==key and not sn_device.prefix_only(c['value'])
+                        and registry_key(c['value'])!=manual_key for c in candidates):
+                    continue
+        summary[key]=manual_value
+        sources[key]=source
+        if key in ambiguous:ambiguous.remove(key)
     summary={k:v for k,v in summary.items() if v}
     if not presales:
         from app.image_evidence import supplement
         supplement(view,inquiry,profile,summary,ambiguous,sources)
         if 'serial_number' not in ambiguous:
             from app.attachment_sn_verification import observation
-            from app.company_device_lookup import registry_key
             photo, conflict = observation(view,inquiry,profile,turns)
             prior = summary.get('serial_number')
             if conflict or (photo and prior and registry_key(prior) != registry_key(photo['value'])):

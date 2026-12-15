@@ -9,7 +9,7 @@ from unittest.mock import patch
 import httpx
 import test_api
 import test_workbench
-from app import company_device_lookup as devices, document_reading as docs, feature_routes, mail_sync
+from app import company_device_lookup as devices, customer_inquiry, document_reading as docs, feature_routes, mail_sync
 import test_photo_serial
 
 SERIAL='BKX1f14820573619'
@@ -98,6 +98,57 @@ class DeviceLookup(unittest.TestCase):
             finally:release.set()
             self.assertEqual(in_flight.result()['activation']['reason'],'changed')
         self.assertEqual(fetch.call_count,2)
+
+    def test_same_model_manual_serial_requires_consistent_evidence_on_followup(self):
+        models=['Break X1']
+        for mid,number,conflict,expected,method in (
+                ('old',SECOND,False,SECOND,'customer_mail'),
+                ('old','',True,None,None),
+                ('old',SERIAL.upper(),False,SERIAL,'manual'),
+                ('old','BKX1',False,SERIAL,'manual'),
+                ('old','',False,SERIAL,'manual'),
+                ('new',SECOND,True,SERIAL,'manual')):
+            with self.subTest(mid=mid,number=number,conflict=conflict):
+                source=dict(method='manual',thread_id='t1',message_id=mid,inquiry_models=models)
+                profile={'fields':{'serial_number':SERIAL},'sources':{'serial_number':source}}
+                inquiry=dict(models=models,latest_message_id='new',sn_conflict=conflict)
+                body='My Break X1.'+(' Serial Number: '+number if number else '')
+                self.data['turns'][0].update(id='new',body=body)
+                summary,ambiguous,sources=customer_inquiry.product_summary(
+                    self.data,'alex@example.com',inquiry,profile,feature_routes.store().mailbox,True)
+                self.assertEqual(summary.get('serial_number'),expected)
+                self.assertEqual(sources.get('serial_number',{}).get('method'),method)
+                self.assertEqual('serial_number' in ambiguous,expected is None)
+
+    def test_deleted_thread_during_lookup_releases_claim_and_rejects_stale_view(self):
+        def server(request):
+            mail_sync.store().remove('t1')
+            return httpx.Response(200,json=page([{'sn':SERIAL,'actAt':'2026-02-02'}]))
+        fetch=self.configure(server)
+        self.fixture(text='My Break X1. Serial Number: '+SERIAL)
+        response=self.client.get('/review/threads/t1/activation',headers=test_api.HEADERS)
+        fetch.assert_called_once()
+        self.assertEqual(response.json(),devices.result('unavailable','changed'))
+        store=feature_routes.store()
+        with store.db() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM company_serial_cache').fetchone())
+        args=(store,self.data,'alex@example.com')
+        self.assertEqual(devices.confirmed(*args,require_archived=True),('','','changed'))
+        self.assertEqual(devices.confirmed(*args),('m-t1',SERIAL,''))
+
+    def test_deleted_thread_on_final_check_discards_completed_cache_entry(self):
+        self.fixture(text='Serial Number: '+SERIAL)
+        self.configure(lambda request:httpx.Response(200,json=page([])))
+        original=devices.confirmed
+        def check(*args,**kwargs):
+            if check_call.call_count==3:
+                mail_sync.store().remove('t1')
+            return original(*args,**kwargs)
+        with patch.object(devices,'confirmed',side_effect=check) as check_call:
+            response=self.client.get('/review/threads/t1/activation',headers=test_api.HEADERS)
+        self.assertEqual(response.json(),devices.result('unavailable','changed'))
+        with feature_routes.store().db() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM company_serial_cache').fetchone())
 
     def test_missing_or_conflicting_inputs_and_mailbox_allowlist(self):
         fetch=self.configure(lambda r:httpx.Response(200,json=page([])))
@@ -210,6 +261,20 @@ class DeviceLookup(unittest.TestCase):
             self.assertEqual(devices.extract(page([good],2),SERIAL)['reason'],'incomplete_response')
             self.assertEqual(devices.extract(page([dict(good,sn=SECOND),good]),SERIAL)['first_activated_at'],'2026-02-02')
             for bad in [True,-1,None]:self.assertEqual(devices.extract({'data':{'records':[],'total':bad}},SERIAL)['status'],'error')
+
+    def test_static_key_deadline_before_and_during_device_request(self):
+        def late_body():
+            clock.monotonic.return_value=11
+            yield json.dumps(page([])).encode()
+        def server(request):
+            self.assertEqual(request.extensions['timeout'],httpx.Timeout(0.5).as_dict())
+            return httpx.Response(200,content=late_body())
+        with patch.dict(os.environ,COMPANY_SN_LOOKUP_TOKEN='synthetic'),patch.object(devices,'time') as clock:
+            clock.monotonic.return_value=10
+            transport=httpx.MockTransport(server)
+            for deadline in (10,10.5):
+                self.assertEqual(devices.fetch(CONFIG,SERIAL,transport=transport,deadline=deadline),
+                                 devices.result('error','timeout'))
 
     def test_new_service_credential_cannot_reuse_previous_authorization(self):
         def server(req):

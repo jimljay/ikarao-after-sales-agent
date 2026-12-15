@@ -106,7 +106,9 @@ def queryable_serial(serial):
     return not TOKEN.match(serial) or bool(BARE_SERIAL.fullmatch(serial))
 
 
-def fetch(cfg, serial, *, transport=None):
+def fetch(cfg, serial, *, transport=None, deadline=None):
+    if deadline is None:
+        deadline=time.monotonic()+10.0
     if not trusted_target(cfg):return result('unconfigured','invalid_configuration')
     production=cfg['environment']=='production'
     if not production and not isinstance(transport,httpx.MockTransport):
@@ -121,30 +123,34 @@ def fetch(cfg, serial, *, transport=None):
         try:
             with httpx.Client(trust_env=False,timeout=3,follow_redirects=False) as client:
                 for attempt in range(2):
-                    with lookup_service_auth.service_headers(client,origin,system='ikarao') as auth:
+                    with lookup_service_auth.service_headers(client,origin,system='ikarao',deadline=deadline) as auth:
                         value=fetch_authorized(cfg,serial,auth['Authorization'],transport,
-                                               detect_expiry=attempt==0)
+                                               detect_expiry=attempt==0,deadline=deadline)
                     if value.get('reason')!='session_expired':
                         return value
                     client.cookies.clear()
         except lookup_service_auth.LoginError as exc:return result('error',str(exc))
         except httpx.TimeoutException:return result('error','timeout')
         except (httpx.HTTPError,ValueError,TypeError,AttributeError):return result('error','authentication_unavailable')
-    return fetch_authorized(cfg,serial,secret,transport)
+    return fetch_authorized(cfg,serial,secret,transport,deadline=deadline)
 
 
-def fetch_authorized(cfg,serial,secret,transport,*,detect_expiry=False):
+def fetch_authorized(cfg,serial,secret,transport,*,detect_expiry=False,deadline=None):
+    if deadline is None:
+        deadline=time.monotonic()+3.0
+    remaining=deadline-time.monotonic()
+    if remaining<=0:return result('error','timeout')
     headers={'Authorization':secret,'Accept-Encoding':'identity','Content-Type':'application/json;charset=UTF-8'}
     body={'sn':serial,'current':1,'size':2,
           'email':'','countryFilter':'','model':'','actStartDate':'','actEndDate':''}
     try:
         # No browser session, redirects, ambient proxy or HTTP client access log.
         request=httpx.Request('POST',cfg['url'],json=body,headers=headers,
-                              extensions={'timeout':httpx.Timeout(2).as_dict()})
-        deadline=time.monotonic()+3
+                              extensions={'timeout':httpx.Timeout(max(0.1,min(3.0,remaining))).as_dict()})
         with (transport if transport is not None else httpx.HTTPTransport(trust_env=False,retries=0)) as connection:
             response=connection.handle_request(request)
             try:
+                if time.monotonic()>deadline:return result('error','timeout')
                 if detect_expiry and response.status_code==401:return result('error','session_expired')
                 if response.status_code in (401,403):return result('error','permission_denied')
                 if response.status_code==429:return result('error','rate_limited')
@@ -172,7 +178,7 @@ def fetch_authorized(cfg,serial,secret,transport,*,detect_expiry=False):
     except (KeyError,TypeError,AttributeError,ValueError,RecursionError):return result('error','unexpected_response')
 
 
-def confirmed(store, view, email):
+def confirmed(store, view, email, *, require_archived=False):
     """Re-read scoped stored evidence on completion, including concurrent manual changes."""
     from app.customer_history import identity
     from app.customer_inquiry import product_summary, read
@@ -180,7 +186,10 @@ def confirmed(store, view, email):
     from app.mail_sync import store as mail_store
     tid=view['thread_id']
     archive=mail_store()
-    current=archive.get(tid) or view
+    current=archive.get(tid)
+    if current is None:
+        if require_archived:return '', '', 'changed'
+        current=view
     if identity(current,store.mailbox)!=email:return '', '', 'changed'
     inquiry=read(store,tid,email)
     mid=inquiry.get('latest_message_id','')
@@ -247,12 +256,14 @@ def lookup(store,view,email):
 
 def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result):
     """Cache a narrow projection only for the current authorized device and message."""
+    from app.mail_sync import store as mail_store
     bound=mailboxes.current.get()
     if not bound or not bound.actor_id or bound.box['email'].casefold()!=store.mailbox or bound.box['id'] not in cfg['mailbox_ids']:
         return status_result('unavailable','mailbox_not_enabled')
     mailboxes.recheck()
     try:
-        mid,serial,reason=confirmed(store,view,email)
+        require_archived=mail_store().get(view['thread_id']) is not None
+        mid,serial,reason=confirmed(store,view,email,require_archived=require_archived)
         if reason:return status_result('conflict' if reason=='serial_conflict' else 'unavailable',reason)
         credential_scope=hashlib.sha256(authorization.encode()).hexdigest()
         key=hashlib.sha256(json.dumps([namespace,credential_scope,cfg,bound.box['id'],store.mailbox,view['thread_id'],email,mid,serial],sort_keys=True).encode()).hexdigest()
@@ -264,7 +275,7 @@ def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_r
             value=provider(cfg,serial)
             try:
                 mailboxes.recheck()
-                unchanged=confirmed(store,view,email)==(mid,serial,'')
+                unchanged=confirmed(store,view,email,require_archived=require_archived)==(mid,serial,'')
             except HTTPException:
                 with store.db() as db:db.execute('DELETE FROM company_serial_cache WHERE key=? AND token=?',(key,owner))
                 raise
@@ -272,12 +283,18 @@ def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_r
                 with store.db() as db:db.execute('DELETE FROM company_serial_cache WHERE key=? AND token=?',(key,owner))
                 return status_result('unavailable','changed')
             ttl={'found':900,'not_found':120,'conflict':120}.get(value['status'],30)
+            expires=time.time()+ttl
             with store.db() as db:
                 change=db.execute("UPDATE company_serial_cache SET token='',until=?,payload=? WHERE key=? AND token=?",
-                                  (time.time()+ttl,json.dumps(value),key,owner))
+                                  (expires,json.dumps(value),key,owner))
                 if not change.rowcount:return status_result('pending','superseded')
         mailboxes.recheck()
-        if confirmed(store,view,email)!=(mid,serial,''):return status_result('unavailable','changed')
+        if confirmed(store,view,email,require_archived=require_archived)!=(mid,serial,''):
+            if owner:
+                # The update released our token. Never remove a newer claim for this key.
+                with store.db() as db:
+                    db.execute("DELETE FROM company_serial_cache WHERE key=? AND token='' AND until=?",(key,expires))
+            return status_result('unavailable','changed')
         return {**value,'message_id':mid,'serial_number':serial,**({'environment':cfg['environment']} if 'environment' in cfg else {})}
     except sqlite3.Error:
         return status_result('error','storage_unavailable')
