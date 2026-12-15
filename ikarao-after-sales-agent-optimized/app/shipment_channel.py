@@ -13,6 +13,7 @@ from app.company_device_lookup import queryable_serial, scoped_lookup
 CHANNELS = {'线下', '亚马逊', '独立站', '沃尔玛'}
 MAX_ROWS = 200
 MAX_BYTES = 65536
+_DEFAULT_HTTP_TRANSPORT = httpx.HTTPTransport
 
 
 def result(status, reason='', **fields):
@@ -64,8 +65,13 @@ def fetch(cfg, serial, *, deadline=None):
         'source-table': 'card__210', 'fields': [sn, channel],
         'filter': ['and', ['=', sn, serial], ['not-empty', channel]], 'limit': MAX_ROWS + 1}}
     try:
-        with httpx.Client(trust_env=False, timeout=3, follow_redirects=False,
-                          transport=lookup_service_auth.deadline_transport(deadline + 1.0)) as client:
+        with httpx.Client(trust_env=False, timeout=3, follow_redirects=False) as client:
+            # Client keeps its own import of HTTPTransport. Honor an overridden
+            # public factory without creating a second pool on ordinary requests.
+            transport = None
+            if httpx.HTTPTransport is not _DEFAULT_HTTP_TRANSPORT:
+                transport = lookup_service_auth.deadline_transport(deadline + 1.0)
+            lookup_service_auth.attach_deadline(client, deadline + 1.0, transport=transport)
             with lookup_service_auth.service_headers(client,cfg['origin'],system='metabase',
                     static_key=os.getenv('METABASE_API_KEY',''), deadline=deadline) as auth:
                 remaining = deadline - time.monotonic()

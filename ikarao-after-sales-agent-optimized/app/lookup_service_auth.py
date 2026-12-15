@@ -62,6 +62,17 @@ def deadline_transport(deadline):
     return transport
 
 
+def attach_deadline(client, deadline, transport=None):
+    """Configure the client before its first request, preserving an injected mock."""
+    current = getattr(client, '_transport', None)
+    if isinstance(transport, httpx.MockTransport) and not isinstance(current, httpx.MockTransport):
+        if current is not None:
+            current.close()
+        client._transport = transport
+    elif hasattr(current, '_pool'):
+        current._pool._network_backend = _DeadlineBackend(deadline)
+
+
 class LoginError(Exception):
     pass
 

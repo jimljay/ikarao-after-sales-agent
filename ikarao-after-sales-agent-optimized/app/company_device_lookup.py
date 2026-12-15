@@ -121,9 +121,8 @@ def fetch(cfg, serial, *, transport=None, deadline=None):
             return result('unconfigured','missing_service_authorization')
         origin=PRODUCTION_URL.rsplit('/sysDevice/list',1)[0]
         try:
-            session_transport = (transport if isinstance(transport, httpx.MockTransport)
-                                 else lookup_service_auth.deadline_transport(deadline + 1.0))
-            with httpx.Client(trust_env=False,timeout=3,follow_redirects=False,transport=session_transport) as client:
+            with httpx.Client(trust_env=False, timeout=3, follow_redirects=False) as client:
+                lookup_service_auth.attach_deadline(client, deadline + 1.0, transport=transport)
                 for attempt in range(2):
                     with lookup_service_auth.service_headers(client,origin,system='ikarao',deadline=deadline) as auth:
                         value=fetch_authorized(cfg,serial,auth['Authorization'],transport,
