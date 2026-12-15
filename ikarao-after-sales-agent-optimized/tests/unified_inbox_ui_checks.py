@@ -579,6 +579,9 @@ with ExitStack() as stack:
         page.evaluate('refreshBackground()')
         assert len(traffic)==after
         page.locator('#mail-entry').click()
+        assert page.locator('#mail-folders').is_hidden() and page.locator('#phone-view').is_visible()
+        page.locator('#mail-entry').click()
+        page.locator('.rail [data-tab="archive"]').click()
         until("tab==='archive' && !paging")
         assert not page.locator('#phone-view').is_visible() and page.locator('#board').is_visible()
         page.locator('.rail [data-tab="drafts"]').click()

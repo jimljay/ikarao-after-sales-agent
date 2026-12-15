@@ -112,7 +112,7 @@ async def access(request: Request, response: Response):
     same_origin(request, required=request.method not in ('GET', 'HEAD') and actor['id'] != 'operator')
     response.headers['Cache-Control'] = 'no-store'
     from app import mailboxes
-    account=(request.method=='GET' and (path=='/review/phone-sync' or path.startswith('/review/phone-sync/'))) or path.startswith(('/review/mailboxes','/review/users')) or path in {
+    account=(request.method=='GET' and (path=='/review/phone-sync' or path.startswith('/review/phone-sync/'))) or path.startswith(('/review/mailboxes','/review/users','/review/social/')) or path in {
         '/review/start-link','/review/password','/review/account','/review/account-audit'}
     if path in ('/review/status','/review/profile') and 'x-mailbox-id' not in request.headers and 'mailbox_id' not in request.query_params:
         account=True

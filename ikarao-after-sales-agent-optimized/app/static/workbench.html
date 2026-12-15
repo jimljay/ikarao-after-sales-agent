@@ -397,8 +397,8 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 .app{grid-template-columns:112px minmax(0,1fr)}
 .rail{display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:12px 6px}
 .rail .nav.channel-nav{justify-content:flex-start;width:100%;gap:7px;padding:0 9px;font-weight:650}
-#mail-folders{display:grid;gap:2px;border-left:1px solid #ccd8d0;margin:0 0 6px 13px;padding-left:4px}
-#mail-folders .nav{width:100%;height:33px;justify-content:flex-start;padding:0 8px;font-size:13px;white-space:nowrap}
+.rail .nav-folders{display:grid;gap:2px;border-left:1px solid #ccd8d0;margin:0 0 6px 13px;padding-left:4px}
+.rail .nav-folders .nav{width:100%;height:33px;justify-content:flex-start;padding:0 8px;font-size:13px;white-space:nowrap}
 #phone-view{margin:12px;padding:18px 20px;border:1px solid var(--line);border-radius:8px;background:white;min-height:160px}
 #phone-retry[hidden],#phone-content[hidden]{display:none}
 #phone-content{display:grid;grid-template-columns:minmax(145px,1fr) minmax(170px,1.6fr) minmax(185px,1fr);gap:18px}
@@ -412,10 +412,27 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 .workspace.phone-open :is(#board,#health-strip,#toggle-list,#new-mail,#refresh,#auto-status,.top .mailbox){display:none!important}
 @media(max-width:760px){.app{grid-template-columns:77px minmax(0,1fr)}.rail{padding:8px 2px}
 .rail .nav.channel-nav{padding:0 3px;gap:4px;font-size:12px}
-#mail-folders{margin-left:5px}#mail-folders .nav{font-size:12px;padding:0 3px}.workspace{min-width:0}}
+.rail .nav-folders{margin-left:5px}.rail .nav-folders .nav{font-size:12px;padding:0 3px}.workspace{min-width:0}}
+.rail .nav-folders[hidden],#social-view[hidden]{display:none}
+.rail .nav.channel-nav,.rail .nav-folders .nav{flex-direction:row}
+.rail .channel-nav .group-arrow{width:12px;height:12px;margin-left:auto;flex:none}
+.rail .channel-nav[aria-expanded="true"] .group-arrow{transform:rotate(90deg)}
+.rail .channel-nav[aria-expanded]{gap:3px;padding-inline:3px;white-space:nowrap}
+.rail .channel-nav[aria-expanded]>svg:first-child{width:16px;flex:none}
+.workspace.social-open :is(#board,#health-strip,#toggle-list,#new-mail,#refresh,#auto-status,.top .mailbox){display:none!important}
+#social-view{flex:1;min-height:0;display:grid;grid-template-columns:minmax(185px,25%) minmax(220px,1fr) minmax(230px,33%);background:white;border-top:1px solid var(--line);overflow:hidden}
+#social-view>section{min-width:0;min-height:0;display:flex;flex-direction:column}
+#social-view>section+section{border-left:1px solid var(--line)}
+.social-head{display:flex;align-items:center;gap:8px;padding:13px 15px;border-bottom:1px solid var(--line);min-height:46px}.social-head h2{margin:0;font-size:15px}.social-head button{margin-left:auto}
+.social-scroll{flex:1;overflow:auto;min-height:0;padding:10px}.social-message{padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin-bottom:10px;overflow-wrap:anywhere}.social-message.out{background:var(--soft)}.social-message p{white-space:pre-wrap;margin:5px 0 0}
+.social-row{display:block;width:100%;text-align:left;background:white;color:var(--ink);border:0;border-radius:7px;padding:10px;font:inherit;cursor:pointer}.social-row.active{background:var(--soft);box-shadow:inset 3px 0 var(--green)}.social-row time{float:right;font-size:11px;color:var(--sub)}.social-row .excerpt{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--sub)}.social-row small,.social-message small{color:var(--sub)}
+.social-row strong{overflow-wrap:anywhere}.social-note{margin:7px 13px;color:var(--sub);font-size:12px;overflow-wrap:anywhere}#social-editor{flex:1;min-height:90px;margin:10px 14px;padding:12px;border:1px solid var(--line);border-radius:8px;resize:none;font:inherit;color:var(--ink)}
+.social-footer{display:flex;align-items:center;justify-content:space-between;padding:8px 14px 14px}.social-mobile{display:none}.social-review-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto}
+@media(max-width:760px){.app{grid-template-columns:92px minmax(0,1fr)}.rail .channel-nav[aria-expanded]{padding-inline:1px;gap:2px}
+#social-view{display:block;overflow:auto}#social-view>section{display:none;height:100%}#social-view[data-pane="list"] .social-list,#social-view[data-pane="thread"] .social-thread,#social-view[data-pane="draft"] .social-draft{display:flex}.social-mobile{display:inline-flex}}
 </style></head>
 <body>
-<div class="app"><nav class="rail" aria-label="主导航"><div class="brand">i.</div><button class="nav channel-nav" id="mail-entry" aria-controls="mail-folders"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>邮箱</button><div id="mail-folders" role="group" aria-label="邮箱文件夹"><button class="nav active" aria-current="page" data-tab="drafts">待回复</button><button class="nav" data-tab="mail">已回复</button><button class="nav" data-tab="archive">历史邮件</button></div><button class="nav channel-nav" data-tab="calls" aria-controls="phone-view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 3 3 4-2 3a15 15 0 0 0 6 6l3-2 4 3-1 3c-1 3-7 1-12-4S1 5 4 4z"/></svg>来电</button><div class="bottom"><button class="user" id="my-password" title="个人资料与权限" aria-label="个人资料与权限">IK</button></div></nav>
+<div class="app"><nav class="rail" aria-label="主导航"><div class="brand">i.</div><button class="nav channel-nav" id="mail-entry" aria-controls="mail-folders" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>邮箱<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div id="mail-folders" class="nav-folders" role="group" aria-label="邮箱文件夹"><button class="nav active" aria-current="page" data-tab="drafts">待回复</button><button class="nav" data-tab="mail">已回复</button><button class="nav" data-tab="archive">历史邮件</button></div><button class="nav channel-nav" data-tab="calls" aria-controls="phone-view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 3 3 4-2 3a15 15 0 0 0 6 6l3-2 4 3-1 3c-1 3-7 1-12-4S1 5 4 4z"/></svg>来电</button><button class="nav channel-nav" id="social-entry" aria-controls="social-folders" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a7 7 0 0 1-7 7H7l-4 3v-6a8 8 0 0 1 7-12h3a7 7 0 0 1 7 8Z"/></svg>社交私信<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div class="nav-folders" id="social-folders" role="group" aria-label="社交私信文件夹" hidden><button class="nav" data-tab="social-pending">待回复</button><button class="nav" data-tab="social-replied">已回复</button><button class="nav" data-tab="social-history">历史消息</button></div><div class="bottom"><button class="user" id="my-password" title="个人资料与权限" aria-label="个人资料与权限">IK</button></div></nav>
 <main class="workspace"><header class="top"><div class="top-title">IKARAO<span>客服工作台</span></div><button class="button subtle icon-tool" id="toggle-list" aria-label="收起或展开邮件列表" data-tool-tip="收起或展开邮件列表"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9 4v16"/></svg></button><div class="top-right"><span class="demo-badge hidden" id="mode-badge">本地工作台</span><button class="button subtle auto-status" id="auto-status" aria-label="运行状态" aria-haspopup="dialog" aria-controls="health-panel">检查中</button><div class="mailbox"><span class="dot"></span><span id="mailbox">邮箱未连接</span><select id="inbox-selector" class="hidden" aria-label="切换收件箱"></select></div><button class="button subtle hidden" id="open-learning">学习案例</button><button type="button" class="button subtle" id="current-user" aria-label="我的账号"></button><button class="button subtle icon-tool" id="refresh" aria-label="刷新邮件" data-tool-tip="刷新邮件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6"/><path d="M5.2 9a7.2 7.2 0 0 1 12.2-3L20 9M4 15l2.6 3a7.2 7.2 0 0 0 12.2-3"/></svg></button><button class="button subtle icon-tool" id="open-settings" aria-label="设置" data-tool-tip="设置" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.50 8.25 L19.17 9.81 L21.23 10.21 L21.23 13.79 L19.17 14.19 L18.50 15.75 L17.49 17.11 L18.17 19.09 L15.06 20.89 L13.69 19.31 L12.00 19.50 L10.31 19.31 L8.94 20.89 L5.83 19.09 L6.51 17.11 L5.50 15.75 L4.83 14.19 L2.77 13.79 L2.77 10.21 L4.83 9.81 L5.50 8.25 L6.51 6.89 L5.83 4.91 L8.94 3.11 L10.31 4.69 L12.00 4.50 L13.69 4.69 L15.06 3.11 L18.17 4.91 L17.49 6.89 Z"/><circle cx="12" cy="12" r="3"/></svg></button><button class="button primary" id="new-mail" aria-haspopup="dialog">写邮件</button><button class="button subtle" id="logout">退出</button></div></header>
 <section id="health-strip" class="hidden" role="status">
   <div class="health-heading"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3Z"/><path d="M12 9v5m0 2v2"/></svg><strong id="health-title"></strong></div>
@@ -456,6 +473,11 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
     </section>
   </div>
 </section>
+<div id="social-view" data-pane="list" hidden>
+<section class="social-list"><div class="social-head"><h2 id="social-title">社交私信</h2><button class="button subtle" id="social-refresh">刷新</button></div><p class="social-note" role="status" id="social-status"></p><div class="social-scroll" id="social-rows"></div><button class="button subtle hidden" id="social-more">加载更多</button></section>
+<section class="social-thread"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="list">返回列表</button><h2>客户对话</h2><button class="button subtle social-mobile" data-social-pane="draft">回复草稿</button></div><p class="social-note" id="social-recipient"></p><div class="social-scroll" id="social-messages"></div></section>
+<section class="social-draft"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="thread">返回对话</button><h2>回复草稿</h2></div><p class="social-note" id="social-sender"></p><textarea id="social-editor" maxlength="2000" aria-label="私信回复正文" placeholder="选择会话后编辑回复" disabled></textarea><div class="social-footer"><small role="status" id="social-draft-state"></small><button class="button primary" id="social-review" disabled>审核回复</button></div></section></div>
+<dialog id="social-confirm" class="feature-dialog" aria-labelledby="social-review-title"><div class="panel-nav"><h2 id="social-review-title">审核私信回复</h2></div><p id="social-target"></p><p class="social-review-text" id="social-final-text"></p><p id="social-review-note" role="status"></p><div class="feature-actions"><button class="button" id="social-cancel">返回编辑</button><button class="button primary" id="social-send">确认发送</button></div></dialog>
 <section class="board" id="board"><aside class="list"><div class="list-top"><div class="list-title hidden"><span id="list-title">待审核草稿</span> <span class="count" id="draft-count">0</span></div><label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" placeholder="搜索邮件…" aria-label="搜索草稿"></label><div class="mail-order"><select class="hidden" id="mail-source-filter" aria-label="邮箱来源"><option value="all">全部邮箱</option></select><select class="hidden" id="mail-channel" aria-label="来信渠道"><option value="all">全部渠道</option><option value="official">官网邮箱</option></select><button type="button" id="mail-sort" title="切换为最早在前">最新在前 ↓</button></div><div class="filters"><button class="filter active" data-filter="all">全部</button><button class="filter" data-filter="ready">有草稿</button><button class="filter" data-filter="attention">待起草</button><button type="button" id="priority-sort" class="hidden" role="switch" aria-checked="false"><span aria-hidden="true"></span>紧急优先</button></div><div class="filters hidden" id="history-filters" aria-label="历史邮件范围"><button class="filter active" data-archive="all">全部</button><button class="filter" data-archive="no_reply">不回复</button><button class="filter" data-archive="notice">系统通知</button></div></div><div id="history-export-bar" class="history-export-bar hidden">
 <span id="history-export-count" role="status"></span><button type="button" id="choose-export" title="选择要导出的邮件" aria-label="选择要导出的邮件">选择邮件</button>
 <details id="history-export-menu"><summary aria-label="历史邮件导出选项">导出<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class="history-export-options"><button type="button" id="export-excel">逐封导出 TXT<small>导出全部匹配邮件</small></button><button type="button" id="export-threads">按对话导出 TXT<small id="export-thread-count">已配对的来信与回复</small></button></div></details>
@@ -523,8 +545,10 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 <button type="button" class="directory-row" id="to-signature"><span class="row-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 16-1 5 5-1L21 7l-4-4ZM14 6l4 4M12 21h9"/></svg></span><span class="row-title">邮件签名</span><span class="row-state" id="signature-state"></span><svg class="direction" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
 <button type="button" class="directory-row" id="to-tracking"><span class="row-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2.5 12s3.4-6.1 9.5-6.1 9.5 6.1 9.5 6.1-3.4 6.1-9.5 6.1S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.5"/></svg></span><span class="row-title">邮件打开追踪</span><span class="row-state" id="to-tracking-summary"></span><svg class="direction" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
 <button type="button" class="directory-row" id="to-learning"><span class="row-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 19.5h18M5 16v-4m6 4V8m6 8V4M3 8l5-4 4 1"/></svg></span><span class="row-title">学习中心</span><span class="row-state">评价与案例</span><svg class="direction" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button></div></section><section id="settings-admin-group"><h3>管理</h3><div class="directory-group"><button type="button" class="directory-row hidden" id="to-mailboxes"><span class="row-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m4 7 8 6 8-6"/></svg></span><span class="row-title">邮箱管理</span><span class="row-state" id="mailbox-count"></span><svg class="direction" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5 -4.5 4.5"/></svg></button>
+<button type="button" class="directory-row" id="to-social"><span class="row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a7 7 0 0 1-7 7H7l-4 3v-6a8 8 0 0 1 7-12h3a7 7 0 0 1 7 8Z"/></svg></span><span class="row-title">Meta 连接</span><span class="row-state">Facebook · IG</span><svg class="direction" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
 <button type="button" class="directory-row" id="settings-knowledge"><span class="row-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3.8 5.3c3.7-1.1 6.3-.4 8.2 1.2 1.9-1.6 4.5-2.3 8.2-1.2v13.1c-3.6-.9-6.2-.4-8.2 1.1-2-1.5-4.6-2-8.2-1.1ZM12 6.5v13"/></svg></span><span class="row-title">产品知识库</span><span class="row-state" id="settings-knowledge-summary"></span><svg class="direction" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
 <button type="button" class="directory-row" id="manage-users"><span class="row-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8.3" r="3"/><path d="M3.4 19v-1.5a5.6 5.6 0 0 1 11.2 0V19m.1-13.4a3 3 0 0 1 0 5.5m1.7 2.4a4.4 4.4 0 0 1 3.9 4.3V19"/></svg></span><span class="row-title">团队成员</span><span class="row-state" id="manage-users-summary"></span><svg class="direction" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button></div></section></div>
+<section id="social-settings" class="panel-scroll directory-scroll hidden" aria-live="polite"></section>
 <div id="learning-center" class="panel-scroll hidden">
 <div id="learn-overview"></div>
 <div class="learn-bar"><h3>案例与经验</h3><select id="learn-filter" aria-label="筛选案例"><option value="pending">待审核</option><option value="approved">已采纳</option><option value="rejected">已驳回</option><option value="revoked">已撤销</option><option value="all">全部案例</option></select><button class="button subtle" id="learn-refresh">刷新</button></div>
@@ -604,7 +628,7 @@ function mailboxUrl(path,box=inbox){
   url.searchParams.set('mailbox_revision',box.revision);
   return url.pathname+url.search;
 }
-const unscopedPath=(path,method)=>(method==='GET'&&(path==='/review/phone-sync'||path.startsWith('/review/phone-sync/')))||/^\/review\/(?:mailboxes|connect|disconnect|auth-state|setup|users|account-audit|account|password|start-link)(?:[/?]|$)/.test(path);
+const unscopedPath=(path,method)=>path.startsWith('/review/social/')||(method==='GET'&&(path==='/review/phone-sync'||path.startsWith('/review/phone-sync/')))||/^\/review\/(?:mailboxes|connect|disconnect|auth-state|setup|users|account-audit|account|password|start-link)(?:[/?]|$)/.test(path);
 async function api(path,method='GET',body,box=inbox,expectedActor=null){
   const epoch=inboxEpoch,implicit=arguments.length<4;
   const scoped=!unscopedPath(path,method)&&!(['/review/status','/review/profile'].includes(path)&&!liveBox(box));
@@ -1148,7 +1172,7 @@ function updatePager(){
   button.textContent=paging?'加载中…':pageFailed?'重试':'加载更多';
 }
 async function load(more=false,force=false,background=false,restarted=false){
-  if(tab==='calls')return;
+  if(tab==='calls'||socialTab(tab))return;
   if(!isUnified()&&!currentBox())return;
   if((busy&&!background&&!more)||(more&&(paging||!next||tab!=='drafts')))return;
   // Keep a deep list and its cursor intact while staff browse older conversations.
@@ -1214,7 +1238,8 @@ async function load(more=false,force=false,background=false,restarted=false){
     }else $('draft-list').innerHTML='<div class="empty-state" role="alert">'+esc(e.message)+'</div>';
   }finally{if(version===listVersion){paging=false;updatePager()}}
 }
-let lastMailFolder='drafts',phoneRead=0;
+let phoneRead=0;
+const socialTab=value=>['social-pending','social-replied','social-history'].includes(value);
 function highlightNavigation(){
   for(const button of document.querySelectorAll('[data-tab]')){
     const active=button.dataset.tab===tab;
@@ -1353,16 +1378,21 @@ async function readPhoneStatus(){
   }
 }
 $('phone-retry').onclick=readPhoneStatus;
-$('mail-entry').onclick=()=>{if(tab==='calls')void changeTab(lastMailFolder)};
-async function changeTab(value){if(busy||navigating)return;navigating=true;const safe=await cleanToLeave();navigating=false;if(!safe)return;lastMailFolder=tab==='calls'?lastMailFolder:tab;
+for(const group of ['mail','social']){
+  const toggle=$(group+'-entry'),folders=$(group+'-folders');
+  toggle.onclick=()=>{folders.hidden=!folders.hidden;toggle.setAttribute('aria-expanded',String(!folders.hidden))};
+}
+async function changeTab(value){if(busy||navigating)return;navigating=true;const safe=await cleanToLeave();navigating=false;if(!safe)return;
   document.querySelector('.workspace').classList.toggle('phone-open',value==='calls');
+  document.querySelector('.workspace').classList.toggle('social-open',socialTab(value));
+  $('social-view').hidden=!socialTab(value);
   if(value!=='calls')clearPhoneContent();
   $('phone-view').hidden=value!=='calls';
   clearTimeout(queryTimer);
-  if(value==='calls'){
+  if(value==='calls'||socialTab(value)){
     ++opening;++listVersion;tab=value;selected=null;rows=[];next='';paging=false;updateSend();
     highlightNavigation();
-    await readPhoneStatus();return;
+    if(value==='calls')await readPhoneStatus();else await openSocialFolder(value);return;
   }
   ++opening;tab=value;++listVersion;selected=null;paging=false;$('draft-list').scrollTop=0;$('draft-info').classList.add('hidden');updateSend();rows=[];next='';offset=0;filter='all';document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('active',x.dataset.filter==='all'));archiveFilter='all';mailboxTotal=0;syncHistoryFilters();$('search').value='';highlightNavigation();$('page-title').textContent={drafts:'未回复',mail:'已回复',archive:'历史邮件'}[tab];$('compose-title').textContent={drafts:'回复草稿',mail:'已回复',archive:'邮件档案'}[tab];$('list-title').textContent={drafts:'未回复',mail:'已回复',archive:'历史邮件'}[tab];$('page-description').textContent={drafts:'查看客户对话，完善回复后，由你确认发送。',history:'按客户、主题或订单号检索，查看原邮件、修改过程与发送结果。',mail:'查看已经回复客户的对话。客户再次来信后会回到未回复。'}[tab];$('search').placeholder=tab==='mail'?'输入邮箱、主题或订单号，按回车查找':'搜索邮件…';document.querySelector('.filters').classList.toggle('hidden',tab!=='drafts');$('board').classList.remove('mobile-open','mobile-thread');document.querySelector('.compose').classList.add('reply-empty');$('record-panel').classList.add('hidden');$('mail-panel').classList.add('hidden');$('thread-subject').textContent='选择左侧邮件';$('thread-messages').innerHTML='<div class="empty-state">在这里查看邮件对话。</div>';$('note-box').classList.add('hidden');const defaultRequest=opening;await load();if(!explicitMailboxPick&&opening===defaultRequest&&tab===value&&tab==='drafts'&&rows.length)await openRow(rows[0].thread_id||rows[0].id,rows[0]);}
 let archiveRange=null;
@@ -1866,7 +1896,7 @@ async function readAutomation(box,version){
 function startPolling(){clearInterval(pollTimer);pollTimer=setInterval(refreshBackground,20000)}
 let syncVisibleRows;
 async function refreshBackground(){
-  if(tab==='calls')return;
+  if(tab==='calls'||socialTab(tab))return;
   if(!currentBox()&&!isUnified()||demo||polling||busy||navigating||savePromise||document.hidden||$('login').open)return;
   const deep=$('draft-list').scrollTop>0||rows.length>100&&selected&&rows.findIndex(row=>row.thread_id===selected.thread_id)>=100;
   if(dirty()&&!syncVisibleRows)return;
@@ -2012,6 +2042,149 @@ function addCustomerHistory(view){if(demo||!view.thread_id)return;const node=doc
 async function openCustomerThread(thread){$('customer-title').textContent='客户历史往来';$('customer-content').textContent='正在读取完整对话…';$('customer-dialog').showModal();try{const value=await api('/review/threads/'+encodeURIComponent(thread));$('customer-title').textContent=value.subject||'客户历史往来';$('customer-content').innerHTML=(value.turns||[]).map(t=>'<article class="message"><strong>'+esc(t.sender||t.from||'')+'</strong><p class="muted">'+esc(t.date||'')+'</p><pre class="file-text">'+esc(t.display_body??t.body??'')+'</pre>'+(t.attachments||[]).map((a,i)=>'<button class="button" data-old-file="'+i+'" data-old-message="'+esc(t.id)+'">▧ '+esc(a.filename)+'</button>').join('')+'</article>').join('');document.querySelectorAll('[data-old-file]').forEach(b=>b.onclick=()=>openAttachment(thread,b.dataset.oldMessage,Number(b.dataset.oldFile),b))}catch(e){$('customer-content').textContent=e.message}}
 function showPdfPage(){if(!pdfPreview)return;const p=pdfPreview;$('attachment-image').src=mailboxUrl(p.base+'/preview?page='+p.page);$('attachment-image').classList.remove('hidden');$('attachment-page').textContent=(p.page+1)+' / '+p.pages;$('attachment-prev').disabled=p.page===0;$('attachment-next').disabled=p.page>=p.pages-1;}
 $('attachment-prev').onclick=()=>{if(pdfPreview&&pdfPreview.page>0){--pdfPreview.page;showPdfPage()}};$('attachment-next').onclick=()=>{if(pdfPreview&&pdfPreview.page<pdfPreview.pages-1){++pdfPreview.page;showPdfPage()}};
+
+const socialNames={facebook:'Facebook',instagram:'IG'};
+const socialFolders={'social-pending':'待回复','social-replied':'已回复','social-history':'历史消息'};
+let socialListVersion=0,socialThreadVersion=0,socialAccount=null,socialChannels={},socialRows=[],socialOffset=0;
+let socialThread=null,socialMessages=[],socialCanPage=false,socialPreview=null,socialPosting=false;
+const socialApi=(path,method='GET',body)=>api(path,method,body,null,socialAccount);
+const socialClock=ms=>Number.isFinite(ms)?date(ms/1000):'';
+const socialPath=id=>'/review/social/threads/'+encodeURIComponent(id);
+const socialKey=t=>'ikarao.social.draft.v1/'+JSON.stringify([socialAccount,t.id,t.channel,t.peer_id]);
+const socialLive=version=>socialTab(tab)&&socialAccount===status.user?.id&&version===socialThreadVersion;
+function socialStatusText(channels){
+  return Object.entries(socialNames).map(([key,label])=>{
+    const c=channels[key];
+    if(!c)return label+' 状态未知';
+    if(!c.asset_configured)return label+' 未配置';
+    return label+' '+(c.inbound_verified?'已收到消息':'待验证收件')+' · '+(c.reply_verified?'有回复回执':c.reply_configured?'已配置回复':'未配置回复');
+  }).join('；');
+}
+function socialReadDraft(t){return JSON.parse(localStorage.getItem(socialKey(t))||'{}')}
+function socialStoreDraft(t,record){
+  if(record.text||record.attempt)localStorage.setItem(socialKey(t),JSON.stringify(record));else localStorage.removeItem(socialKey(t));
+}
+function updateSocialControls(){
+  const t=socialThread,editor=$('social-editor');editor.disabled=!t||socialPosting;editor.placeholder=t?'输入私信回复…':'选择会话后编辑回复';
+  let record={};
+  if(t){try{record=socialReadDraft(t)}catch{$('social-draft-state').textContent='无法读取本机草稿';$('social-review').disabled=true;return}}
+  const configured=t&&socialChannels[t.channel]?.reply_configured;
+  $('social-review').disabled=!configured||!editor.value.trim()||!!record.attempt||socialPosting;
+  $('social-draft-state').textContent=!t?'':record.attempt?'发送结果待核实，请核对原渠道记录。':!configured?'原渠道暂不可回复':record.text?'草稿已保存在本机':'';
+}
+function clearSocialThread(){
+  ++socialThreadVersion;socialThread=null;socialMessages=[];socialCanPage=false;socialPreview=null;
+  $('social-editor').value='';$('social-sender').textContent='';$('social-recipient').textContent='';
+  $('social-messages').replaceChildren();updateSocialControls();
+}
+function paintSocialRows(){
+  $('social-rows').innerHTML=socialRows.map(t=>'<button class="social-row '+(t.id===socialThread?.id?'active':'')+'" data-social-id="'+esc(t.id)+'"><time>'+esc(socialClock(t.last_timestamp_ms))+'</time><strong>'+esc(t.peer_name||t.peer_id)+'</strong><span class="excerpt">'+esc(t.last_message||'消息记录')+'</span><small>'+socialNames[t.channel]+'</small></button>').join('');
+}
+function paintSocialMessages(){
+  const node=$('social-messages');
+  node.innerHTML=(socialCanPage?'<button class="button subtle" id="social-earlier">查看更早消息</button>':'')+socialMessages.map(m=>{
+    const out=m.direction==='outbound',types=Array.isArray(m.attachment_types)?m.attachment_types:[];
+    return '<article class="social-message'+(out?' out':'')+'"><small>'+esc(out?'品牌回复':socialThread.peer_name||socialThread.peer_id)+'　'+esc(socialClock(m.timestamp_ms))+'</small>'+
+      (m.text?'<p>'+esc(m.text)+'</p>':'')+(types.length?'<small>附件 · '+esc(types.join('、'))+'</small>':!m.text?'<small>此条记录没有可显示的正文</small>':'')+'</article>';
+  }).join('');
+  if(!socialMessages.length)node.textContent='此会话暂无已收录的消息';
+  if(socialCanPage)$('social-earlier').onclick=loadEarlierSocial;
+}
+async function loadEarlierSocial(){
+  if(!socialThread||!socialCanPage)return;
+  const version=socialThreadVersion,node=$('social-messages'),t=socialThread,button=$('social-earlier');button.disabled=true;
+  try{
+    const v=await socialApi(socialPath(t.id)+'?limit=100&offset='+socialMessages.length);
+    if(!socialLive(version))return;
+    if(v.thread?.id!==t.id||v.thread.channel!==t.channel||v.thread.peer_id!==t.peer_id)throw Error('会话身份已变化，请刷新。');
+    const seen=new Set(socialMessages.map(m=>m.id)),height=node.scrollHeight;
+    const older=v.messages.filter(m=>!seen.has(m.id));socialCanPage=v.has_more===true&&older.length>0;
+    socialMessages=[...older,...socialMessages];paintSocialMessages();node.scrollTop+=node.scrollHeight-height;
+  }catch(e){if(socialLive(version)){button.disabled=false;notify(e.message)}}
+}
+async function openSocialThread(row,mobile=true){
+  if(socialPosting)return;
+  clearSocialThread();const version=socialThreadVersion;
+  if(mobile)$('social-view').dataset.pane='thread';
+  $('social-messages').textContent='正在读取对话…';
+  try{
+    const v=await socialApi(socialPath(row.id)+'?limit=100&offset=0');
+    if(!socialLive(version))return;
+    if(v.thread?.id!==row.id||v.thread.channel!==row.channel||v.thread.peer_id!==row.peer_id||!Array.isArray(v.messages))throw Error('会话身份已变化，请刷新列表。');
+    socialThread=v.thread;socialMessages=v.messages;socialCanPage=v.has_more===true;
+    $('social-recipient').textContent=(row.peer_name||row.peer_id)+' · '+socialNames[row.channel];
+    $('social-sender').textContent='回复渠道 · '+socialNames[row.channel]+'　收件人 · '+(row.peer_name||row.peer_id);
+    paintSocialRows();paintSocialMessages();$('social-messages').scrollTop=$('social-messages').scrollHeight;
+    const draft=socialReadDraft(row);
+    $('social-editor').value=draft.text||'';updateSocialControls();
+  }catch(e){if(socialLive(version)){clearSocialThread();$('social-messages').textContent=e.message;paintSocialRows()}}
+}
+async function openSocialFolder(value,more=false){
+  if(!socialTab(value)||socialPosting)return;
+  const version=++socialListVersion,owner=status.user?.id,wasSelected=socialThread?.id;
+  if(!more){
+    socialAccount=owner;socialOffset=0;socialRows=[];socialChannels={};clearSocialThread();paintSocialRows();
+    $('social-view').dataset.pane='list';
+    $('social-title').textContent='私信 · '+socialFolders[value];
+  }
+  const live=()=>version===socialListVersion&&tab===value&&status.user?.id===owner;
+  $('social-more').classList.add('hidden');$('social-status').textContent='正在读取…';
+  try{
+    if(!owner||demo)throw Error('请登录工作台查看已授权的私信。');
+    const view=value.slice(7);
+    const [s,v]=await Promise.all([more?Promise.resolve({channels:socialChannels}):socialApi('/review/social/status'),socialApi('/review/social/threads?view='+view+'&limit=50&offset='+socialOffset)]);
+    if(!live())return;
+    if(!s.channels||!Array.isArray(v.items))throw Error('私信数据暂时不可用。');
+    socialChannels=s.channels;socialOffset+=v.items.length;
+    const ids=new Set(socialRows.map(t=>t.id));
+    for(const t of v.items)if(t.id&&t.peer_id&&Object.hasOwn(socialNames,t.channel)&&!ids.has(t.id)){ids.add(t.id);socialRows.push(t)}
+    paintSocialRows();$('social-more').classList.toggle('hidden',!v.has_more||!v.items.length);
+    $('social-status').textContent=socialRows.length?(value==='social-history'?'只显示工作台已收录的往来。':''):
+      '暂无已收录的'+socialFolders[value]+(value==='social-history'?'':'私信')+'。'+socialStatusText(s.channels);
+    if(!more&&socialRows.length)await openSocialThread(socialRows.find(t=>t.id===wasSelected)||socialRows[0],false);
+  }catch(e){if(live()){$('social-status').textContent=e.message;$('social-more').classList.toggle('hidden',!more)}}
+}
+$('social-rows').onclick=e=>{const button=e.target.closest('[data-social-id]'),row=button&&socialRows.find(t=>t.id===button.dataset.socialId);if(row)void openSocialThread(row)};
+$('social-refresh').onclick=()=>openSocialFolder(tab);$('social-more').onclick=()=>openSocialFolder(tab,true);
+for(const b of document.querySelectorAll('[data-social-pane]'))b.onclick=()=>{$('social-view').dataset.pane=b.dataset.socialPane};
+$('social-editor').oninput=()=>{
+  if(!socialThread||!socialLive(socialThreadVersion))return;
+  try{const r=socialReadDraft(socialThread);r.text=$('social-editor').value;socialStoreDraft(socialThread,r);updateSocialControls()}
+  catch{$('social-draft-state').textContent='本机保存失败，请先保留正文';$('social-review').disabled=true}
+};
+$('social-review').onclick=async()=>{
+  const version=socialThreadVersion,t=socialThread,original=$('social-editor').value,text=original.trim();
+  if(!t||$('social-review').disabled)return;
+  $('social-review').disabled=true;
+  try{
+    const v=await socialApi(socialPath(t.id)+'/preview','POST',{text});
+    if(!socialLive(version)||$('social-editor').value!==original)return;
+    if(!v.token||v.channel!==t.channel||v.peer_id!==t.peer_id||v.text!==text)throw Error('收件身份或正文已变化，请重新核对。');
+    socialPreview={token:v.token,text,original,version};$('social-target').textContent=socialNames[t.channel]+' → '+(t.peer_name||t.peer_id);
+    $('social-final-text').textContent=v.text;$('social-review-note').textContent='';$('social-send').disabled=false;$('social-confirm').showModal();
+  }catch(e){if(socialLive(version))notify(e.message)}finally{if(socialLive(version))updateSocialControls()}
+};
+$('social-cancel').onclick=()=>$('social-confirm').close();
+$('social-confirm').oncancel=e=>{if(socialPosting)e.preventDefault()};
+$('social-confirm').onclose=()=>{socialPreview=null};
+$('social-send').onclick=async()=>{
+  const v=socialPreview,t=socialThread;
+  if(socialPosting||!v||!t||!socialLive(v.version)||$('social-editor').value!==v.original)return;
+  const key=socialKey(t);let requested=false;
+  socialPosting=true;$('social-send').disabled=true;$('social-cancel').disabled=true;
+  try{
+    const r=socialReadDraft(t);if(r.attempt)throw Error('上次发送结果待核对，请刷新会话。');
+    r.attempt=true;socialStoreDraft(t,r);requested=true;
+    const result=await socialApi(socialPath(t.id)+'/reply','POST',{token:v.token});
+    if(result.status!=='sent'||!result.message_id)throw Error('未取得平台回执。');
+    const latest=JSON.parse(localStorage.getItem(key)||'{}');if(latest.text===v.original)localStorage.removeItem(key);else{delete latest.attempt;localStorage.setItem(key,JSON.stringify(latest))}
+    $('social-confirm').close();notify('私信已发送');socialPosting=false;if(socialLive(v.version))await openSocialFolder(tab);
+  }catch(e){
+    const rejected=e.sendState==='blocked'||[400,401,403,404,409,422,429].includes(e.status)||(e.status===502&&e.message.includes('Meta 拒绝此次回复'))||(e.status===503&&e.message==='原渠道回复尚未配置。');
+    if(requested&&rejected){const r=socialReadDraft(t);delete r.attempt;socialStoreDraft(t,r)}
+    $('social-review-note').textContent=requested&&!rejected?'发送结果待核实，请核对原渠道记录。':e.message;
+  }finally{socialPosting=false;$('social-cancel').disabled=false;updateSocialControls()}
+};
 
 /*__FEATURES__*/
 init();

@@ -1583,7 +1583,8 @@ function showSettingsPage(page=''){
   $('signature-fields').classList.toggle('hidden',page!=='signature');$('track-fields').classList.toggle('hidden',page!=='tracking');
   $('settings-save').textContent=page==='signature'?'保存签名':'保存';
   $('learning-center').classList.toggle('hidden',page!=='learning');
-  $('directory-title').textContent=page==='learning'?'学习中心':page==='signature'?'邮件签名':page?'邮件打开追踪':'工作台设置';
+  $('social-settings').classList.toggle('hidden',page!=='social');
+  $('directory-title').textContent=page==='social'?'Meta 连接':page==='learning'?'学习中心':page==='signature'?'邮件签名':page?'邮件打开追踪':'工作台设置';
   const back=$('settings-back');back.title=page?'返回工作台设置':'返回当前邮件';back.setAttribute('aria-label',back.title);
   const admin=status.user?.role==='admin';
   $('settings-admin-group').classList.toggle('hidden',!admin);
@@ -1595,7 +1596,24 @@ function showSettingsPage(page=''){
   $('settings-scope').value='personal';$('settings-scope').querySelector('[value="company"]').disabled=!admin;
   setSettingsSaving(false);
   if(page){
-    if(page==='learning'){ $('learn-filter').value='all';loadLearningCenter(0) }else fillSettings();
+    if(page==='social'){
+      const version=settingsView,panel=$('social-settings');
+      panel.textContent='正在读取连接状态…';
+      api('/review/social/status','GET',undefined,null,status.user?.id).then(data=>{
+        if(version!==settingsView||!$('settings-dialog').open)return;
+        panel.replaceChildren();
+        for(const [key,label] of Object.entries(socialNames)){
+          const channel=data.channels?.[key],heading=document.createElement('h3'),line=document.createElement('p');
+          heading.textContent=label;
+          line.textContent=!channel?'状态未知':!channel.asset_configured?'未配置渠道资产。':[
+            '已配置渠道资产',channel.inbound_verified?'已收到消息':'尚未收到消息',
+            channel.reply_verified?'已有回复回执':channel.reply_configured?'已配置回复，尚未收到回执':'未配置回复',
+            ({subscribed:'已核实订阅',not_subscribed:'未订阅'})[channel.subscription_status]||'订阅状态待核实'
+          ].filter(Boolean).join(' · ');
+          panel.append(heading,line);
+        }
+      }).catch(e=>{if(version===settingsView)panel.textContent=e.message});
+    }else if(page==='learning'){ $('learn-filter').value='all';loadLearningCenter(0) }else fillSettings();
     back.focus();
   }else{
     $('signature-state').textContent=!currentBox()?'邮箱不可用':!settingsData?'正在核对…':settingsData.personal.signature_configured===false?'邮箱默认':settingsData.personal.signature?'已启用':'已留空';
@@ -1615,7 +1633,10 @@ async function openSettings(page=''){
     if(fromWrite&&mailboxDirectory&&!boxEqual(settingsBox,inbox))write.preferences=data;
     else settingsData=data;
     updateSend();if(write)renderWrite();showSettingsPage(page==='signature'?page:'');$('settings-dialog').showModal();$('open-settings').setAttribute('aria-expanded','true');
-  }catch(e){if(version===settingsView)notify(e.message)}
+  }catch(e){if(version!==settingsView)return;
+    if(socialTab(tab)&&!page){settingsData=null;showSettingsPage();$('settings-dialog').showModal();$('open-settings').setAttribute('aria-expanded','true')}
+    else notify(e.message);
+  }
 }
 function signaturePreview(){
   const sig=$('settings-signature').value;
@@ -1644,6 +1665,7 @@ function settingsBack(){
   const link=$('to-'+settingsPage);showSettingsPage();link.focus();
 }
 $('open-settings').onclick=openSettings;
+$('to-social').onclick=()=>showSettingsPage('social');
 $('to-learning').onclick=()=>showSettingsPage('learning');
 $('to-tracking').onclick=()=>showSettingsPage('tracking');
 $('settings-scope').onchange=fillSettings;
@@ -2845,8 +2867,8 @@ const handleBodyInput=$('editor').oninput;
 $('editor').oninput=event=>{handleBodyInput(event);captureRecord('reply','body')};
 const originalChangeTab=changeTab;
 changeTab=async function(value){
-  if(value==='calls'&&(storageFailures.size||fileTransactions||bindingDraft||customerSaving||editingProfile()||rewritePending||write?.busy)){
-    return notify('当前有尚未落盘的修改或进行中的操作，请处理后再切换到来电。');
+  if((value==='calls'||socialTab(value))&&(storageFailures.size||fileTransactions||bindingDraft||customerSaving||editingProfile()||rewritePending||write?.busy)){
+    return notify('当前有尚未落盘的修改或进行中的操作，请处理后再切换栏目。');
   }
   if(busy||navigating||uploading||removing||savePromise||dispositionBusy)return;
   if(value===tab&&selected&&(protectEditor()||customerEditing||rewritePending))return load(false,true);
