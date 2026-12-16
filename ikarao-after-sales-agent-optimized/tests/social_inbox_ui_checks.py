@@ -84,6 +84,18 @@ with ExitStack() as stack:
     for group in ('facebook','instagram'):
         expect(loc('#'+group+'-folders button')).to_have_text(['待回复','已回复','历史消息'])
     expect(loc('#mail-folders button')).to_have_count(3)
+    for role in ('admin','staff'):
+        fx.user['role']=role
+        page.evaluate("role => status.user.role=role", role)
+        for folder in ('pending','replied','history'):
+            nav('instagram-'+folder).click()
+            expect(loc('#social-status')).to_contain_text('暂无已收录')
+            expect(loc('#social-ig-connect')).to_have_count(0)
+            expect(loc('.social-list .social-head > *')).to_have_count(2)
+            expect(loc('.social-list .social-head button')).to_have_text(['刷新'])
+    assert not any(path.endswith('/instagram/connect') for _,path in traffic)
+    fx.user['role']='admin'
+    page.evaluate("status.user.role='admin'")
     nav('instagram-pending').click()
     expect(loc('#social-status')).to_contain_text('暂无已收录')
     expect(loc('#social-review')).to_be_disabled()

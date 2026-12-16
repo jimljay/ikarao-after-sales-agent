@@ -489,7 +489,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
   </div>
 </section>
 <div id="social-view" data-pane="list" hidden>
-<section class="social-list"><div class="social-head"><h2 id="social-title">社交私信</h2><button class="button subtle hidden" id="social-ig-connect">连接 Instagram</button><button class="button subtle" id="social-refresh">刷新</button></div><p class="social-note" role="status" id="social-status"></p><div class="social-scroll" id="social-rows"></div><button class="button subtle hidden" id="social-more">加载更多</button></section>
+<section class="social-list"><div class="social-head"><h2 id="social-title">社交私信</h2><button class="button subtle" id="social-refresh">刷新</button></div><p class="social-note" role="status" id="social-status"></p><div class="social-scroll" id="social-rows"></div><button class="button subtle hidden" id="social-more">加载更多</button></section>
 <section class="social-thread"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="list">返回列表</button><h2>客户对话</h2><button class="button subtle social-mobile" data-social-pane="draft">回复草稿</button></div><p class="social-note" id="social-recipient"></p><div class="social-scroll" id="social-messages"></div></section>
 <section class="social-draft"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="thread">返回对话</button><h2>回复草稿</h2></div><p class="social-note" id="social-sender"></p><textarea id="social-editor" maxlength="2000" aria-label="私信回复正文" placeholder="选择会话后编辑回复" disabled></textarea><div class="social-footer"><small role="status" id="social-draft-state"></small><button class="button primary" id="social-review" disabled>审核回复</button></div></section></div>
 <dialog id="social-confirm" class="feature-dialog" aria-labelledby="social-review-title"><div class="panel-nav"><h2 id="social-review-title">审核私信回复</h2></div><p id="social-target"></p><p class="social-review-text" id="social-final-text"></p><p id="social-review-note" role="status"></p><div class="feature-actions"><button class="button" id="social-cancel">返回编辑</button><button class="button primary" id="social-send">确认发送</button></div></dialog>
@@ -2268,7 +2268,6 @@ async function openSocialThread(row,mobile=true){
 async function openSocialFolder(value,more=false){
   if(!socialTab(value)||socialPosting)return;
   const [channel,view]=value.split('-');
-  $('social-ig-connect').classList.toggle('hidden',channel!=='instagram'||status.user?.role!=='admin'||demo);
   const version=++socialListVersion,owner=status.user?.id,wasSelected=socialThread?.id;
   if(!more){
     socialAccount=owner;socialOffset=0;socialRows=[];socialChannels={};clearSocialThread();paintSocialRows();
@@ -2283,7 +2282,6 @@ async function openSocialFolder(value,more=false){
     if(!live())return;
     if(!s.channels||!Array.isArray(v.items))throw Error('私信数据暂时不可用。');
     if(v.items.some(t=>t.channel!==channel))throw Error('私信渠道不一致，请刷新重试。');
-    if(channel==='instagram')$('social-ig-connect').textContent=s.channels.instagram?.unified_connected?'重新连接 Instagram':'连接 Instagram';
     socialChannels=s.channels;socialOffset+=v.items.length;
     const ids=new Set(socialRows.map(t=>t.id));
     for(const t of v.items)if(t.id&&t.peer_id&&!ids.has(t.id)){ids.add(t.id);socialRows.push(t)}
@@ -2294,13 +2292,6 @@ async function openSocialFolder(value,more=false){
   }catch(e){if(live()){$('social-status').textContent=e.message;$('social-more').classList.toggle('hidden',!more)}}
 }
 $('social-rows').onclick=e=>{const button=e.target.closest('[data-social-id]'),row=button&&socialRows.find(t=>t.id===button.dataset.socialId);if(row)void openSocialThread(row)};
-$('social-ig-connect').onclick=async()=>{
-  const button=$('social-ig-connect');button.disabled=true;
-  try{
-    const result=await socialApi('/review/social/instagram/connect','POST',{});
-    window.location.assign(result.url);
-  }catch(e){notify(e.message)}finally{button.disabled=false}
-};
 $('social-refresh').onclick=()=>openSocialFolder(tab);$('social-more').onclick=()=>openSocialFolder(tab,true);
 for(const b of document.querySelectorAll('[data-social-pane]'))b.onclick=()=>{$('social-view').dataset.pane=b.dataset.socialPane};
 $('social-editor').oninput=()=>{

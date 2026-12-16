@@ -32,7 +32,7 @@ class InstagramConnection(unittest.TestCase):
         self.addCleanup(settings.stop)
         self.scope = sorted(ig.SCOPES)
         self.account = {'id':'456', 'username':ig.BRAND}
-        self.subscription = {'id':'123', 'subscribed_fields':['messages']}
+        self.subscription = {'app_id':'123', 'subscribed_fields':['messages']}
         self.provider = patch.object(ig, 'graph', side_effect=self.graph)
         self.calls = self.provider.start()
         self.addCleanup(self.provider.stop)
@@ -51,6 +51,7 @@ class InstagramConnection(unittest.TestCase):
         if method == 'POST':
             self.assertEqual(params, {'subscribed_fields':'messages'})
             return {'success':True}
+        self.assertEqual(params['fields'], 'app_id,subscribed_fields')
         return {'data':[self.subscription]}
 
     def attempt(self):
@@ -93,6 +94,22 @@ class InstagramConnection(unittest.TestCase):
         self.assertEqual(ig.active_grant(), original)
         self.scope.append('ads_management')
         self.assertEqual(self.client.post(ig.CALLBACK, json=self.attempt()).status_code, 409)
+
+    def test_subscription_must_match_target_app_and_exact_messages_field(self):
+        for row in (
+            {'id':'123', 'subscribed_fields':['messages']},
+            {'app_id':'999', 'id':'123', 'subscribed_fields':['messages']},
+            {'app_id':'123', 'subscribed_fields':['message_reactions']},
+            {'app_id':'123', 'subscribed_fields':'messages'},
+        ):
+            with self.subTest(row=row):
+                self.subscription = row
+                result = self.client.post(ig.CALLBACK, json=self.attempt())
+                self.assertEqual(result.status_code, 502)
+                self.assertIsNone(ig.active_grant())
+        self.subscription = {'app_id':123, 'subscribed_fields':['messages']}
+        self.assertEqual(self.client.post(ig.CALLBACK, json=self.attempt()).status_code, 200)
+        self.assertEqual(ig.token_for(ig.active_grant()), 'test-unified-grant')
 
     def test_mixed_signed_arrays_read_only_standby_and_primary_upgrade(self):
         stamp = int(time.time()*1000)
