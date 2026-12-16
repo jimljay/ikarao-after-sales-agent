@@ -82,7 +82,7 @@ def store_events(account, owner_type, owner_id, field, recordings, cutoff):
                 record['restricted']=True
             record[field] = True
             record['key']=key
-            for source,dest in [('date_time','date_time'),('caller_number','caller_number')]:
+            for source,dest in [('date_time','date_time'),('caller_number','caller_number'),('callee_number','callee_number')]:
                 if isinstance(item.get(source),str) and 0<len(item[source])<=80:
                     record[dest]=item[source]
             if type(item.get('duration'))==int and item['duration']>=0:

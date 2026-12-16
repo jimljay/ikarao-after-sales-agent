@@ -399,16 +399,25 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 .rail .nav.channel-nav{justify-content:flex-start;width:100%;gap:7px;padding:0 9px;font-weight:650}
 .rail .nav-folders{display:grid;gap:2px;border-left:1px solid #ccd8d0;margin:0 0 6px 13px;padding-left:4px}
 .rail .nav-folders .nav{width:100%;height:33px;justify-content:flex-start;padding:0 8px;font-size:13px;white-space:nowrap}
-#phone-view{margin:12px;padding:18px 20px;border:1px solid var(--line);border-radius:8px;background:white;min-height:160px}
-#phone-retry[hidden],#phone-content[hidden]{display:none}
-#phone-content{display:grid;grid-template-columns:minmax(145px,1fr) minmax(170px,1.6fr) minmax(185px,1fr);gap:18px}
-#phone-list{display:grid;align-content:start;gap:6px}
-#phone-list button{text-align:left}
-#phone-list button[aria-pressed=true]{font-weight:700;border-color:var(--accent)}
-#phone-audio{width:100%;margin:10px 0}
-#phone-transcript{white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto}
-@media(max-width:760px){#phone-content{grid-template-columns:1fr}}
-#phone-heading{margin:0;font-size:17px}#phone-state{color:var(--sub)}
+#phone-view{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:#fff;border-top:1px solid var(--line)}
+#phone-view[hidden],#phone-view [hidden]{display:none!important}
+#phone-state{margin:0;color:var(--sub);padding:14px 18px}#phone-state:empty,#phone-recording-state:empty,#phone-case-state:empty{display:none}
+#phone-content{flex:1;display:grid;min-height:0;grid-template-columns:clamp(215px,19vw,285px) minmax(280px,1fr) clamp(255px,23vw,340px)}
+.phone-column{min-width:0;min-height:0;display:flex;flex-direction:column}.phone-column+.phone-column{border-left:1px solid var(--line)}
+.phone-bar{min-height:49px;flex:none;display:flex;align-items:center;gap:8px;padding:6px 16px;border-bottom:1px solid var(--line)}.phone-bar h2,.phone-bar h3,#phone-detail h4{font-size:16px;margin:0}.phone-bar small,#phone-detail-date{color:var(--sub);font-size:12px}.phone-bar button{margin-left:auto}
+#phone-list,#phone-transcript-scroll,.phone-case-scroll{overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin}
+#phone-list{flex:1;padding:5px 7px}.phone-row{width:100%;text-align:left;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 5px;background:#fff;color:var(--ink);border:1px solid transparent;border-bottom:1px solid var(--line);padding:10px;border-radius:6px;cursor:pointer;font:inherit}
+.phone-row:hover{background:#f5f8f5}.phone-row[aria-pressed=true]{background:var(--soft);border-color:#d9e8dd;box-shadow:inset 3px 0 var(--green)}.phone-row strong{overflow-wrap:anywhere}.phone-row time,.phone-row small{color:var(--sub);font-size:12px}.phone-row small{grid-column:1/-1}
+#phone-detail-title{margin:0;font-size:18px;line-height:1.35;overflow-wrap:anywhere}.phone-record{padding:7px 20px 5px;flex:none}.phone-record-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 14px}#phone-detail-date{margin:0}#phone-audio{display:block;width:100%;height:38px;margin-top:3px}#phone-recording-state{font-size:12px;color:var(--sub);margin:5px 0 0}
+#phone-detail h4{padding:5px 20px;border-block:1px solid var(--line)}#phone-transcript-scroll{flex:1}#phone-transcript{margin:0;padding:8px 20px;line-height:1.66;white-space:pre-wrap;overflow-wrap:anywhere}
+#phone-case-toggle{width:100%;border:0;background:transparent;text-align:left;cursor:pointer;font:inherit;color:inherit;display:flex;align-items:center;justify-content:space-between}#phone-case-toggle span{font-size:16px;font-weight:650}#phone-case-toggle svg{width:16px;height:16px;transform:rotate(90deg)}#phone-case-toggle[aria-expanded=false] svg{transform:none}
+#phone-case-body{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;margin:0;border:0;padding:0}.phone-case-scroll{display:block;flex:1;min-width:0;border:0;margin:0;padding:2px 16px 6px}#phone-case-body label{font-size:12px;font-weight:600;display:block;margin:9px 0 4px}#phone-case-body .phone-mailbox{padding:3px 16px 6px}
+#phone-case-body :is(input,textarea,select){width:100%;min-width:0;border:1px solid #cfdad2;border-radius:6px;color:var(--ink);font:inherit;font-size:13px;padding:6px 8px;background:white}#phone-case-note{height:85px;resize:vertical}.phone-find{display:flex;gap:5px}.phone-find .button{flex:none}.phone-find+#phone-case-results{margin-top:5px}
+.phone-case-actions{padding:8px 16px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;flex:none}#phone-case-state{margin:0;padding:4px 16px;color:var(--sub);font-size:12px}#phone-case-reset{align-self:flex-start;margin-left:16px}
+.phone-mobile{display:none}
+@media(max-height:520px){.phone-bar{min-height:37px}.phone-record{padding-block:4px}.phone-case-actions{padding-block:5px}}
+@media(max-width:980px){#phone-content{grid-template-columns:clamp(170px,22vw,215px) minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}#phone-directory{grid-row:1/3}#phone-case{grid-column:2;max-height:50dvh;border-top:1px solid var(--line)}}
+@media(max-width:650px){#phone-content{display:flex;flex-direction:column}#phone-detail,#phone-directory{flex:1}#phone-content[data-pane=list] :is(#phone-detail,#phone-case),#phone-content[data-pane=detail] #phone-directory{display:none}.phone-mobile{display:block;align-self:flex-start;margin:3px 10px}.phone-record,#phone-detail h4,#phone-transcript{padding-inline:12px}}
 .workspace.phone-open :is(#board,#health-strip,#toggle-list,#new-mail,#refresh,#auto-status,.top .mailbox){display:none!important}
 @media(max-width:760px){.app{grid-template-columns:77px minmax(0,1fr)}.rail{padding:8px 2px}
 .rail .nav.channel-nav{padding:0 3px;gap:4px;font-size:12px}
@@ -431,6 +440,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 .social-footer{display:flex;align-items:center;justify-content:space-between;padding:8px 14px 14px}.social-mobile{display:none}.social-review-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;overflow:auto}
 @media(max-width:760px){.app{grid-template-columns:92px minmax(0,1fr)}.rail .channel-nav[aria-expanded]{padding-inline:1px;gap:2px}
 #social-view{display:block;overflow:auto}#social-view>section{display:none;height:100%}#social-view[data-pane="list"] .social-list,#social-view[data-pane="thread"] .social-thread,#social-view[data-pane="draft"] .social-draft{display:flex}.social-mobile{display:inline-flex}}
+:where(#phone-view) .recognition{flex:0 1 auto;max-height:min(30dvh,220px);min-height:0;overflow:auto;overscroll-behavior:contain;padding:5px 14px;background:#f8f9f7;border-top:1px solid var(--line);scrollbar-width:thin}:where(#phone-view) .recognition[hidden]{display:none}:where(#phone-view) #phone-recognition{padding-block:2px}:where(#phone-view) #phone-recognition [data-sources]+[data-edit]{margin-left:0}:where(#phone-view) #phone-recognition .rec-fields{margin-block:1px;row-gap:2px}:where(#phone-view) .rec-head{display:flex;align-items:center;gap:8px}:where(#phone-view) .rec-name{font-size:13px}:where(#phone-view) .rec-note,:where(#phone-view) .rec-sources{color:var(--sub);font-size:12px}:where(#phone-view) .rec-head button{margin-left:auto}:where(#phone-view) .rec-head .button,:where(#phone-view) .recognition>.button{font-size:12px;padding:1px 5px;min-height:23px;height:auto}:where(#phone-view) .rec-fields{display:flex;flex-wrap:wrap;gap:3px 12px;margin:3px 0}:where(#phone-view) .rec-fields>div{display:flex;gap:4px;align-items:baseline;min-width:0}:where(#phone-view) .rec-fields dt{white-space:nowrap;color:var(--sub);font-size:12px}:where(#phone-view) .rec-fields dd.device-value{font-size:12px;padding:1px 5px;margin:0}:where(#phone-view) .rec-sources summary{cursor:pointer}:where(#phone-view) .rec-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:4px 9px}:where(#phone-view) .rec-form label{font-size:12px}:where(#phone-view) .rec-form :is(input,select){width:100%;min-width:0;font:inherit;padding:4px;border:1px solid var(--line);border-radius:5px}:where(#phone-view) .rec-actions{align-self:end;display:flex;gap:4px}:where(#phone-view) .rec-actions .button{font-size:12px;min-height:26px;padding:2px 6px}
 </style></head>
 <body>
 <div class="app"><nav class="rail" aria-label="主导航"><div class="brand">i.</div><button class="nav channel-nav" id="mail-entry" aria-controls="mail-folders" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>邮箱<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div id="mail-folders" class="nav-folders" role="group" aria-label="邮箱文件夹"><button class="nav active" aria-current="page" data-tab="drafts">待回复</button><button class="nav" data-tab="mail">已回复</button><button class="nav" data-tab="archive">历史邮件</button></div><button class="nav channel-nav" id="facebook-entry" aria-controls="facebook-folders" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 21V13h3l.5-3H14V8.5c0-1.2.4-2 2-2h2V3.4c-.7-.1-1.6-.2-2.6-.2-3 0-5 1.9-5 5.2V10H8v3h2.4v8"/></svg>Facebook<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div class="nav-folders" id="facebook-folders" role="group" aria-label="Facebook文件夹" hidden><button class="nav" data-tab="facebook-pending">待回复</button><button class="nav" data-tab="facebook-replied">已回复</button><button class="nav" data-tab="facebook-history">历史消息</button></div>
@@ -449,29 +459,32 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
   <div class="health-controls"><button id="health-automation" class="button subtle">自动起草设置</button><button id="health-manage" class="button subtle">邮箱管理</button><button id="health-panel-action" class="button primary hidden"></button></div>
 </dialog>
 <div class="hidden" aria-hidden="true"><span id="page-title"></span><span id="page-description"></span><span id="last-refresh"></span></div>
-<section id="phone-view" aria-labelledby="phone-heading" hidden>
-  <h2 id="phone-heading">Zoom 来电</h2><p id="phone-state" role="status"></p>
-  <button type="button" class="button subtle" id="phone-retry" hidden>重新读取</button>
-  <div id="phone-content" hidden>
-    <div id="phone-list" aria-label="当前分机的来电"></div>
-    <section aria-label="来电详情">
-      <h3 id="phone-detail-title"></h3><audio id="phone-audio" controls preload="none" hidden></audio>
-      <p id="phone-recording-state" role="status"></p>
-      <h4>通话文字稿</h4><p id="phone-transcript" role="status"></p>
+<section id="phone-view" aria-label="Zoom 来电" hidden>
+  <p id="phone-state" role="status"></p><button type="button" class="button subtle" id="phone-retry" hidden>重新读取</button>
+  <div id="phone-content" data-pane="list" hidden>
+    <section id="phone-directory" class="phone-column" aria-labelledby="phone-heading">
+      <div class="phone-bar"><h2 id="phone-heading">最近来电</h2><small id="phone-count"></small><button type="button" class="button subtle" id="phone-refresh" aria-label="刷新来电">刷新</button></div>
+      <div id="phone-list" aria-label="当前分机的来电" tabindex="0"></div>
     </section>
-    <section aria-label="工单跟进">
-      <h3>工单跟进</h3>
-      <label>邮箱 <select id="phone-case-mailbox"></select></label>
-      <fieldset id="phone-case-fields" disabled>
-        <label>查找工单 <input id="phone-case-query" maxlength="500" placeholder="客户邮箱或邮件主题"></label>
-        <button type="button" class="button subtle" id="phone-case-search">搜索本邮箱</button>
-        <select id="phone-case-results" aria-label="匹配的工单" hidden></select>
-        <label>关联工单 <input id="phone-case-thread" maxlength="256" placeholder="输入本邮箱的会话 ID"></label>
-        <label>跟进记录 <textarea id="phone-case-note" maxlength="2000"></textarea></label>
-        <button type="button" class="button subtle" id="phone-case-save">保存跟进</button>
-      </fieldset>
-      <button type="button" id="phone-case-reset" class="button subtle" hidden>放弃本页改动，读取已保存内容</button>
-      <p role="status" id="phone-case-state"></p>
+    <section id="phone-detail" class="phone-column" aria-label="来电详情">
+      <button type="button" class="button subtle phone-mobile" id="phone-back">‹ 返回来电列表</button>
+      <div class="phone-record"><div class="phone-record-heading"><h3 id="phone-detail-title"></h3><time id="phone-detail-date"></time></div>
+        <audio id="phone-audio" controls preload="none" hidden></audio><p id="phone-recording-state" role="status"></p></div>
+      <section id="phone-recognition" class="recognition product-compact" aria-label="来电识别信息" hidden></section>
+      <h4>通话文字稿</h4><div id="phone-transcript-scroll" tabindex="0" aria-label="通话文字稿正文"><p id="phone-transcript" role="status"></p></div>
+    </section>
+    <section id="phone-case" class="phone-column" aria-label="工单跟进">
+      <h3 class="phone-bar"><button id="phone-case-toggle" aria-expanded="true" aria-controls="phone-case-body"><span>工单跟进</span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button></h3>
+      <div id="phone-case-body"><div class="phone-mailbox"><label for="phone-case-mailbox">邮箱</label><select id="phone-case-mailbox"></select></div>
+        <fieldset id="phone-case-fields" class="phone-case-scroll" disabled>
+          <label for="phone-case-query">查找工单</label><div class="phone-find"><input id="phone-case-query" maxlength="500" placeholder="客户邮箱或邮件主题"><button type="button" class="button subtle" id="phone-case-search" aria-label="搜索本邮箱">搜索</button></div>
+          <select id="phone-case-results" aria-label="匹配的工单" hidden></select>
+          <label for="phone-case-thread">关联工单</label><input id="phone-case-thread" maxlength="256" placeholder="输入本邮箱的会话 ID">
+          <label for="phone-case-note">跟进记录</label><textarea id="phone-case-note" maxlength="2000"></textarea></fieldset>
+          <div class="phone-case-actions"><button type="button" class="button primary" id="phone-case-save" disabled>保存跟进</button></div>
+        <button type="button" id="phone-case-reset" class="button subtle" hidden>放弃本页改动，读取已保存内容</button>
+        <p role="status" id="phone-case-state"></p>
+      </div>
     </section>
   </div>
 </section>
@@ -630,7 +643,7 @@ function mailboxUrl(path,box=inbox){
   url.searchParams.set('mailbox_revision',box.revision);
   return url.pathname+url.search;
 }
-const unscopedPath=(path,method)=>path.startsWith('/review/social/')||(method==='GET'&&(path==='/review/phone-sync'||path.startsWith('/review/phone-sync/')))||/^\/review\/(?:mailboxes|connect|disconnect|auth-state|setup|users|account-audit|account|password|start-link)(?:[/?]|$)/.test(path);
+const unscopedPath=(path,method)=>path.startsWith('/review/social/')||(/^\/review\/phone-sync\/[^/]+\/recognition\/profile$/.test(path))||(method==='GET'&&(path==='/review/phone-sync'||path.startsWith('/review/phone-sync/')))||/^\/review\/(?:mailboxes|connect|disconnect|auth-state|setup|users|account-audit|account|password|start-link)(?:[/?]|$)/.test(path);
 async function api(path,method='GET',body,box=inbox,expectedActor=null){
   const epoch=inboxEpoch,implicit=arguments.length<4;
   const scoped=!unscopedPath(path,method)&&!(['/review/status','/review/profile'].includes(path)&&!liveBox(box));
@@ -1265,9 +1278,12 @@ function rememberPhoneCase(){
 }
 $('phone-case-note').oninput=rememberPhoneCase;
 $('phone-case-thread').oninput=rememberPhoneCase;
+function disablePhoneFields(disabled){
+  $('phone-case-fields').disabled=disabled;$('phone-case-save').disabled=disabled;
+}
 async function loadPhoneCase(){
-  const version=++phoneCaseVersion, box=phoneCaseBox(), panel=$('phone-case-fields'), state=$('phone-case-state');
-  panel.disabled=true;$('phone-case-query').value='';$('phone-case-results').hidden=true;$('phone-case-results').replaceChildren();$('phone-case-reset').hidden=true;$('phone-case-note').value='';$('phone-case-thread').value='';
+  const version=++phoneCaseVersion, box=phoneCaseBox(), state=$('phone-case-state');
+  disablePhoneFields(true);$('phone-case-query').value='';$('phone-case-results').hidden=true;$('phone-case-results').replaceChildren();$('phone-case-reset').hidden=true;$('phone-case-note').value='';$('phone-case-thread').value='';
   if(!box){state.textContent='当前账号没有可用于关联的邮箱。';return}
   const scope=phoneCaseScope(box),path='/review/phone-case/'+encodeURIComponent(phoneSelectedKey);
   state.textContent='正在读取跟进…';
@@ -1276,11 +1292,11 @@ async function loadPhoneCase(){
     if(version!==phoneCaseVersion)return;
     const pending=phoneCaseEdits.get(scope),value=pending||saved;
     phoneCaseRevision=value.revision;$('phone-case-thread').value=value.thread_id;$('phone-case-note').value=value.note;
-    panel.disabled=false;state.textContent=pending?'当前页面有未保存的跟进。':'';
+    disablePhoneFields(false);state.textContent=pending?'当前页面有未保存的跟进。':'';
     if(pending&&pending.revision!==saved.revision){
       phoneCaseRevision=saved.revision;
       state.textContent='跟进已被其他人修改。请复制自己的文字后重新读取并核对。';
-      panel.disabled=true;$('phone-case-reset').hidden=false;
+      disablePhoneFields(true);$('phone-case-reset').hidden=false;
     }
   }catch(error){if(version===phoneCaseVersion)state.textContent=error.message}
 }
@@ -1314,16 +1330,17 @@ $('phone-case-save').onclick=async()=>{
   const box=phoneCaseBox();if(!box)return;
   const key=phoneSelectedKey, scope=phoneCaseScope(box), version=phoneCaseVersion;
   const payload={revision:phoneCaseRevision,thread_id:$('phone-case-thread').value.trim(),note:$('phone-case-note').value};
-  $('phone-case-fields').disabled=true;
+  disablePhoneFields(true);
   try{
     const saved=await api('/review/phone-case/'+encodeURIComponent(key),'PUT',payload,box,status.user?.id);
     const recorded=phoneCaseEdits.get(scope);
     if(recorded&&recorded.revision===payload.revision&&recorded.note===payload.note&&recorded.thread_id.trim()===payload.thread_id)phoneCaseEdits.delete(scope);
     if(version===phoneCaseVersion){phoneCaseRevision=saved.revision;$('phone-case-state').textContent='已保存跟进。'}
   }catch(error){if(version===phoneCaseVersion)$('phone-case-state').textContent=error.message}
-  finally{if(version===phoneCaseVersion)$('phone-case-fields').disabled=false}
+  finally{if(version===phoneCaseVersion)disablePhoneFields(false)}
 };
 function clearPhoneContent(){
+  clearRecognition($('phone-recognition'));
   ++phoneDetailVersion;++phoneCaseVersion;
   $('phone-content').hidden=true;$('phone-list').replaceChildren();
   const audio=$('phone-audio');audio.pause();audio.removeAttribute('src');audio.load();audio.hidden=true;
@@ -1334,7 +1351,10 @@ async function showPhoneRecord(record){
   phoneSelectedKey=record.key;showPhoneCase();
   for(const button of $('phone-list').children)button.setAttribute('aria-pressed',String(button.dataset.key===record.key));
   $('phone-detail-title').textContent=record.caller_number||'号码未提供';
+  $('phone-detail-date').textContent=record.date_time?new Date(record.date_time).toLocaleString():'';
+  $('phone-transcript-scroll').scrollTop=0;
   const base='/review/phone-sync/'+encodeURIComponent(record.key);
+  loadRecognition($('phone-recognition'),base,()=>tab==='calls'&&version===phoneDetailVersion,record.caller_number||'');
   const audio=$('phone-audio');
   audio.pause();audio.removeAttribute('src');audio.load();audio.hidden=!record.audio_ready;
   if(record.audio_ready)audio.src=base+'/audio';
@@ -1344,7 +1364,10 @@ async function showPhoneRecord(record){
   if(!record.transcript_ready)return;
   try{
     const data=await api(base+'/transcript');
-    if(tab==='calls'&&version===phoneDetailVersion)$('phone-transcript').textContent=data.text;
+    if(tab==='calls'&&version===phoneDetailVersion){
+      // Join an existing speaker/time line to its utterance; unlabelled text stays as supplied.
+      $('phone-transcript').textContent=data.text.replace(/^(客户|客服|Customer|Agent|Support)([^\S\n]+\d{1,2}:\d{2}(?::\d{2})?)[ \t]*\r?\n(?=\S)/gim,'$1$2　');
+    }
   }catch(error){
     if(tab==='calls'&&version===phoneDetailVersion)$('phone-transcript').textContent=error.message||'文字稿暂时无法读取。';
   }
@@ -1352,15 +1375,21 @@ async function showPhoneRecord(record){
 function showPhoneList(records){
   const list=$('phone-list');list.replaceChildren();
   $('phone-content').hidden=!records.length;
+  $('phone-count').textContent=records.length+' 通';
   for(const record of records){
-    const button=document.createElement('button');button.type='button';button.className='button subtle';
-    button.dataset.key=record.key;button.textContent=[record.caller_number||'号码未提供',record.date_time?new Date(record.date_time).toLocaleString():''].filter(Boolean).join(' · ');
-    button.onclick=()=>void showPhoneRecord(record);list.appendChild(button);
+    const button=document.createElement('button'),caller=document.createElement('strong'),when=document.createElement('time'),meta=document.createElement('small');
+    const timestamp=record.date_time?new Date(record.date_time):null;
+    button.type='button';button.className='phone-row';button.dataset.key=record.key;
+    caller.textContent=record.caller_number||'号码未提供';
+    when.textContent=timestamp?timestamp.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'';
+    const duration=record.duration;
+    meta.textContent=[timestamp?.toLocaleDateString(),Number.isInteger(duration)&&duration>=0?Math.floor(duration/60)+':'+String(duration%60).padStart(2,'0'):''].filter(Boolean).join('　·　');
+    button.append(caller,when,meta);button.onclick=()=>{$('phone-content').dataset.pane='detail';void showPhoneRecord(record)};list.appendChild(button);
   }
   if(records.length)void showPhoneRecord(records.find(row=>row.key===phoneSelectedKey)||records[0]);
 }
 async function readPhoneStatus(){
-  const read=++phoneRead;clearPhoneContent();
+  const scroll=$('phone-list').scrollTop,read=++phoneRead;clearPhoneContent();
   $('phone-state').textContent='正在读取来电状态…';$('phone-retry').hidden=true;
   try{
     const state=await api('/review/phone-sync');
@@ -1368,8 +1397,8 @@ async function readPhoneStatus(){
     if(state.configured===false&&state.status==='unconfigured'){
       $('phone-state').textContent='Zoom Phone 尚未配置。';
     }else if(state.configured&&Array.isArray(state.records)){
-      $('phone-state').textContent=state.records.length?'最近来电':'尚未收到此分机的来电录音。';
-      $('phone-retry').hidden=false;showPhoneList(state.records);
+      $('phone-state').textContent=state.records.length?'':'尚未收到此分机的来电录音。';
+      $('phone-retry').hidden=state.records.length>0;showPhoneList(state.records);$('phone-list').scrollTop=scroll;
     }else{
       $('phone-state').textContent='当前版本无法显示此电话渠道的来电状态。';
       $('phone-retry').hidden=false;
@@ -1379,7 +1408,25 @@ async function readPhoneStatus(){
     $('phone-state').textContent=error.message||'来电状态读取失败。';$('phone-retry').hidden=false;
   }
 }
+// Chrome may latch a wheel sequence to the previous pane after changing calls.
+$('phone-transcript-scroll').addEventListener('wheel',event=>{
+  const pane=event.currentTarget;
+  if(event.ctrlKey||event.shiftKey||Math.abs(event.deltaX)>Math.abs(event.deltaY)||pane.scrollHeight<=pane.clientHeight)return;
+  const before=pane.scrollTop, key=phoneSelectedKey;
+  const unit=event.deltaMode===1?parseFloat(getComputedStyle(pane.firstElementChild).lineHeight):event.deltaMode===2?pane.clientHeight:1;
+  if(event.cancelable){event.preventDefault();pane.scrollTop+=event.deltaY*unit;return}
+  requestAnimationFrame(()=>{if(key===phoneSelectedKey&&pane.scrollTop===before)pane.scrollTop+=event.deltaY*unit});
+},{passive:false});
 $('phone-retry').onclick=readPhoneStatus;
+$('phone-refresh').onclick=readPhoneStatus;
+$('phone-back').onclick=()=>{$('phone-content').dataset.pane='list'};
+function expandPhoneCase(expanded){
+  $('phone-case-body').hidden=!expanded;$('phone-case-toggle').setAttribute('aria-expanded',String(expanded));
+}
+$('phone-case-toggle').onclick=()=>expandPhoneCase($('phone-case-body').hidden);
+const narrowPhone=window.matchMedia?.('(max-width:980px)');
+if(narrowPhone){expandPhoneCase(!narrowPhone.matches);narrowPhone.addEventListener('change',e=>expandPhoneCase(!e.matches))}
+
 for(const group of ['mail','facebook','instagram']){
   const toggle=$(group+'-entry'),folders=$(group+'-folders');
   toggle.onclick=()=>{folders.hidden=!folders.hidden;toggle.setAttribute('aria-expanded',String(!folders.hidden))};
@@ -1394,7 +1441,7 @@ async function changeTab(value){if(busy||navigating)return;navigating=true;const
   if(value==='calls'||socialTab(value)){
     ++opening;++listVersion;tab=value;selected=null;rows=[];next='';paging=false;updateSend();
     highlightNavigation();
-    if(value==='calls')await readPhoneStatus();else await openSocialFolder(value);return;
+    if(value==='calls'){$('phone-content').dataset.pane='list';await readPhoneStatus()}else await openSocialFolder(value);return;
   }
   ++opening;tab=value;++listVersion;selected=null;paging=false;$('draft-list').scrollTop=0;$('draft-info').classList.add('hidden');updateSend();rows=[];next='';offset=0;filter='all';document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('active',x.dataset.filter==='all'));archiveFilter='all';mailboxTotal=0;syncHistoryFilters();$('search').value='';highlightNavigation();$('page-title').textContent={drafts:'未回复',mail:'已回复',archive:'历史邮件'}[tab];$('compose-title').textContent={drafts:'回复草稿',mail:'已回复',archive:'邮件档案'}[tab];$('list-title').textContent={drafts:'未回复',mail:'已回复',archive:'历史邮件'}[tab];$('page-description').textContent={drafts:'查看客户对话，完善回复后，由你确认发送。',history:'按客户、主题或订单号检索，查看原邮件、修改过程与发送结果。',mail:'查看已经回复客户的对话。客户再次来信后会回到未回复。'}[tab];$('search').placeholder=tab==='mail'?'输入邮箱、主题或订单号，按回车查找':'搜索邮件…';document.querySelector('.filters').classList.toggle('hidden',tab!=='drafts');$('board').classList.remove('mobile-open','mobile-thread');document.querySelector('.compose').classList.add('reply-empty');$('record-panel').classList.add('hidden');$('mail-panel').classList.add('hidden');$('thread-subject').textContent='选择左侧邮件';$('thread-messages').innerHTML='<div class="empty-state">在这里查看邮件对话。</div>';$('note-box').classList.add('hidden');const defaultRequest=opening;await load();if(!explicitMailboxPick&&opening===defaultRequest&&tab===value&&tab==='drafts'&&rows.length)await openRow(rows[0].thread_id||rows[0].id,rows[0]);}
 let archiveRange=null;
@@ -2044,6 +2091,105 @@ function addCustomerHistory(view){if(demo||!view.thread_id)return;const node=doc
 async function openCustomerThread(thread){$('customer-title').textContent='客户历史往来';$('customer-content').textContent='正在读取完整对话…';$('customer-dialog').showModal();try{const value=await api('/review/threads/'+encodeURIComponent(thread));$('customer-title').textContent=value.subject||'客户历史往来';$('customer-content').innerHTML=(value.turns||[]).map(t=>'<article class="message"><strong>'+esc(t.sender||t.from||'')+'</strong><p class="muted">'+esc(t.date||'')+'</p><pre class="file-text">'+esc(t.display_body??t.body??'')+'</pre>'+(t.attachments||[]).map((a,i)=>'<button class="button" data-old-file="'+i+'" data-old-message="'+esc(t.id)+'">▧ '+esc(a.filename)+'</button>').join('')+'</article>').join('');document.querySelectorAll('[data-old-file]').forEach(b=>b.onclick=()=>openAttachment(thread,b.dataset.oldMessage,Number(b.dataset.oldFile),b))}catch(e){$('customer-content').textContent=e.message}}
 function showPdfPage(){if(!pdfPreview)return;const p=pdfPreview;$('attachment-image').src=mailboxUrl(p.base+'/preview?page='+p.page);$('attachment-image').classList.remove('hidden');$('attachment-page').textContent=(p.page+1)+' / '+p.pages;$('attachment-prev').disabled=p.page===0;$('attachment-next').disabled=p.page>=p.pages-1;}
 $('attachment-prev').onclick=()=>{if(pdfPreview&&pdfPreview.page>0){--pdfPreview.page;showPdfPage()}};$('attachment-next').onclick=()=>{if(pdfPreview&&pdfPreview.page<pdfPreview.pages-1){++pdfPreview.page;showPdfPage()}};
+
+// The selected recording owns its recognition evidence and corrections.
+const recognitionLabels={product:'咨询设备',serial_number:'SN',channel:'购买渠道',order_number:'订单号',phone:'电话',callback_phone:'回拨电话',email:'联系邮箱'};
+const recognitionSources={manual:'人工更正',zoom_caller:'来电号码',zoom_transcript:'通话文字稿',attachment_reading:'附件识别'};
+const recognitionEdits=new Map(),recognitionRequests=new WeakMap();
+function recognitionActivation(value){
+  if(value?.reason==='no_confirmed_serial')return '—';
+  if(value?.reason==='mailbox_not_enabled'||value?.reason==='permission_denied')return '无查看权限';
+  if(value?.status==='found'&&value.first_activated_at)return String(value.first_activated_at);
+  return ({no_match:'未匹配',not_found:'未匹配',ambiguous:'需核对',conflict:'需核对',pending:'查询中',error:'查询失败',unavailable:'暂不可用',
+    disabled:'未启用',unconfigured:'未配置',forbidden:'无权限'})[value?.status]||'—';
+}
+function contactChoices(data){
+  const rows=Array.isArray(data?.email_candidates)?data.email_candidates:[];
+  const roles={customer:'客户提供',staff:'客服或服务邮箱',quoted:'引用内容',third_party:'第三方地址'};
+  const selectable=rows.filter(r=>r.sources?.some(s=>s.role==='customer')&&!r.sources.some(s=>s.role==='staff'));
+  return {
+    options:selectable.length>1?'<option value="">选择要核对的地址</option>'+selectable.map(r=>'<option>'+esc(r.value)+'</option>').join(''):'',
+    rows:rows.map(r=>'<div>'+esc(r.value)+' · '+esc([...new Set((r.sources||[]).map(x=>roles[x.role]||'归属待核'))].join('、'))+'</div>').join('')
+  };
+}
+function clearRecognition(node){
+  recognitionRequests.delete(node);node.replaceChildren();node.hidden=true;
+}
+function loadRecognition(node,path,isSelected,caller){
+  const actor=status.user?.id,key=JSON.stringify([actor,path]),request={};
+  recognitionRequests.set(node,request);node.hidden=false;
+  const live=()=>recognitionRequests.get(node)===request&&actor===status.user?.id&&isSelected();
+  const endpoint=path+'/recognition/profile';
+  const read=()=>api(endpoint,'GET',undefined,null,actor);
+  let data;
+  function notice(message,retry){
+    node.innerHTML='<span class="rec-name">识别信息</span> <span class="rec-note" role="status"></span>';
+    node.lastElementChild.textContent=message;
+    if(retry){const button=document.createElement('button');button.className='button subtle';button.textContent='重新读取';button.onclick=()=>loadRecognition(node,path,isSelected,caller);node.append(button)}
+  }
+  function draw(editing=false,message=''){
+    const fields=data.fields||{},sources=data.sources||{},conflicts=new Set(data.ambiguous_fields||[]);
+    const entry=recognitionEdits.get(key);
+    const chip=(k,label,value)=>'<div><dt>'+label+'</dt><dd class="device-value">'+esc(value||(conflicts.has(k)?'需核对':'—'))+'</dd></div>';
+    const {options,rows:emailEvidence}=contactChoices(data);
+    const emailPicker=editing&&options?'<label>候选邮箱<select data-email-choice>'+options+'</select></label>':'';
+    const stale=editing&&entry?.revision!==data.revision;
+    const fieldInput=([k,label])=>'<label>'+label+'<input maxlength="'+(k==='email'?254:200)+'" data-field="'+k+'" value="'+esc(entry?.values[k]??fields[k]??'')+'"></label>';
+    const sourceRows=Object.entries(recognitionLabels).filter(([k])=>fields[k]||sources[k]||conflicts.has(k)).map(([k,label])=>
+      '<div>'+label+' · '+esc(fields[k]||'—')+' · '+esc(recognitionSources[sources[k]?.method]||'来源待核对')+(conflicts.has(k)?' · 存在歧义':'')+'</div>').join('');
+    const note=(stale?'已有更新，请核对当前来源后再保存。':message)||({partial:'部分资料待核对',pending:'识别中',unavailable:'识别暂不可用'})[data.status]||'';
+    const visible=Object.keys(recognitionLabels).filter(k=>{
+      if(conflicts.has(k))return true;
+      if(!fields[k]||fields[k]==='—')return false;
+      if(k==='phone'||k==='callback_phone'){
+        const normalize=v=>String(v).replace(/[ ()-]/g,'');
+        if(normalize(fields[k])===normalize(caller))return false;
+      }
+      return true;
+    });
+    const activation=fields.serial_number?recognitionActivation(data.activation):'—';
+    const chips=visible.map(k=>chip(k,recognitionLabels[k],fields[k])).join('')+(activation!=='—'?chip('activation','激活时间',activation):'');
+    const evidence=(sourceRows||emailEvidence?'':'<div>尚无已识别资料</div>')+sourceRows+emailEvidence+
+      (data.activation?.status==='found'?'<div>激活时间 · 正式设备系统</div>':'');
+    node.innerHTML='<div class="rec-head"><strong class="rec-name">识别信息</strong><span role="status" class="rec-note">'+esc(note)+'</span>'+
+      '<button type="button" class="button subtle" data-sources aria-controls="call-rec-evidence" aria-expanded="'+!!stale+'">来源与核对</button>'+
+      (editing?'':'<button class="button subtle" data-edit>编辑</button>')+'</div>'+
+      (editing?'<form class="rec-form">'+Object.entries(recognitionLabels).map(fieldInput).join('')+emailPicker+'<div class="rec-actions"><button type="button" class="button subtle" data-cancel>取消</button><button class="button primary">'+(stale?'核对后保存':'保存资料')+'</button></div></form>':
+      (chips?'<dl class="rec-fields">'+chips+'</dl>':''))+
+      '<div class="rec-sources" id="call-rec-evidence"'+(stale?'':' hidden')+'>'+evidence+'</div>';
+    const toggle=node.querySelector('[data-sources]');
+    if(toggle)toggle.onclick=()=>{const panel=node.querySelector('#call-rec-evidence');panel.hidden=!panel.hidden;toggle.setAttribute('aria-expanded',String(!panel.hidden))};
+    if(!editing){node.querySelector('[data-edit]').onclick=()=>{recognitionEdits.set(key,{revision:data.revision,values:{}});draw(true)};return}
+    const form=node.querySelector('form');
+    const choose=form.querySelector('[data-email-choice]');
+    if(choose)choose.onchange=()=>{if(choose.value){form.querySelector('[data-field=email]').value=choose.value;entry.values.email=choose.value}};
+    form.oninput=e=>{if(e.target.dataset.field)entry.values[e.target.dataset.field]=e.target.value};
+    node.querySelector('[data-cancel]').onclick=()=>{recognitionEdits.delete(key);draw()};
+    form.onsubmit=async e=>{
+      e.preventDefault();if(!live()||form.dataset.busy)return;
+      if(!Object.keys(entry.values).length){recognitionEdits.delete(key);draw();return}
+      form.dataset.busy='true';for(const control of form.elements)control.disabled=true;
+      try{
+        entry.pending=api(endpoint,'PUT',{revision:data.revision,fields:{...entry.values}},null,actor);
+        const updated=await entry.pending;
+        if(recognitionEdits.get(key)===entry)recognitionEdits.delete(key);
+        if(live()){data=updated;draw(false,'资料已保存')}
+      }catch(error){
+        delete entry.pending;if(!live())return;
+        if(error.status===409){
+          try{const latest=await read();if(!live())return;data=latest;draw(true,'资料已变化，修改仍保留；请核对来源并取消后重新编辑。')}catch{if(live())notice('资料读取失败，修改仍保留。',true)}
+        }else draw(true,error.message);
+      }
+    };
+  }
+  notice('正在读取…');
+  Promise.resolve(recognitionEdits.get(key)?.pending).catch(()=>{}).then(()=>live()?read():null).then(v=>{
+    if(!live())return;
+    if(!Number.isInteger(v?.revision)||!v.fields)throw Error('资料暂不可用，请重新读取。');
+    data=v;draw(recognitionEdits.has(key),recognitionEdits.has(key)?'保留了未保存的修改':'');
+  })
+    .catch(error=>{if(live())notice(error.message,true)});
+}
 
 const socialNames={facebook:'Facebook',instagram:'IG'};
 const socialFolders={pending:'待回复',replied:'已回复',history:'历史消息'};
