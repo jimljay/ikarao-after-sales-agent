@@ -134,8 +134,9 @@ def authorize(cfg, code):
     path = asset + '/subscribed_apps'
     if graph(version, 'POST', path, {'subscribed_fields': 'messages'}, token).get('success') is not True:
         raise HTTPException(502, 'Meta 未确认 Instagram 消息订阅。')
-    if not any(a.get('id') == app and 'messages' in (a.get('subscribed_fields') or [])
-               for a in rows(version, path, 'id,subscribed_fields', token)):
+    subscriptions = rows(version, path, 'app_id,subscribed_fields', token)
+    if not any(str(row.get('app_id')) == app and isinstance(row.get('subscribed_fields'), list)
+               and 'messages' in row['subscribed_fields'] for row in subscriptions):
         raise HTTPException(502, '未能核实目标 Instagram 账号的消息订阅。')
     return dict(cipher=base64.urlsafe_b64encode(nonce + cipher).decode(), expires=expires,
                 verified_at=int(time.time()), asset=asset, app=app)
