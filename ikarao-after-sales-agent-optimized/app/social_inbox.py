@@ -11,6 +11,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from app import instagram_connection as ig
 from app.meta_messaging import ASSETS, secret
 from app.review_routes import access, require_send
 
@@ -57,6 +58,8 @@ def save_message(store, record):
     row = dict(id=mid, direction=record['direction'], text=record.get('text', ''),
                attachment_types=record.get('attachment_types', []), timestamp_ms=stamp,
                created_at=stamp, kind='social-messages:' + thread_id)
+    if record.get('delivery') in ('primary', 'standby'):
+        row['delivery'] = record['delivery']
     # A webhook retry repairs a partially applied write, retaining the first copy.
     withdrawn = channel == 'instagram' and record.get('withdrawn') is True
 
@@ -68,6 +71,9 @@ def save_message(store, record):
             if withdrawn and not old.get('withdrawn'):
                 redacted = dict(old, withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[])
                 return redacted, redacted
+            if not withdrawn and row.get('delivery') == 'primary' and old.get('delivery') == 'standby':
+                updated = dict(old, delivery='primary')
+                return updated, updated
             return None, old
         if old:
             row.update(withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[])
@@ -82,6 +88,12 @@ def save_message(store, record):
     def merge(old):
         thread = old or dict(id=thread_id, kind=thread_kind(channel, asset), channel=channel,
                              asset_id=asset, peer_id=peer, last_inbound_ms=0)
+        if inbound and channel == 'instagram':
+            last = (thread['last_inbound_ms'], thread.get('last_inbound_mid', ''))
+            if (stamp, mid) > last:
+                thread.update(last_inbound_mid=mid, standby_only=msg.get('delivery') == 'standby')
+            elif (stamp, mid) == last and msg.get('delivery') == 'primary':
+                thread['standby_only'] = False
         if inbound:
             thread['last_inbound_ms'] = max(thread['last_inbound_ms'], stamp)
         if (stamp, mid) >= (thread.get('created_at', -1), thread.get('last_mid', '')):
@@ -144,12 +156,18 @@ def subscription_key(channel, asset):
                                             os.getenv('META_APP_ID', ''), os.getenv('META_CALLBACK_URL', ''))
 
 
-def reply_configured():
-    if not assets()['facebook'] or not re.fullmatch(r'v[0-9]+\.[0-9]+', os.getenv('META_GRAPH_VERSION', '')):
+def reply_configured(channel='facebook'):
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+', os.getenv('META_GRAPH_VERSION', '')):
         return False
     try:
         require_send()
-        secret('META_PAGE_TOKEN_FILE')
+        grant = ig.active_grant() if channel == 'instagram' else None
+        if grant:
+            ig.token_for(grant)
+        elif assets()['facebook']:
+            secret('META_PAGE_TOKEN_FILE')
+        else:
+            return False
     except HTTPException:
         return False
     return True
@@ -169,7 +187,20 @@ def status():
                                  subscription_status=subscription.get('subscription_status', 'unknown') if fresh else 'unknown',
                                  inbound_verified=bool(ev.get('last_inbound_ms')),
                                  reply_verified=bool(ev.get('last_reply_ms')),
-                                 reply_configured=bool(asset) and reply_configured())
+                                 reply_configured=bool(asset) and reply_configured(channel))
+        if channel == 'instagram':
+            grant = ig.active_grant()
+            channels[channel]['unified_connected'] = False
+            if grant:
+                try:
+                    ig.token_for(grant)
+                    channels[channel]['unified_connected'] = True
+                except HTTPException:
+                    pass
+                checked = grant['verified_at']
+                current = channels[channel]['unified_connected'] and 0 <= time.time() - checked <= 3600
+                channels[channel].update(asset_verified=True if current else None, subscription_checked_at=checked,
+                                         subscription_status='subscribed' if current else 'unknown')
     return {'channels': channels}
 
 
@@ -201,7 +232,9 @@ class Confirm(BaseModel):
 
 
 def check_delivery(thread):
-    if not reply_configured():
+    if thread.get('standby_only'):
+        raise HTTPException(409, '此对话仅收到待命通知，尚未取得回复控制权。')
+    if not reply_configured(thread['channel']):
         raise HTTPException(503, '原渠道回复尚未配置。')
     if not 0 <= time.time() * 1000 - thread['last_inbound_ms'] < DAY_MS:
         raise HTTPException(409, '会话不在普通回复时限内。')
@@ -230,12 +263,18 @@ def preview(thread_id: str, body: Preview, actor: str = Depends(reviewer)):
 
 
 def graph_send(thread, text):
-    # Facebook Login route: linked Page owns both sends, PSID/IGSID comes from its webhook.
-    url = f"https://graph.facebook.com/{os.environ['META_GRAPH_VERSION']}/{assets()['facebook']}/messages"
+    grant = ig.active_grant() if thread['channel'] == 'instagram' else None
+    if grant:
+        owner = thread['asset_id']
+        bearer = ig.token_for(grant)
+    else:
+        owner = assets()['facebook']
+        bearer = secret('META_PAGE_TOKEN_FILE').decode('ascii')
+    url = f"https://graph.facebook.com/{os.environ['META_GRAPH_VERSION']}/{owner}/messages"
     payload = {'recipient': {'id': thread['peer_id']}, 'message': {'text': text}}
     if thread['channel'] == 'facebook':
         payload['messaging_type'] = 'RESPONSE'
-    headers = {'Authorization': 'Bearer ' + secret('META_PAGE_TOKEN_FILE').decode('ascii')}
+    headers = {'Authorization': 'Bearer ' + bearer}
     with httpx.Client(timeout=12, follow_redirects=False) as client:
         response = client.post(url, headers=headers, json=payload)
     if response.status_code in (400, 401, 403, 404, 429):

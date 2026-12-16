@@ -1170,5 +1170,7 @@ app.include_router(zoom_phone_router)
 
 from app.meta_messaging import router as meta_messaging_router
 app.include_router(meta_messaging_router)
+from app.instagram_connection import router as instagram_connection_router
+app.include_router(instagram_connection_router)
 from app.social_inbox import router as social_inbox_router
 app.include_router(social_inbox_router)
