@@ -1,4 +1,5 @@
 """Server-side Zoom Phone media access. Only a workbench-authorized record may call this module."""
+from concurrent.futures import Future
 import base64
 import hashlib
 import json
@@ -86,6 +87,46 @@ def token(transport):
             response.close()
 
 
+# Opening the transcript and its fields may race. Share the per-record download
+# for the short interval while the two views open. Never write raw text to disk.
+_transcripts = {}
+_transcript_lock = threading.Lock()
+
+
+def selected_transcript(record):
+    identity=(record['key'],record.get('account_id'),record.get('owner_id'),record.get('transcript_file'))
+    now=time.monotonic()
+    with _transcript_lock:
+        for key,(future,until) in list(_transcripts.items()):
+            if future.done() and now>=until:
+                del _transcripts[key]
+        item=_transcripts.get(identity)
+        if item is None:
+            if len(_transcripts)>=4:
+                done=next((k for k,(f,_) in _transcripts.items() if f.done()),None)
+                if done is None:
+                    raise HTTPException(503,'转写读取繁忙，请稍后重试。')
+                del _transcripts[done]
+            future=Future()
+            _transcripts[identity]=(future,now+12)
+        else:
+            future=item[0]
+    if item is not None:
+        try:
+            return future.result(timeout=45)
+        except TimeoutError:
+            raise HTTPException(503,'转写读取暂时超时。') from None
+    try:
+        result=get_media(record,'transcript')
+    except BaseException as exc:
+        future.set_exception(exc)
+        with _transcript_lock:
+            _transcripts.pop(identity,None)
+        raise
+    future.set_result(result)
+    return result
+
+
 def get_media(record, kind, byte_range=None):
     file_id = record.get(kind+'_file')
     if not file_id:
@@ -128,7 +169,7 @@ def get_media(record, kind, byte_range=None):
                 data=json.loads(limited(response,4*1024*1024))
             finally:
                 close()
-            return {'text':transcript_text(data)}
+            return {'text':transcript_text(data),'recognition_text':transcript_text(data,mark_staff=True)}
         mime=response.headers.get('content-type','').split(';')[0].lower()
         if not (mime.startswith('audio/') or mime in ('application/octet-stream','video/mp4')):
             raise HTTPException(502,detail='Zoom 返回了无法播放的文件类型。')
@@ -149,20 +190,23 @@ def get_media(record, kind, byte_range=None):
         raise
 
 
-def transcript_text(data):
+def transcript_text(data, *, mark_staff=False):
     lines=[]
-    def visit(value):
+    def visit(value, staff=False):
         if isinstance(value,list):
             for item in value:
-                visit(item)
+                visit(item,staff)
         elif isinstance(value,dict):
+            role=value.get('speaker_type') or value.get('role') or value.get('speaker')
+            staff=staff or (isinstance(role,str) and role.casefold() in ('agent','support','callee','representative','operator'))
             for key in ('text','transcript','transcript_text','transcription','sentence','content'):
                 if isinstance(value.get(key),str) and value[key].strip():
-                    lines.append(value[key].strip())
+                    line=value[key].strip()
+                    lines.append('\n'.join('Agent: '+part for part in line.splitlines()) if staff and mark_staff else line)
                     return
             for key in ('transcript','transcripts','transcription','segments','lines','result','data','recording_transcript','content','timeline'):
                 if isinstance(value.get(key),(dict,list)):
-                    visit(value[key])
+                    visit(value[key],staff)
                     return
     visit(data)
     if not lines:

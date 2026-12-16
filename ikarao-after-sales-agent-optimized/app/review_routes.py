@@ -114,6 +114,8 @@ async def access(request: Request, response: Response):
     from app import mailboxes
     account=(request.method=='GET' and (path=='/review/phone-sync' or path.startswith('/review/phone-sync/'))) or path.startswith(('/review/mailboxes','/review/users','/review/social/')) or path in {
         '/review/start-link','/review/password','/review/account','/review/account-audit'}
+    if request.method=='PUT' and path.startswith('/review/phone-sync/') and path.endswith('/recognition/profile'):
+        account=True
     if path in ('/review/status','/review/profile') and 'x-mailbox-id' not in request.headers and 'mailbox_id' not in request.query_params:
         account=True
         try:

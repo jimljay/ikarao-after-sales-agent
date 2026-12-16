@@ -213,10 +213,30 @@ async def phone_status(request:Request):
 @router.get('/phone-sync/{key}/{kind}')
 def phone_media(request:Request,key:str,kind:Literal['audio','transcript']):
     from app.zoom_phone import authorized_record
-    from app.zoom_phone_media import get_media
+    from app.zoom_phone_media import get_media,selected_transcript
     record=authorized_record(key,request.state.actor)
-    return get_media(record,kind,request.headers.get('range') if kind=='audio' else None)
+    if kind=='transcript':
+        data=selected_transcript(record)
+        if authorized_record(key,request.state.actor).get('transcript_file')!=record.get('transcript_file'):
+            raise HTTPException(409,'通话转写已更新，请重新打开。')
+        return {'text':data['text']}
+    return get_media(record,kind,request.headers.get('range'))
 
+
+
+from app.zoom_phone_profile import Edit as PhoneProfileEdit
+
+
+@router.get('/phone-sync/{key}/recognition/profile')
+def phone_recognition(key:str,request:Request):
+    from app.zoom_phone_profile import call_profile
+    return call_profile(request,key)
+
+
+@router.put('/phone-sync/{key}/recognition/profile')
+def edit_phone_recognition(key:str,body:PhoneProfileEdit,request:Request):
+    from app.zoom_phone_profile import call_profile
+    return call_profile(request,key,body)
 
 
 class PhoneFollowup(BaseModel):
