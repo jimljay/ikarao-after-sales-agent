@@ -40,6 +40,66 @@ class MetaConnection(unittest.TestCase):
         auth.start().return_value.session.side_effect = lambda _: self.user
         self.addCleanup(auth.stop)
 
+    def withdraw(self, mid, sender='visitor', recipient='ig1'):
+        event = {'timestamp': 99999, 'sender': {'id': sender}, 'recipient': {'id': recipient},
+                 'message': {'mid': mid, 'is_deleted': True}}
+        body = json.dumps({'object': 'instagram', 'entry': [{'id': 'ig1', 'messaging': [event]}]}).encode()
+        sig = hmac.digest(self.key, body, 'sha256').hex()
+        self.assertEqual(self.client.post(ENDPOINT, content=body,
+                         headers={'x-hub-signature-256': 'sha256=' + sig}).status_code, 200)
+
+    def test_withdrawn_message_survives_history_replay_and_keeps_later_preview(self):
+        from app.social_inbox import save_message
+        record = dict(channel='instagram', asset_id='ig1', peer_id='visitor', direction='inbound',
+                      text='old private text', attachment_types=['image'], message_id='a', timestamp_ms=23)
+        save_message(self.db, record)
+        self.withdraw('a')
+        self.withdraw('a')
+        save_message(self.db, record)
+        def view():
+            threads = self.client.get('/review/social/threads?view=history').json()['items']
+            self.assertEqual(len(threads), 1)
+            return self.client.get('/review/social/threads/' + threads[0]['id']).json()
+        first = view()
+        self.assertEqual(first['thread']['last_message'], '[消息已撤回]')
+        self.assertEqual(first['thread']['last_timestamp_ms'], 23)
+        self.assertEqual([(m['text'], m['attachment_types']) for m in first['messages']],
+                         [('[消息已撤回]', [])])
+        self.assertNotIn('old private text', str(self.records()))
+        self.deliver('instagram', 'ig1', echo=True, mid='b', stamp=24)
+        self.withdraw('a')
+        self.assertEqual(view()['thread']['last_message'], 'fixture-inbox')
+        self.withdraw('b', sender='ig1', recipient='visitor')
+        self.assertEqual(view()['thread']['status'], 'replied')
+        self.assertEqual(view()['thread']['last_message'], '[消息已撤回]')
+
+    def test_withdrawal_before_original_and_wrong_recipient(self):
+        self.withdraw('x', recipient='other')
+        self.assertEqual(self.records(), [])
+        self.withdraw('x')
+        self.assertEqual(self.client.get('/review/social/threads?view=history').json()['items'], [])
+        self.deliver('instagram', 'ig1', mid='x', stamp=100)
+        self.assertNotIn('fixture-inbox', str(self.records()))
+        self.assertEqual(self.client.get('/review/social/threads').json()['items'][0]['last_message'],
+                         '[消息已撤回]')
+
+    def test_delayed_original_preview_cannot_restore_withdrawn_text(self):
+        from app.social_inbox import save_message
+        original = self.db._atomic
+        pending = []
+        def delay_preview(key, update):
+            if key.startswith('social-thread:') and not pending:
+                pending.append((key, update))
+                return None
+            return original(key, update)
+        msg = dict(channel='instagram', asset_id='ig1', peer_id='visitor', direction='inbound',
+                   message_id='x', text='private', timestamp_ms=25)
+        with patch.object(self.db, '_atomic', side_effect=delay_preview):
+            save_message(self.db, msg)
+        self.withdraw('x')
+        original(*pending[0])
+        self.assertNotIn('private', str(self.records()))
+
     def test_verify_exact_token(self):
         params = {'hub.mode': 'subscribe', 'hub.challenge': '123', 'hub.verify_token': 'fixture-verify'}
         response = self.client.get(ENDPOINT, params=params)
@@ -68,6 +128,25 @@ class MetaConnection(unittest.TestCase):
         for thread in listing['items']:
             detail = self.client.get('/review/social/threads/' + thread['id']).json()
             self.assertEqual([m['text'] for m in detail['messages']], ['fixture-inbox'])
+
+    def test_channel_folders_filter_before_pagination(self):
+        path = '/review/social/threads'
+        for index, peer in enumerate(('first', 'second', 'third')):
+            for obj, asset in [('page', 'page1'), ('instagram', 'ig1')]:
+                self.deliver(obj, asset, peer=peer, mid='in-' + peer, stamp=100 + index)
+        self.deliver('instagram', 'ig1', peer='first', echo=True, mid='answered', stamp=110)
+        for channel, expected in [('facebook', 3), ('instagram', 2)]:
+            params = dict(channel=channel, view='pending', limit=1)
+            pages = [self.client.get(path, params=dict(params, offset=n)).json() for n in range(expected)]
+            self.assertEqual([p['has_more'] for p in pages], [True] * (expected-1) + [False])
+            rows = [p['items'][0] for p in pages]
+            self.assertEqual({r['channel'] for r in rows}, {channel})
+            self.assertEqual([r['peer_id'] for r in rows], ['third', 'second', 'first'][:expected])
+        self.assertEqual(len(self.client.get(path, params={'view':'history'}).json()['items']), 6)
+        self.assertEqual(self.client.get(path, params={'channel':'unknown'}).status_code, 422)
+        with patch.dict(os.environ, META_INSTAGRAM_ID=''):
+            self.assertEqual(self.client.get(path, params={'channel':'instagram'}).json(),
+                             {'items': [], 'has_more': False})
 
     def test_only_selected_assets_and_verified_requests(self):
         self.assertEqual(self.deliver(signature=False).status_code, 403)
