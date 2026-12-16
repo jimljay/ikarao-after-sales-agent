@@ -89,6 +89,17 @@ with ExitStack() as stack:
                 'peer_username':username,'peer_username_verified':verified}
         assert page.evaluate('thread=>socialContactLabel(thread)',thread)==label
 
+    for name,verified,label in [
+        ('李安 · Alex',True,'李安 · Alex'),
+        ('Alex Example',False,'Facebook 用户'),
+        (peer,True,'Facebook 用户'),
+        ('…3333',True,'Facebook 用户'),
+        ('',True,'Facebook 用户'),
+    ]:
+        thread={'channel':'facebook','peer_id':peer,'peer_name':name,'peer_name_verified':verified,
+                'peer_username':'other.handle','peer_username_verified':True}
+        assert page.evaluate('thread=>socialContactLabel(thread)',thread)==label
+
     nav = lambda name: loc('[data-tab="'+name+'"]')
     mail_value = page.evaluate("() => {const e=$('editor');e.value='Local unsaved fixture';return e.value}")
     for selector in ['#mail-entry', '#facebook-entry', '#instagram-entry', '#mail-entry']:
@@ -111,7 +122,7 @@ with ExitStack() as stack:
     page.evaluate("status.user.role='admin'")
     nav('instagram-pending').click()
     expect(loc('#social-status')).to_contain_text('暂无已收录')
-    expect(loc('#social-review')).to_be_disabled()
+    expect(loc('#social-send')).to_be_disabled()
     stamp = int(time.time()*1000)-10000
     with patch.dict(os.environ, META_PAGE_ID='', META_INSTAGRAM_ID=''):
         loc('#social-refresh').click()
@@ -141,10 +152,26 @@ with ExitStack() as stack:
     route.fulfill(status=response.status_code, json=response.json())
     expect(loc('#social-sender')).to_contain_text('IG')
     expect(editor).to_have_value('Instagram only')
-    loc('#social-review').click()
-    expect(loc('#social-target')).to_have_text('IG → IG 用户')
-    expect(loc('#social-final-text')).to_have_text('Instagram only')
-    loc('#social-cancel').click()
+    expect(loc('#social-send')).to_have_text('发送')
+    expect(loc('#social-confirm')).to_have_count(0)
+    # A late preflight may never authorize another conversation.
+    delay='/preview'
+    loc('#social-send').click()
+    expect(editor).to_be_disabled()
+    nav('facebook-pending').click()
+    expect(loc('#social-sender')).to_contain_text('Facebook')
+    route,response=held.pop()
+    delay=None
+    route.fulfill(status=response.status_code,json=response.json())
+    page.wait_for_function("socialInFlight.size===0")
+    assert not any(path.endswith('/reply') for _,path in traffic)
+    nav('instagram-pending').click()
+    expect(editor).to_have_value('Instagram only')
+    with patch.dict(os.environ,META_INSTAGRAM_TEST_PEERS='another-fixture'):
+        loc('#social-send').click()
+        expect(loc('#social-draft-state')).to_contain_text('只开放指定测试会话')
+        expect(editor).to_have_value('Instagram only')
+        expect(loc('#social-send')).to_be_enabled()
     from app.instagram_contacts import save_profile
     current_id=page.evaluate('socialThread.id')
     for contact,expected in [({'username':'example.handle'},'@example.handle'),
@@ -157,28 +184,52 @@ with ExitStack() as stack:
         expect(loc('#social-sender')).to_contain_text(expected)
         expect(editor).to_have_value('Instagram only')
         assert page.evaluate('[socialThread.id,socialThread.peer_id]')==[current_id,'fixture-contact']
-        loc('#social-review').click()
-        expect(loc('#social-target')).to_have_text('IG → '+expected)
-        loc('#social-cancel').click()
     sender.assert_not_called()
     nav('facebook-pending').click()
     expect(loc('#social-sender')).to_contain_text('Facebook')
     expect(editor).to_have_value('')
     editor.fill('Facebook only')
-    loc('#social-review').click()
-    expect(loc('#social-target')).to_have_text('Facebook → fixture-contact')
-    loc('#social-send').click()
+    expect(loc('#social-sender')).to_contain_text('收件人 · Facebook 用户')
+    fb_id=page.evaluate('socialThread.id')
+    # Synthetic profile metadata enriched after the first read, on this thread's existing row.
+    fx.db._atomic('social-thread:'+fb_id,lambda row:({**row,'peer_name':'Alex Example','peer_name_verified':True},None))
+    loc('#social-refresh').click()
+    expect(cards.locator('strong')).to_have_text('Alex Example')
+    expect(loc('#social-recipient')).to_have_text('Alex Example · Facebook')
+    expect(loc('#social-sender')).to_contain_text('收件人 · Alex Example')
+    expect(loc('.social-message:not(.out) small').first).to_contain_text('Alex Example')
+    expect(editor).to_have_value('Facebook only')
+    assert page.evaluate('[socialThread.id,socialThread.peer_id]')==[fb_id,'fixture-contact']
+    # Double activation during one send must use one preflight, one intent and one dispatch.
+    before=len(traffic)
+    delay='/reply'
+    page.evaluate("() => {$('social-send').click();$('social-send').click()}")
+    expect(editor).to_be_disabled()
+    page.wait_for_function("JSON.parse(localStorage.getItem(socialKey(socialThread))).attempt===true")
+    nav('instagram-pending').click()
+    expect(editor).to_have_value('Instagram only')
+    route,response=held.pop()
+    delay=None
+    route.fulfill(status=response.status_code,json=response.json())
+    page.wait_for_function("socialInFlight.size===0")
+    expect(editor).to_have_value('Instagram only')
+    assert [path.rsplit('/',1)[-1] for method,path in traffic[before:] if method=='POST']==['preview','reply']
+    assert sender.call_count==1 and sender.call_args.args[0]['channel']=='facebook'
+    assert sender.call_args.args[0]['peer_id']=='fixture-contact' and sender.call_args.args[1]=='Facebook only'
+    nav('facebook-pending').click()
     expect(cards).to_have_count(0)
     expect(loc('#social-status')).to_contain_text('暂无已收录')
     expect(editor).to_have_value('')
-    assert sender.call_count == 1 and sender.call_args.args[0]['channel'] == 'facebook'
     nav('facebook-replied').click()
+    expect(cards.locator('strong')).to_have_text('Alex Example')
+    expect(loc('.social-message.out')).to_contain_text('品牌回复')
     expect(loc('.social-message.out')).to_contain_text('Facebook only')
     expect(editor).to_have_value('')
     nav('facebook-history').click()
     expect(cards.locator('small')).to_have_text(['Facebook'])
+    expect(cards.locator('strong')).to_have_text('Alex Example')
     expect(loc('#social-status')).to_contain_text('已收录')
-    loc('#social-review').wait_for(state='visible')
+    loc('#social-send').wait_for(state='visible')
     # Capture before mobile navigation, once the normal confirmation toast has faded.
     expect(loc('#toast')).to_be_hidden(timeout=10000)
     group_icon = loc('#facebook-entry svg').first.bounding_box()
@@ -205,17 +256,15 @@ with ExitStack() as stack:
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'Mobile overflow'
     # A timeout after delivery is uncertain. Reopening cannot offer a second delivery.
     sender.side_effect = httpx.ReadTimeout('isolated transport')
-    loc('#social-review').click()
     loc('#social-send').click()
-    expect(loc('#social-review-note')).to_contain_text('待核实')
-    loc('#social-cancel').click()
-    expect(loc('#social-review')).to_be_disabled()
+    expect(loc('#social-draft-state')).to_contain_text('待核实')
+    expect(loc('#social-send')).to_be_disabled()
     loc('[data-social-pane="thread"]').click()
     loc('[data-social-pane="list"]').click()
     cards.filter(has_text='IG').click()
     loc('[data-social-pane="draft"]').click()
     expect(editor).to_have_value('Instagram only')
-    expect(loc('#social-review')).to_be_disabled()
+    expect(loc('#social-send')).to_be_disabled()
     assert sender.call_count == 2
     # More Facebook rows than fit on one page, interleaved with IG timestamps.
     from app.social_inbox import save_message
@@ -240,4 +289,4 @@ with ExitStack() as stack:
     expect(loc('#social-recipient')).to_contain_text('Facebook')
     assert not errors, errors
     print('PASS: independent navigation, separate Facebook/IG folders and real channel pagination, empty state, actor binding, delayed detail, isolated drafts, '
-          'original-channel preview and cancel, confirmed delivery with mocked Graph, replied/history, mobile layout.')
+          'single-click original-channel delivery, duplicate click, stale preflight, delayed receipt, policy rejection, unknown delivery, replied/history, mobile layout.')

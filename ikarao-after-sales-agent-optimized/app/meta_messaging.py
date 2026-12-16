@@ -174,6 +174,8 @@ def persist(payload, body):
             if len(records)==sum(1 for e in entries for _ in events(e,channel)):
                 safe_maintain(body)
 
+    if channel == 'page':
+        return {r['peer_id'] for r in records if r['direction'] == 'inbound'}
     if channel == 'instagram':
         return {r['peer_id'] for r in records if r['kind'] != 'meta_postback' and not r.get('withdrawn')}
     return set()
@@ -204,5 +206,10 @@ async def receive(request: Request):
     except Exception:
         log.error('meta_webhook persistence_failed bytes=%d sha256=%s',len(body),hashlib.sha256(body).hexdigest())
         raise HTTPException(503) from None
-    task = BackgroundTask(refresh_contacts, os.environ[ASSETS['instagram']], peers) if peers else None
+    task = None
+    if peers:
+        from app.facebook_contacts import refresh_contacts as refresh_facebook
+        channel = payload['object']
+        refresh = refresh_facebook if channel=='page' else refresh_contacts
+        task = BackgroundTask(refresh, os.environ[ASSETS[channel]], peers)
     return Response(status_code=200, background=task)

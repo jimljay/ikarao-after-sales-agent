@@ -8,7 +8,7 @@ import time
 from typing import Literal
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import instagram_connection as ig
@@ -141,6 +141,10 @@ def query_rows(store, kinds, view, limit, offset):
 
 def public(row, fields):
     result = {name: row[name] for name in fields}
+    if fields is THREAD_FIELDS and row.get('channel') == 'facebook':
+        from app.facebook_contacts import valid_name
+        result['peer_name'] = valid_name(row.get('peer_name')) if row.get('peer_name_verified') is True else None
+        result['peer_name_verified'] = result['peer_name'] is not None
     if fields is THREAD_FIELDS and row.get('channel') == 'instagram':
         result['peer_username'] = (valid_username(row.get('peer_username'))
                                    if row.get('peer_username_verified') is True else None)
@@ -220,9 +224,14 @@ def threads(view: Literal['pending', 'replied', 'history'] = 'pending',
 
 
 @router.get('/threads/{thread_id}')
-def detail(thread_id: str, limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0)):
+def detail(thread_id: str, limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0),
+           background_tasks: BackgroundTasks = None):
     thread = get_thread(thread_id)
-    rows = query_rows(db(), ['social-messages:' + thread_id], 'history', limit + 1, offset)
+    if thread['channel']=='instagram':
+        from app.instagram_outbound_history import display_page
+        rows = display_page(db(),thread,limit+1,offset,background_tasks)
+    else:
+        rows = query_rows(db(), ['social-messages:' + thread_id], 'history', limit + 1, offset)
     return dict(thread=public(thread, THREAD_FIELDS), has_more=len(rows) > limit,
                 messages=[public(row, MESSAGE_FIELDS) for row in reversed(rows[:limit])])
 
@@ -293,7 +302,7 @@ def graph_send(thread, text):
 
 
 @router.post('/threads/{thread_id}/reply')
-def reply(thread_id: str, body: Confirm, actor: str = Depends(reviewer)):
+def reply(thread_id: str, body: Confirm, actor: str = Depends(reviewer), background_tasks: BackgroundTasks = None):
     thread = get_thread(thread_id)
     store = db()
     nonce = digest(body.token)
@@ -341,4 +350,7 @@ def reply(thread_id: str, body: Confirm, actor: str = Depends(reviewer)):
     mark_evidence(store, thread['channel'], thread['asset_id'], 'last_reply_ms', stamp)
     store._atomic(intent_key, lambda old: (dict(old, state='sent', mid=mid, text=''), None))
     store._atomic(thread_key, release)
+    if obj=='instagram' and background_tasks is not None:
+        from app.instagram_outbound_history import after_receipt
+        background_tasks.add_task(after_receipt,thread_id)
     return dict(status='sent', message_id=mid)
