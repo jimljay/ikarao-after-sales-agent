@@ -1,0 +1,134 @@
+{
+  "sources": [
+    {
+      "source_id": "official-manuals-pdf",
+      "name": "官网 Support Manuals",
+      "category": "official_public",
+      "trust_level": "first_party",
+      "default_gate_tier": "green",
+      "location_or_url": "raw-sources/extracted-manuals/",
+      "ingest_status": "registered",
+      "description": "6 本 PDF 的客观参数，覆盖 Break X1/X2、Shell S1/S2、MICBOX PRO、Sparkle K1 QSG。"
+    },
+    {
+      "source_id": "official-support-v4-guided",
+      "name": "Support v4 Guided Help 与 FAQ",
+      "category": "official_public",
+      "trust_level": "first_party",
+      "default_gate_tier": "green",
+      "location_or_url": "raw-sources/official-pages/support-guided-help.json",
+      "ingest_status": "registered",
+      "description": "客观说明绿灯，引导排障树的决策至少黄灯。"
+    },
+    {
+      "source_id": "official-video-tutorials",
+      "name": "官方教学视频与激活教程",
+      "category": "official_public",
+      "trust_level": "first_party",
+      "default_gate_tier": "green",
+      "location_or_url": "raw-sources/official-pages/support-video-guide.json",
+      "ingest_status": "registered",
+      "description": "19 支 YouTube 教学视频及 Google Drive 官方 QSG、激活教程。"
+    },
+    {
+      "source_id": "official-products-catalog",
+      "name": "在售商品目录",
+      "category": "official_public",
+      "trust_level": "first_party",
+      "default_gate_tier": "green",
+      "location_or_url": "raw-sources/official-pages/products.json",
+      "ingest_status": "registered",
+      "description": "官网在售主机及配件。"
+    },
+    {
+      "source_id": "official-site-policies",
+      "name": "官网政策",
+      "category": "official_public",
+      "trust_level": "first_party",
+      "default_gate_tier": "red",
+      "location_or_url": "raw-sources/official-pages/support-policy.json",
+      "ingest_status": "registered",
+      "description": "退换货、物流、有限保修涉及金额与权责。"
+    },
+    {
+      "source_id": "internal-case-sop-40",
+      "name": "售后场景 SOP",
+      "category": "internal_verified_sop",
+      "trust_level": "verified",
+      "default_gate_tier": "yellow",
+      "location_or_url": "rules/case_sop.json",
+      "ingest_status": "registered",
+      "description": "10 大类 40 个场景，推翻核心规则升红灯。"
+    },
+    {
+      "source_id": "internal-brand-guardrails",
+      "name": "品牌与闭环规则",
+      "category": "internal_verified_sop",
+      "trust_level": "verified",
+      "default_gate_tier": "red",
+      "location_or_url": "rules/brand_tone_and_guardrails.md, support_workflow.md",
+      "ingest_status": "registered",
+      "description": "5 封/3 封闭环及经销商 3 工作日兜底。"
+    },
+    {
+      "source_id": "internal-skills-production",
+      "name": "生产技能",
+      "category": "internal_verified_sop",
+      "trust_level": "verified",
+      "default_gate_tier": "yellow",
+      "location_or_url": "skills/general-after-sales, skills/app-6month-activation, skills/ikarao-evidence-extraction",
+      "ingest_status": "registered",
+      "description": "排障和模板黄灯，安全与审批红线红灯。"
+    },
+    {
+      "source_id": "code-emotion-safety-priority",
+      "name": "安全、情绪与优先级",
+      "category": "code_guardrail_baseline",
+      "trust_level": "baseline",
+      "default_gate_tier": "yellow",
+      "location_or_url": "app/emotion_guardrails.py, app/turn_priority.py",
+      "ingest_status": "registered",
+      "description": "危险词红灯，E1-E3 情绪信号黄灯，覆盖 8 类风险与 P1-P5 优先级。"
+    },
+    {
+      "source_id": "code-sn-templates-channels",
+      "name": "SN、模板与渠道",
+      "category": "code_guardrail_baseline",
+      "trust_level": "baseline",
+      "default_gate_tier": "yellow",
+      "location_or_url": "app/sn_device.py, app/quick_reply.py, app/reply_quality.py, app/shipment_channel.py",
+      "ingest_status": "registered",
+      "description": "SN 编码、10 语固定回复及 4 出货渠道。"
+    },
+    {
+      "source_id": "dataset-emotion-1000-evals",
+      "name": "情绪定标与评测",
+      "category": "code_guardrail_baseline",
+      "trust_level": "baseline",
+      "default_gate_tier": "yellow",
+      "location_or_url": "docs/emotion_factor_dataset_1000_v3.csv, evals/golden_cases.json",
+      "ingest_status": "registered",
+      "description": "1,000 条定标集与黄金案例仅作评测基准，不直接作对客话术。"
+    },
+    {
+      "source_id": "candidate-feishu-docs",
+      "name": "历史飞书资料",
+      "category": "candidate_pending_feed",
+      "trust_level": "unverified",
+      "default_gate_tier": "yellow",
+      "location_or_url": "父工作区/references/ikarao-after-sales-agent/feishu_doc_*.txt",
+      "ingest_status": "pending_selection",
+      "description": "早期流程和 8 月老客差评安抚文档含过时预装 App 表述，人工筛选，涉及权责升红灯。"
+    },
+    {
+      "source_id": "candidate-stage-review-packs",
+      "name": "阶段评审包",
+      "category": "candidate_pending_feed",
+      "trust_level": "unverified",
+      "default_gate_tier": "yellow",
+      "location_or_url": "父工作区/review_packs/",
+      "ingest_status": "pending_selection",
+      "description": "Stage 1 的 50 例打分表与 Stage 2 长周期拆解、麦克风一页自查图文分格稿待人工筛选。"
+    }
+  ]
+}

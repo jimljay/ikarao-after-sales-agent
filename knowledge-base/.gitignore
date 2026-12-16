@@ -3,3 +3,8 @@ raw-sources/pdfs/*.pdf
 .fetch/
 __pycache__/
 .DS_Store
+/00-inbox/*
+!/00-inbox/README.md
+!/00-inbox/pending-reviews/
+/00-inbox/pending-reviews/*
+!/00-inbox/pending-reviews/.gitkeep

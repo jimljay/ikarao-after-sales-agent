@@ -37,3 +37,17 @@
 ```
 
 第一条检查卡片格式与字段，第二条核验本地官网资料。退出码 0 表示对应检查通过，仍需人工复核版本和业务结论。需要刷新官网快照时先运行 `/usr/bin/python3 knowledge-base/scripts/sync_official_support.py --help` 查看同步选项，核对变更后再更新卡片与日期，重跑两项检查。
+
+## 从 00-inbox 到准入
+
+将脱敏材料放入 00-inbox，人工核实并登记 schema/trusted_sources.json，提炼为对应 01–06 域的 review 卡，保留 source_id 与 source_ref。扫描只处理域内卡片，不会自动解析原始附件。在仓库根目录运行以下命令。
+
+```sh
+/usr/bin/python3 knowledge-base/scripts/check_guardrail_rules.py
+/usr/bin/python3 knowledge-base/scripts/ingest_and_gate.py --scan
+/usr/bin/python3 knowledge-base/scripts/ingest_and_gate.py --auto-promote-green
+/usr/bin/python3 knowledge-base/scripts/ingest_and_gate.py --approve CARD_ID --reviewer REVIEWER
+/usr/bin/python3 knowledge-base/scripts/ingest_and_gate.py --archive CARD_ID --reason REASON
+```
+
+校验器跳过规则文件的 # 注释，回放 28 条合成样本，任何差异返回非零并阻止上架。扫描生成 00-inbox/pending-reviews 待审单。自动上架仅限通过校验和测试的无冲突官方绿灯产品卡。黄红灯核实后由人工批准。审批和下架会移除对应待审单，状态变更写入 00-inbox/approval_audit.jsonl。替换命令中的占位符后按需执行。

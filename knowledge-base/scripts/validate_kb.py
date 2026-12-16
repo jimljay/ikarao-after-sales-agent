@@ -60,6 +60,19 @@ def valid(v, rule):
     return isinstance(v, str) and bool(re.search(rule["pattern"], v))
 
 
+def sources():
+    rows = json.loads((ROOT / "schema/trusted_sources.json").read_text())["sources"]
+    registry = {row["source_id"]: row for row in rows}
+    if len(registry) != len(rows):
+        raise ValueError("duplicate source_id")
+    return registry
+
+
+def source_ids(data):
+    ids = data.get("source_id", [])
+    return [ids] if isinstance(ids, str) else ids
+
+
 def main():
     schema = json.loads((ROOT / "schema/card.schema.json").read_text())
     seen = {}
@@ -68,10 +81,16 @@ def main():
         for path in sorted(folder.rglob("*.md")):
             try:
                 data = parse(path.read_text(encoding="utf-8-sig"))
-                bad = [key for key in schema["required"]
+                bad = [key for key in schema["properties"]
+                       if key in data or key in schema["required"]
                        if not valid(data.get(key), schema["properties"][key])]
                 if bad:
                     raise ValueError("missing/invalid: " + ", ".join(bad))
+                if "source_id" in data and not set(source_ids(data)) <= sources().keys():
+                    raise ValueError("unknown source_id")
+                if (data.get("gate_tier") in ("yellow", "red") and
+                        data["status"] == "ready" and data.get("approved_by") == "ai_auto_gate"):
+                    raise ValueError("yellow/red ready cannot use ai_auto_gate")
                 if data["domain"] != folder.name:
                     raise ValueError("domain mismatch")
                 datetime.date.fromisoformat(data["updated_at"])

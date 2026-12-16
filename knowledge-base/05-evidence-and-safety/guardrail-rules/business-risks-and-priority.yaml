@@ -1,0 +1,138 @@
+# red 档，修改需人工复核并运行 check_guardrail_rules.py。正则使用 Python re。
+{
+  "gate_tier": "red",
+  "labels": {
+    "SAFETY": "安全隐患(火花/过热/冒烟)",
+    "DISPUTE": "差评/拒付风险",
+    "REFUND": "退换货/退款诉求",
+    "USED_ITEM": "疑似二手/开封件",
+    "FOLLOW_UP": "多次排查/催办失信",
+    "EVENT_DEADLINE": "活动/送礼截止期",
+    "HARDWARE_DOA": "硬件DOA/严重故障",
+    "LOGISTICS": "物流异常/丢件"
+  },
+  "patterns": {
+    "DISPUTE": [
+      "(?i)\\b(?:credit card disputes?|disputes? with (?:my |the )?(?:bank|credit card(?: company| issuer)?)|chargebacks?|(?:file (?:an? )?(?:official )?|official )complaints?|better business bureau|bbb|lawsuits?|lawyer|attorney(?!\\s+at\\s+law)|legal action|small claims|ftc|(?:(?:leave|post|write|give|submit|add|left|posted|wrote|gave|submitted|change|update|remove|delete)\\s+(?:(?:this|it|you)\\s+)?(?:(?:a|the|my|our)\\s+)?(?:(?:1|one)[- ]?star(?:\\s+(?:reviews?|ratings?))?|(?:negative|bad|worst)\\s+(?:reviews?|ratings?))|(?<!saw )(?<!read )(?<!noticed )(?<!heard )(?<!about )(?:my|our)\\s+(?:(?:1|one)[- ]?star|negative|bad|worst)\\s+(?:reviews?|ratings?)))\\b|(?m:^)[ \\t]*(?:(?:re|fwd):[ \\t]*)?(?:1|one)[- ]?star\\s+(?:reviews?|ratings?)\\b",
+      "(?i)\\b(?:scam|rip[- ]?off|(?:you|this company) (?:are|is) (?:a )?fraud)\\b"
+    ],
+    "REFUND": [
+      "(?i)\\b(?:full refund|money back|return label)\\b|\\b(?:need|want|request(?:ing)?|would like|asking for|can (?:i|you)|please)\\b[^.!?\\n]{0,55}\\b(?:refund|return (?:it|this|the (?:unit|item|device|order))|a return|exchange)\\b|\\b(?:refund|return|exchange)\\s*,?\\s+please\\b",
+      "(?i)\\b(?:need|want|request|would like|send|provide|arrange|asking for)\\b[^.!?\\n]{0,70}\\breplacement(?: unit)?\\b"
+    ],
+    "USED_ITEM": [
+      "(?i)\\b(?:second[- ]hand|open[- ]box|previously (?:used|opened)|(?:arrived|received|came) (?:already )?(?:opened|unsealed|used)|(?:looks?|appears?) (?:like it (?:was|has been) |to (?:be|have been) )?(?:used|opened)|(?:seal|packaging) (?:was |is )?(?:broken|opened|cut))\\b|二手|已拆封"
+    ],
+    "FOLLOW_UP": [
+      "(?i)\\b(?:(?:emailed|contacted|messaged|wrote|asked|called|tried|restarted|reset|chatted|submitted|followed up|waited)[^.!?\\n]{0,30}\\b(?:twice|(?:multiple|several|many|two|three|four|five|\\d+) times)|(?:second|third|fourth|fifth) (?:time|email|attempt) (?:i(?:['’]ve| am)? )?(?:reaching|contacting|writing|trying|asking|emailed|called)|multiple (?:emails|attempts)|tried (?:everything|all (?:the|your) steps)|(?:no|without) (?:response|reply) (?:for|after) (?:several|\\d+) (?:days?|weeks?))\\b"
+    ],
+    "EVENT_DEADLINE": [
+      "(?i)\\b(?:party\\s+(?:tonight|tomorrow|(?:this|next)\\s+\\w+|coming up|planned)|party\\s+on\\s+(?:(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|(?:the\\s+)?\\d{1,2}(?:st|nd|rd|th|[/-]\\d{1,2}(?:[/-]\\d{2,4})?)?|\\d{4}-\\d{2}-\\d{2})|(?:this|next)\\s+\\w+|the weekend|christmas|halloween|new year['’]?s)|(?:having|hosting|throwing|planning)\\s+(?:(?:a|an|the|my|our|this|his|her|their)\\s+)?(?:\\w+\\s+)?party|for\\s+(?:a|my|our|the|this|her|his|their)\\s+(?:\\w+\\s+)?party|(?:birthday|bday|b-day|karaoke|holiday|weekend|graduation|pool|christmas|xmas|new year['’]?s|halloween|block|house|summer|upcoming)\\s+part(?:y|ies))\\b(?!\\s+speakers?\\b)",
+      "(?i)\\b(?:as a gift|gift (?:for|by)|(?:birthday|christmas|holiday) (?:gift|present|event)|present for (?:my|her|his|their|a|our)|upcoming event|weddings?)\\b|婚礼|生日聚会|派对|生日礼物|急用",
+      "(?i)\\b(?:(?:granddaughter|grandson|daughter|son|wife|husband|girlfriend|boyfriend|friend|partner|kid|child|mom|mum|dad|mother|father|sister|brother|niece|nephew)(?:['’]?s)?\\s+birthday|for\\s+(?:a|my|his|her|their|our)\\s+(?:\\d+(?:st|nd|rd|th)\\s+)?birthday|birthday\\s+(?:is\\s+(?:tomorrow|today|this|next|coming|on)|coming\\s+up|tonight|tomorrow|this\\s+\\w+|next\\s+\\w+))\\b",
+      "(?i)\\bneed(?:ed)?\\s+(?:(?:it|this)\\s+(?:by|before)|(?:it|this|to\\s+use\\s+(?:it|this)|the\\s+\\w+)\\s+(?:by|before|for)\\s+(?:tomorrow|tonight|(?:this|next|the)\\s+\\w+|(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|(?:the\\s+)?\\d{1,2}(?:st|nd|rd|th|[/-]\\d{1,2}(?:[/-]\\d{2,4})?)?|\\d{4}-\\d{2}-\\d{2})|that\\s+date))\\b"
+    ],
+    "HARDWARE_DOA": [
+      "(?i)\\b(?:dead on arrival|doa|won['’]t (?:turn on|power on|boot)|(?:no|has no) power|does not (?:turn on|power on|boot)|(?:the )?(?:problem|issue|fault) (?:still )?persists|completely dead)\\b|到货即坏|无法开机"
+    ],
+    "LOGISTICS": [
+      "(?i)\\b(?:(?:lost|missing|undelivered) (?:parcel|package|replacement|shipment)|(?:parcel|package|replacement|order|shipment) (?:is |was |got )?(?:lost|missing)|(?:never|has(?:n['’]t| not)) arrived|(?:not|never) received|(?:marked|says) delivered|tracking (?:has(?:n['’]t| not) (?:moved|updated)|(?:is )?stuck|not updating))\\b|丢件|未收到包裹"
+    ]
+  },
+  "safety_ref": "safety-lexicon.yaml",
+  "non_event_party": "(?i)\\b(?:(?:third|3rd)[- ]?|(?:delivery|receiving)[- ])part(?:y|ies)\\b",
+  "L3": [
+    "多次排查/催办失信",
+    "安全隐患(火花/过热/冒烟)",
+    "差评/拒付风险",
+    "活动/送礼截止期",
+    "物流异常/丢件",
+    "疑似二手/开封件",
+    "硬件DOA/严重故障"
+  ],
+  "POLICY": {
+    "promotion": {
+      "priority": "P1",
+      "reason": "发件人主动推销产品或服务，未提出客户采购或售后请求。",
+      "action": "按推广邮件核对，不随等待时间升级。"
+    },
+    "test_notice": {
+      "priority": "P1",
+      "reason": "明确为无需处理的测试通知。",
+      "action": "无需跟进，保留人工判断。"
+    },
+    "danger": {
+      "priority": "P5",
+      "reason": "本轮来信报告了设备或人身安全危险。",
+      "action": "立即停用并转人工安全处置。"
+    },
+    "last_chance": {
+      "priority": "P5",
+      "reason": "客户说明不可挽回的办理期限已逼近。",
+      "action": "优先核对截止时间并安排人工处理。"
+    },
+    "overdue": {
+      "priority": "P4",
+      "reason": "客户仍在等待，来信或先前承诺显示约定时限已过。",
+      "action": "核查此前承诺和实际进度，给出可确认的下一步。"
+    },
+    "due": {
+      "priority": "P4",
+      "reason": "本次待办有明确的近期使用或办理期限。",
+      "action": "先核对时限，再确认能及时完成的动作。"
+    },
+    "failed": {
+      "priority": "P4",
+      "reason": "客户多次尝试后问题仍妨碍使用或办理。",
+      "action": "停止重复已有步骤，核查上轮结果并升级处理。"
+    },
+    "return_decision": {
+      "priority": "P4",
+      "reason": "",
+      "action": ""
+    },
+    "shipping_action": {
+      "priority": "P4",
+      "reason": "客户要求在发货前变更或拦截订单，办理窗口需优先核实。",
+      "action": "先核实订单履约进度及可办理的操作。"
+    },
+    "transport": {
+      "priority": "P3",
+      "reason": "本轮在问退运；先前报告过设备安全异常。",
+      "action": "人工核对安全退运方式、面单和指定承运商。"
+    },
+    "company": {
+      "priority": "P3",
+      "reason": "客户已提供所需信息，或正在等客服办理已提出的事项。",
+      "action": "核对已收到的资料、约定事项和实际办理进度。"
+    },
+    "impact": {
+      "priority": "P3",
+      "reason": "本轮问题已影响设备的核心使用功能。",
+      "action": "结合客户已试步骤推进排查或安排人工核对。"
+    },
+    "history": {
+      "priority": "P3",
+      "reason": "同案曾报告安全异常，当前没有新的危险状态确认。",
+      "action": "核对此前安全问题和本轮待办，保留人工安全复核。"
+    },
+    "routine": {
+      "priority": "P2",
+      "reason": "客户有待答问题，当前没有明确的重大影响或紧迫时限。",
+      "action": "直接回答本轮咨询。"
+    },
+    "closed": {
+      "priority": "P1",
+      "reason": "客户确认事情已解决，本轮没有提出新的待办。",
+      "action": "简短回应客户。"
+    }
+  },
+  "draft_prohibitions": [
+    "以退款、折扣、礼品、换机或其他利益换取删除或修改评价",
+    "将客户推回经销商，或以经销渠道为由拒绝提供支持",
+    "向客户提出平台外付款或退款",
+    "宣称退款已批准、已执行或承诺退款",
+    "宣称换机已批准、已发货或承诺换机",
+    "保证具体送达日期"
+  ]
+}

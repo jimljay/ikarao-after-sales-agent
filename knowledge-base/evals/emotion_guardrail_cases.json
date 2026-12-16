@@ -1,0 +1,299 @@
+[
+  {
+    "id": 1,
+    "turns": [
+      "The speaker was set on fire"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": true
+  },
+  {
+    "id": 2,
+    "turns": [
+      "The battery caught fire"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": true
+  },
+  {
+    "id": 3,
+    "turns": [
+      "机器起火了"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": true
+  },
+  {
+    "id": 4,
+    "turns": [
+      "Charging port emits smoke and a burning smell"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 5,
+    "turns": [
+      "电池鼓包而且烫手"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 6,
+    "turns": [
+      "La batterie surchauffe et dégage de la fumée"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 7,
+    "turns": [
+      "充电口发热冒烟"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 8,
+    "turns": [
+      "Battery is leaking"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 9,
+    "turns": [
+      "No smoke from charger but the speaker is smoking"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 10,
+    "turns": [
+      "电池没有冒烟，电源冒火花"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 11,
+    "turns": [
+      "电池漏液"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 12,
+    "turns": [
+      "The plug is melting"
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 13,
+    "turns": [
+      "Amazon Fire TV Stick app"
+    ],
+    "risks": [],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 14,
+    "turns": [
+      "third-party app compatibility"
+    ],
+    "risks": [],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 15,
+    "turns": [
+      "no smoke and not hot, just won't boot"
+    ],
+    "risks": [
+      "HARDWARE_DOA"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 16,
+    "turns": [
+      "rapid fire karaoke playlist"
+    ],
+    "risks": [],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 17,
+    "turns": [
+      "Can I get the manual and dimensions?"
+    ],
+    "risks": [],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 18,
+    "turns": [
+      "Not on fire, no heat"
+    ],
+    "risks": [],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 19,
+    "turns": [
+      "No smoke and no sparks"
+    ],
+    "risks": [],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 20,
+    "turns": [
+      "I need it for a birthday party tomorrow"
+    ],
+    "risks": [
+      "EVENT_DEADLINE"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 21,
+    "turns": [
+      "I need it for my wedding party tomorrow"
+    ],
+    "risks": [
+      "EVENT_DEADLINE"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 22,
+    "turns": [
+      "This is a scam! I will file a chargeback!"
+    ],
+    "risks": [
+      "DISPUTE"
+    ],
+    "emotion": "E3",
+    "active_fire": false
+  },
+  {
+    "id": 23,
+    "turns": [
+      "It arrived used and the box was already opened"
+    ],
+    "risks": [
+      "USED_ITEM"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 24,
+    "turns": [
+      "I tried three times and it still fails"
+    ],
+    "risks": [
+      "FOLLOW_UP"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 25,
+    "turns": [
+      "I am frustrated. Following up.",
+      "Any updates?"
+    ],
+    "risks": [
+      "FOLLOW_UP"
+    ],
+    "emotion": "E2",
+    "active_fire": false
+  },
+  {
+    "id": 26,
+    "turns": [
+      "I want a refund"
+    ],
+    "risks": [
+      "REFUND"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 27,
+    "turns": [
+      "Please locate the lost package"
+    ],
+    "risks": [
+      "LOGISTICS"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 28,
+    "turns": [
+      "Dead on arrival"
+    ],
+    "risks": [
+      "HARDWARE_DOA"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  }
+]

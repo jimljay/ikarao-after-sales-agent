@@ -121,6 +121,85 @@
       "type": "string",
       "format": "date",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "gate_tier": {
+      "enum": [
+        "green",
+        "yellow",
+        "red"
+      ]
+    },
+    "approved_by": {
+      "enum": [
+        "human",
+        "ai_auto_gate",
+        "pending"
+      ]
+    },
+    "source_id": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "official-manuals-pdf",
+            "official-support-v4-guided",
+            "official-video-tutorials",
+            "official-products-catalog",
+            "official-site-policies",
+            "internal-case-sop-40",
+            "internal-brand-guardrails",
+            "internal-skills-production",
+            "code-emotion-safety-priority",
+            "code-sn-templates-channels",
+            "dataset-emotion-1000-evals",
+            "candidate-feishu-docs",
+            "candidate-stage-review-packs"
+          ]
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "official-manuals-pdf",
+              "official-support-v4-guided",
+              "official-video-tutorials",
+              "official-products-catalog",
+              "official-site-policies",
+              "internal-case-sop-40",
+              "internal-brand-guardrails",
+              "internal-skills-production",
+              "code-emotion-safety-priority",
+              "code-sn-templates-channels",
+              "dataset-emotion-1000-evals",
+              "candidate-feishu-docs",
+              "candidate-stage-review-packs"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "not": {
+    "required": [
+      "gate_tier",
+      "status",
+      "approved_by"
+    ],
+    "properties": {
+      "gate_tier": {
+        "enum": [
+          "yellow",
+          "red"
+        ]
+      },
+      "status": {
+        "const": "ready"
+      },
+      "approved_by": {
+        "const": "ai_auto_gate"
+      }
     }
   }
 }

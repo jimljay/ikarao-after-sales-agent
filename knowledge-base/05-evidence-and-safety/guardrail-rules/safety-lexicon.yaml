@@ -1,0 +1,26 @@
+# red 档，修改需人工复核并运行 check_guardrail_rules.py。正则使用 Python re。
+{
+  "gate_tier": "red",
+  "active_fire": [
+    "(?i)\\b(?:(?:set\\s+on\\s+|caught\\s+(?:on\\s+)?|catch(?:ing)?\\s+|on\\s+)fire(?![\\s-]+(?:tv|stick|os|tablets?|hd|cube)\\b)|flames?|exploded(?!\\s+view)|exploding|(?:is|was|started|began|still)\\s+burning(?!\\s+(?:smell|odor|odour)\\b)|burning (?:device|speaker|charger|battery|plug))\\b",
+    "着火|起火(?!隐患|风险)|烧毁"
+  ],
+  "safety_escalation": [
+    "(?i)\\b(?:smok(?:e|ed|es|ing)|burning|burnt smell|overheat\\w*|spark(?:s|ed|ing)?|swollen battery|electric shock|fire (?:risk|hazard)|melted|melting)\\b",
+    "冒烟|起火隐患|起火|着火|烧焦|烧毁|发烫|鼓包|漏电|冒火花|火花|过热",
+    "(?i)\\b(?:dégag(?:e|é|er|eait)|émet(?:tait|tre)?|émis)\\s+de la fumée\\b"
+  ],
+  "supplemental": [
+    "(?i)\\b(?:too hot to (?:touch|handle)|battery (?:is )?(?:swollen|leaking)|leaking battery|surchauff\\w*|fumée|étincelles?|odeur de brûlé|batterie (?:gonflée|qui fuit))\\b|漏液|焦味|烫手|发热"
+  ],
+  "exclusions_and_negations": {
+    "exclude": "(?i)\\b(?:rapid[- ]fire|fire[- ](?:tv|stick|os|tablets?|hd|cube))\\b",
+    "negated_prefix": "(?i)(?:\\b(?:no(?: signs? of)?|not|never|without|isn['’]t|didn['’]t|pas de|aucune?)\\s+(?:any\\s+|on\\s+|de la\\s+)?|没有|并未|未|无)$",
+    "contrast": "逐次检查命中前缀。no smoke、not on fire、no heat 仅排除本处，不能覆盖另一部件的危险。"
+  },
+  "action": {
+    "priority": "P5",
+    "tag": "AI-Escalation",
+    "forbid_reproduction_request": true
+  }
+}
