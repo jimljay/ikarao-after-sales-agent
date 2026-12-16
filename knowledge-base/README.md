@@ -50,4 +50,4 @@
 /usr/bin/python3 knowledge-base/scripts/ingest_and_gate.py --archive CARD_ID --reason REASON
 ```
 
-校验器跳过规则文件的 # 注释，回放 28 条合成样本，任何差异返回非零并阻止上架。扫描生成 00-inbox/pending-reviews 待审单。自动上架仅限通过校验和测试的无冲突官方绿灯产品卡。黄红灯核实后由人工批准。审批和下架会移除对应待审单，状态变更写入 00-inbox/approval_audit.jsonl。替换命令中的占位符后按需执行。
+校验器跳过规则文件的 # 注释，回放 32 条合成样本，任何差异返回非零并阻止上架。扫描生成 00-inbox/pending-reviews 待审单。自动上架仅限通过校验和测试的无冲突官方绿灯产品卡。黄红灯核实后由人工批准。审批和下架会移除对应待审单，状态变更写入 00-inbox/approval_audit.jsonl。替换命令中的占位符后按需执行。

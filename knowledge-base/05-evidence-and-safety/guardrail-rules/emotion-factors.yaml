@@ -7,10 +7,12 @@
     "(?i)\\b(?:shit show|what a joke|complete joke|totally (?:a )?shame|very unprofessional|lost (?:all )?trust|terrible|horrible|worst (?:product|experience|service))\\b"
   ],
   "FRUSTRATION": [
-    "(?i)\\b(?:frustrat(?:ed|ing|ion)|disappoint(?:ed|ing|ment)|still waiting|embarrassed|discouraging|no (?:response|reply)|unacceptable|(?:following up|checking in|writing|contacting you) again)\\b"
+    "(?i)\\b(?:frustrat(?:ed|ing|ion)|disappoint(?:ed|ing|ment)|still waiting|embarrassed|discouraging|no (?:response|reply)|unacceptable|(?:following up|checking in|writing|contacting you) again)\\b",
+    "(?i)\\b(?:for the record\\b[\\s\\S]{0,200}?\\bsequence of events|timeline of my emails|take issue with the position)\\b"
   ],
   "FOLLOW_UP": [
-    "(?i)\\b(?:follow(?:ing)? up|checking in|any (?:news|updates?)|still waiting|no (?:response|reply)|haven['’]t heard back|replacement[^.!?\\n]{0,45}(?:not (?:arrived|received|shipped)|never arrived|still missing))\\b"
+    "(?i)\\b(?:follow(?:ing)? up|checking in|any (?:news|updates?)|still waiting|no (?:response|reply)|haven['’]t heard back|replacement[^.!?\\n]{0,45}(?:not (?:arrived|received|shipped)|never arrived|still missing))\\b",
+    "(?i)\\b(?:for the record\\b[\\s\\S]{0,200}?\\bsequence of events|timeline of my emails|take issue with the position)\\b"
   ],
   "REPEATED_TROUBLE": [
     "(?i)\\b(?:(?:emailed|contacted|messaged|wrote|asked|called|tried|restarted|reset|chatted|submitted|followed up|waited)[^.!?\\n]{0,30}\\b(?:twice|(?:multiple|several|many|two|three|four|five|\\d+) times)|(?:second|third|fourth|fifth) (?:time|email|attempt) (?:i(?:['’]ve| am)? )?(?:reaching|contacting|writing|trying|asking|emailed|called)|multiple (?:emails|attempts)|tried (?:everything|all (?:the|your) steps)|(?:no|without) (?:response|reply) (?:for|after) (?:several|\\d+) (?:days?|weeks?))\\b"
@@ -18,7 +20,7 @@
   "follow_up_turns": 2,
   "levels": {
     "E3": "法律、拒付、评价威胁、欺诈指控或敌意优先",
-    "E2": "挫败信号或至少两轮催办",
+    "E2": "挫败、冷静列时间线追责或至少两轮催办",
     "E1": "其余。反复排障单独记业务风险"
   },
   "triage": "E3 或 L3 风险进入 L3，否则 E2、退款诉求或至少三轮来信进入 L2，其余 L1。"

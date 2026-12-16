@@ -1,0 +1,32 @@
+---
+id: "products-charging-specs-by-revision"
+title: "主机供电｜先辨机型、批次与接口，再判断是否换修"
+domain: "01-products"
+models: ["Break X1", "Break X2", "Shell S1", "Shell S2", "Shell S3"]
+hardware_rev: "ALL"
+channels: ["ALL"]
+regions: ["GLOBAL"]
+turn_stage: "any"
+status: "review"
+gate_tier: "yellow"
+approved_by: "pending"
+source_id: ["historical-sep-nov-return-audit-1377", "official-manuals-pdf"]
+source_ref: ["conversation://145a13f9-dfd5-4b7a-996f-4ff77c079e2b", "raw-sources/extracted-manuals/"]
+updated_at: "2026-12-16"
+---
+
+# 主机供电｜先辨机型、批次与接口，再判断是否换修
+
+先核对机型、SN 前缀和实际接口。信息矛盾时转人工核版，严禁跨版套用。任何插口打火立即 P5 安全急停，停止使用和充电，不要求复现或通电拍摄。
+
+| 机型与版本 | 供电边界与首封说明 |
+|---|---|
+| Break X1 | 两脚 AC 电源线，严禁套用 USB-C PD 充电头排障。 |
+| Break X2 A 版 BKX2a… | 18.5V DC 圆口适配器。插口冒火花立即执行上述急停。 |
+| Break X2 D 版 BKX2d… 等已确认 USB-C 版 | 随箱有线无头，单口 ≥45W USB-C PD，推荐 65W。5V/20W 手机头、40W 头或多口分流造成单口功率不足，可能表现为假性不开机或电量卡在 10%。按对应版本手册解释充电指示灯状态，短暂亮灯不能证明电量持续上升。 |
+| Shell S1 / Shell S2 | 随箱有线无头，USB-C PD 上限 45W，单口 45W 即可，勿要求购买 65W。 |
+| Shell S3 | 快充上限约 30W。 |
+
+## 何时停止换头测试
+
+历史核查中约 75%–82% 的供电求助涉及硬件、电池、BMS 或接口损坏，该比例仅适用于该批邮件。已用符合该版要求的单口 45W/65W PD 头仍失败、接口松动、插头断在口内，或换头短暂亮灯数日后复发，任一情形即停止试换，严禁反复要求购头。二封只补缺失的版本、已有适配器铭牌与断电外观证据，转人工换修。

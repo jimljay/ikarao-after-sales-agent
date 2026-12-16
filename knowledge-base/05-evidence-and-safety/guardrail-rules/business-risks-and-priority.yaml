@@ -18,13 +18,15 @@
     ],
     "REFUND": [
       "(?i)\\b(?:full refund|money back|return label)\\b|\\b(?:need|want|request(?:ing)?|would like|asking for|can (?:i|you)|please)\\b[^.!?\\n]{0,55}\\b(?:refund|return (?:it|this|the (?:unit|item|device|order))|a return|exchange)\\b|\\b(?:refund|return|exchange)\\s*,?\\s+please\\b",
-      "(?i)\\b(?:need|want|request|would like|send|provide|arrange|asking for)\\b[^.!?\\n]{0,70}\\breplacement(?: unit)?\\b"
+      "(?i)\\b(?:need|want|request|would like|send|provide|arrange|asking for)\\b[^.!?\\n]{0,70}\\breplacement(?: unit)?\\b",
+      "(?i)\\b(?:price dropped\\b[\\s\\S]{0,180}?\\brefund the difference|return and re-?buy|price match)\\b"
     ],
     "USED_ITEM": [
       "(?i)\\b(?:second[- ]hand|open[- ]box|previously (?:used|opened)|(?:arrived|received|came) (?:already )?(?:opened|unsealed|used)|(?:looks?|appears?) (?:like it (?:was|has been) |to (?:be|have been) )?(?:used|opened)|(?:seal|packaging) (?:was |is )?(?:broken|opened|cut))\\b|二手|已拆封"
     ],
     "FOLLOW_UP": [
-      "(?i)\\b(?:(?:emailed|contacted|messaged|wrote|asked|called|tried|restarted|reset|chatted|submitted|followed up|waited)[^.!?\\n]{0,30}\\b(?:twice|(?:multiple|several|many|two|three|four|five|\\d+) times)|(?:second|third|fourth|fifth) (?:time|email|attempt) (?:i(?:['’]ve| am)? )?(?:reaching|contacting|writing|trying|asking|emailed|called)|multiple (?:emails|attempts)|tried (?:everything|all (?:the|your) steps)|(?:no|without) (?:response|reply) (?:for|after) (?:several|\\d+) (?:days?|weeks?))\\b"
+      "(?i)\\b(?:(?:emailed|contacted|messaged|wrote|asked|called|tried|restarted|reset|chatted|submitted|followed up|waited)[^.!?\\n]{0,30}\\b(?:twice|(?:multiple|several|many|two|three|four|five|\\d+) times)|(?:second|third|fourth|fifth) (?:time|email|attempt) (?:i(?:['’]ve| am)? )?(?:reaching|contacting|writing|trying|asking|emailed|called)|multiple (?:emails|attempts)|tried (?:everything|all (?:the|your) steps)|(?:no|without) (?:response|reply) (?:for|after) (?:several|\\d+) (?:days?|weeks?))\\b",
+      "(?i)\\b(?:for the record\\b[\\s\\S]{0,200}?\\bsequence of events|timeline of my emails|take issue with the position)\\b"
     ],
     "EVENT_DEADLINE": [
       "(?i)\\b(?:party\\s+(?:tonight|tomorrow|(?:this|next)\\s+\\w+|coming up|planned)|party\\s+on\\s+(?:(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|(?:the\\s+)?\\d{1,2}(?:st|nd|rd|th|[/-]\\d{1,2}(?:[/-]\\d{2,4})?)?|\\d{4}-\\d{2}-\\d{2})|(?:this|next)\\s+\\w+|the weekend|christmas|halloween|new year['’]?s)|(?:having|hosting|throwing|planning)\\s+(?:(?:a|an|the|my|our|this|his|her|their)\\s+)?(?:\\w+\\s+)?party|for\\s+(?:a|my|our|the|this|her|his|their)\\s+(?:\\w+\\s+)?party|(?:birthday|bday|b-day|karaoke|holiday|weekend|graduation|pool|christmas|xmas|new year['’]?s|halloween|block|house|summer|upcoming)\\s+part(?:y|ies))\\b(?!\\s+speakers?\\b)",

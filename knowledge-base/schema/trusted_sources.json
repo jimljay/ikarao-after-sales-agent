@@ -129,6 +129,26 @@
       "location_or_url": "父工作区/review_packs/",
       "ingest_status": "pending_selection",
       "description": "Stage 1 的 50 例打分表与 Stage 2 长周期拆解、麦克风一页自查图文分格稿待人工筛选。"
+    },
+    {
+      "source_id": "historical-case-study-2006",
+      "name": "历史售后邮件 2,006 线程去重定标与 10 组正反经典案例分析",
+      "category": "internal_verified_sop",
+      "trust_level": "verified",
+      "default_gate_tier": "yellow",
+      "location_or_url": "conversation://2e013afe-cbef-4ee9-9d6f-6a01e5fcf28f",
+      "ingest_status": "ingested_in_review",
+      "description": "覆盖 3 批次 2,006 条去重售后线程及 2026-12-04 复盘会议共识，提炼高怒反转话术、DNR 防复读、冷静时间线维权识别与 5 大客服违规反例（已剔除客户 PII 与非合规操作）。"
+    },
+    {
+      "source_id": "historical-sep-nov-return-audit-1377",
+      "name": "2026 年 9-11 月 1,377 条真实售后邮件退货归因与 118 例供电独立核查",
+      "category": "internal_verified_sop",
+      "trust_level": "verified",
+      "default_gate_tier": "yellow",
+      "location_or_url": "conversation://145a13f9-dfd5-4b7a-996f-4ff77c079e2b",
+      "ingest_status": "ingested_in_review",
+      "description": "基于 2,164 线程（去噪后 1,377 真实客户线程）及 Neon × Astra Ultra 118 例主机供电逐封核查，提炼跨机型/跨批次供电边界、Wi-Fi 双频/YouTube 排障、单麦直补止损与 25MB 视频上传替代规范（已剥离供应链实验与非客服策略）。"
     }
   ]
 }

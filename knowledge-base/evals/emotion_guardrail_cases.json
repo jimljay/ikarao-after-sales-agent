@@ -295,5 +295,47 @@
     ],
     "emotion": "E1",
     "active_fire": false
+  },
+  {
+    "id": 29,
+    "turns": [
+      "For the record, here is the sequence of events. You promised an update on Monday and missed it."
+    ],
+    "risks": [
+      "FOLLOW_UP"
+    ],
+    "emotion": "E2",
+    "active_fire": false
+  },
+  {
+    "id": 30,
+    "turns": [
+      "The round DC socket sparked when plugged in."
+    ],
+    "risks": [
+      "SAFETY"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 31,
+    "turns": [
+      "The Black Friday price dropped. Refund the difference or I will return and rebuy."
+    ],
+    "risks": [
+      "REFUND"
+    ],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 32,
+    "turns": [
+      "Can I go back to the old version after the YouTube update?"
+    ],
+    "risks": [],
+    "emotion": "E1",
+    "active_fire": false
   }
 ]

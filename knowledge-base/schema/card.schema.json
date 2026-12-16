@@ -153,7 +153,9 @@
             "code-sn-templates-channels",
             "dataset-emotion-1000-evals",
             "candidate-feishu-docs",
-            "candidate-stage-review-packs"
+            "candidate-stage-review-packs",
+            "historical-case-study-2006",
+            "historical-sep-nov-return-audit-1377"
           ]
         },
         {
@@ -174,7 +176,9 @@
               "code-sn-templates-channels",
               "dataset-emotion-1000-evals",
               "candidate-feishu-docs",
-              "candidate-stage-review-packs"
+              "candidate-stage-review-packs",
+              "historical-case-study-2006",
+              "historical-sep-nov-return-audit-1377"
             ]
           }
         }

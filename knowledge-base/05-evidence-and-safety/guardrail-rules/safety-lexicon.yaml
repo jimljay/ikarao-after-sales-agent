@@ -8,7 +8,8 @@
   "safety_escalation": [
     "(?i)\\b(?:smok(?:e|ed|es|ing)|burning|burnt smell|overheat\\w*|spark(?:s|ed|ing)?|swollen battery|electric shock|fire (?:risk|hazard)|melted|melting)\\b",
     "冒烟|起火隐患|起火|着火|烧焦|烧毁|发烫|鼓包|漏电|冒火花|火花|过热",
-    "(?i)\\b(?:dégag(?:e|é|er|eait)|émet(?:tait|tre)?|émis)\\s+de la fumée\\b"
+    "(?i)\\b(?:dégag(?:e|é|er|eait)|émet(?:tait|tre)?|émis)\\s+de la fumée\\b",
+    "(?i)\\bcharging port (?:is |was |gets? |got )(?:very|extremely|too) hot\\b"
   ],
   "supplemental": [
     "(?i)\\b(?:too hot to (?:touch|handle)|battery (?:is )?(?:swollen|leaking)|leaking battery|surchauff\\w*|fumée|étincelles?|odeur de brûlé|batterie (?:gonflée|qui fuit))\\b|漏液|焦味|烫手|发热"

@@ -70,8 +70,8 @@ def build():
 def main():
     classify = build()
     cases = json.loads((ROOT / "evals/emotion_guardrail_cases.json").read_text())
-    if len(cases) != 28 or len({item["id"] for item in cases}) != 28:
-        raise ValueError("expected 28 distinct cases")
+    if len(cases) != 32 or len({item["id"] for item in cases}) != 32:
+        raise ValueError("expected 32 distinct cases")
     passed = 0
     for item in cases:
         expected = item["active_fire"], sorted(item["risks"]), item["emotion"]
