@@ -25,6 +25,7 @@ CALLBACK = ROOT + '/callback'
 BRAND = 'ikaraoofficial'
 KEY = 'social-instagram-unified'
 SCOPES = {'instagram_basic', 'instagram_manage_messages'}
+MESSAGE_FIELDS = ('messages', 'messaging_postbacks')
 
 
 def store():
@@ -131,15 +132,55 @@ def authorize(cfg, code):
         raise HTTPException(409, '授权资产中未找到已配置的 @ikaraoofficial。')
     nonce = os.urandom(12)
     cipher = crypto().encrypt(nonce, token.encode(), binding(cfg))
-    path = asset + '/subscribed_apps'
-    if graph(version, 'POST', path, {'subscribed_fields': 'messages'}, token).get('success') is not True:
-        raise HTTPException(502, 'Meta 未确认 Instagram 消息订阅。')
-    subscriptions = rows(version, path, 'app_id,subscribed_fields', token)
-    if not any(str(row.get('app_id')) == app and isinstance(row.get('subscribed_fields'), list)
-               and 'messages' in row['subscribed_fields'] for row in subscriptions):
-        raise HTTPException(502, '未能核实目标 Instagram 账号的消息订阅。')
     return dict(cipher=base64.urlsafe_b64encode(nonce + cipher).decode(), expires=expires,
-                verified_at=int(time.time()), asset=asset, app=app)
+                asset=asset, app=app)
+
+
+def read_subscription(version, path, app, token):
+    for row in rows(version, path, 'app_id,subscribed_fields', token):
+        if str(row.get('app_id')) != app:
+            continue
+        fields = row.get('subscribed_fields')
+        if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+            raise HTTPException(502, 'Meta 返回的 Instagram 订阅字段格式异常。')
+        return set(fields)
+    return set()
+
+
+def ensure_subscription(cfg, grant, *, after_login=False):
+    app, _, asset, version, _ = cfg
+    if (grant.get('app'), grant.get('asset')) != (app, asset):
+        raise HTTPException(409, '此授权与目标应用或 Instagram 资产不匹配。')
+    token = token_for(grant)
+    path = asset + '/subscribed_apps'
+    before = read_subscription(version, path, app, token)
+    required = set(MESSAGE_FIELDS)
+    actual = before
+    posted = after_login or not required.issubset(before)
+    if posted:
+        # Preserve any other fields already registered for this app on this asset.
+        requested = list(MESSAGE_FIELDS) + sorted(before - required)
+        result = graph(version, 'POST', path, {'subscribed_fields': ','.join(requested)}, token)
+        if result.get('success') is not True:
+            raise HTTPException(502, 'Meta 未确认 Instagram 账号订阅。')
+        actual = read_subscription(version, path, app, token)
+        if not set(requested).issubset(actual):
+            raise HTTPException(502, '未能核实目标 Instagram 账号的消息订阅。')
+    verified_at = int(time.time())
+
+    def activate(row):
+        row = dict(row or {})
+        latest = row.get('pending_grant') or row.get('grant') or {}
+        if latest.get('cipher') != grant['cipher']:
+            raise HTTPException(409, '验证期间授权已变化，请重新检查。')
+        row.pop('pending_grant', None)
+        row['grant'] = dict(grant, verified_at=verified_at)
+        return row, None
+
+    store()._atomic(KEY, activate)
+    return dict(ok=True, app_id=app, instagram_id=asset, graph_version=version,
+                fields_before=sorted(before), fields_verified=sorted(actual),
+                subscription_posted=posted, verified_at=verified_at)
 
 
 def token_for(grant):
@@ -224,9 +265,21 @@ def finish(request: Request, payload: Callback):
         raise HTTPException(409, 'Instagram 授权已取消。')
     grant = authorize(cfg, payload.code)
 
-    def activate(row):
+    def stage(row):
         check(row)
-        return {'grant':grant}, None
+        # A failed Graph read-back can be retried without losing the exchanged token.
+        return dict(row, pending_grant=grant), None
 
-    store()._atomic(KEY, activate)
+    store()._atomic(KEY, stage)
+    ensure_subscription(cfg, grant, after_login=True)
     return {'ok':True}
+
+
+@router.post(ROOT + '/resubscribe', dependencies=[Depends(review_routes.access)])
+def resubscribe(request: Request):
+    _, _, cfg = admin_context(request)
+    row = store().get(KEY) or {}
+    grant = row.get('pending_grant') or row.get('grant')
+    if not grant:
+        raise HTTPException(409, '工作台尚无可用的 Instagram 品牌授权。')
+    return ensure_subscription(cfg, grant)

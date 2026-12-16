@@ -32,7 +32,7 @@ class InstagramConnection(unittest.TestCase):
         self.addCleanup(settings.stop)
         self.scope = sorted(ig.SCOPES)
         self.account = {'id':'456', 'username':ig.BRAND}
-        self.subscription = {'app_id':'123', 'subscribed_fields':['messages']}
+        self.subscription = {'app_id':'123', 'subscribed_fields':list(ig.MESSAGE_FIELDS)}
         self.provider = patch.object(ig, 'graph', side_effect=self.graph)
         self.calls = self.provider.start()
         self.addCleanup(self.provider.stop)
@@ -49,7 +49,7 @@ class InstagramConnection(unittest.TestCase):
             return {'data':[], 'paging':{'next':'unused', 'cursors':{'after':'second'}}}
         self.assertEqual(path, '456/subscribed_apps')
         if method == 'POST':
-            self.assertEqual(params, {'subscribed_fields':'messages'})
+            self.assertEqual(params['subscribed_fields'].split(',')[:2], list(ig.MESSAGE_FIELDS))
             return {'success':True}
         self.assertEqual(params['fields'], 'app_id,subscribed_fields')
         return {'data':[self.subscription]}
@@ -107,9 +107,41 @@ class InstagramConnection(unittest.TestCase):
                 result = self.client.post(ig.CALLBACK, json=self.attempt())
                 self.assertEqual(result.status_code, 502)
                 self.assertIsNone(ig.active_grant())
-        self.subscription = {'app_id':123, 'subscribed_fields':['messages']}
+        self.subscription = {'app_id':123, 'subscribed_fields':list(ig.MESSAGE_FIELDS)}
         self.assertEqual(self.client.post(ig.CALLBACK, json=self.attempt()).status_code, 200)
         self.assertEqual(ig.token_for(ig.active_grant()), 'test-unified-grant')
+
+    def test_manual_retry_requires_admin_and_reuses_staged_grant(self):
+        endpoint = ig.ROOT + '/resubscribe'
+        self.assertEqual(self.client.post(endpoint).status_code, 409)
+        self.assertEqual(self.calls.call_count, 0)
+        self.subscription['subscribed_fields'] = ['messages', 'messaging_seen']
+        self.assertEqual(self.client.post(ig.CALLBACK, json=self.attempt()).status_code, 502)
+        self.assertIsNone(ig.active_grant())
+        self.assertNotIn('test-unified-grant', str(self.fx.records()))
+        self.calls.reset_mock()
+        self.fx.user['role'] = 'staff'
+        self.assertEqual(self.client.post(endpoint).status_code, 403)
+        self.fx.user['role'] = 'admin'
+        self.assertEqual(self.client.post(endpoint, headers={'origin':'https://other.invalid'}).status_code, 403)
+        self.assertEqual(self.calls.call_count, 0)
+
+        def update_subscription(version, method, path, params, token):
+            data = self.graph(version, method, path, params, token)
+            if method == 'POST':
+                self.assertEqual(params['subscribed_fields'], 'messages,messaging_postbacks,messaging_seen')
+                self.subscription['subscribed_fields'] = params['subscribed_fields'].split(',')
+            return data
+
+        self.calls.side_effect = update_subscription
+        repaired = self.client.post(endpoint).json()
+        self.assertTrue(repaired['subscription_posted'])
+        self.assertEqual(repaired['fields_verified'], sorted(self.subscription['subscribed_fields']))
+        self.assertEqual(ig.token_for(ig.active_grant()), 'test-unified-grant')
+        self.calls.reset_mock()
+        self.assertFalse(self.client.post(endpoint).json()['subscription_posted'])
+        self.assertEqual(self.calls.call_count, 1)
+        self.assertEqual(self.calls.call_args.args[1:3], ('GET', '456/subscribed_apps'))
 
     def test_mixed_signed_arrays_read_only_standby_and_primary_upgrade(self):
         stamp = int(time.time()*1000)

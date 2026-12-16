@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.meta_messaging import ENDPOINT, secret
+from app.meta_messaging import ALIAS, ENDPOINT, secret
 from app.social_inbox import assets, db, subscription_key
 
 def graph_rows(client, path, token, fields=None):
@@ -68,7 +68,7 @@ def run():
     parsed = urlsplit(callback)
     if (not re.fullmatch(r'v\d+\.\d+', version) or not app_id.isdecimal()
             or not targets['facebook'].isdecimal() or parsed.scheme != 'https' or not parsed.hostname
-            or parsed.path != ENDPOINT or parsed.query or parsed.fragment):
+            or parsed.path not in (ENDPOINT,ALIAS) or parsed.query or parsed.fragment):
         raise ValueError('invalid configuration')
     page_token = secret('META_PAGE_TOKEN_FILE').decode('ascii')
     app_token = app_id + '|' + secret('META_APP_SECRET_FILE').decode('ascii')
