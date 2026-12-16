@@ -51,41 +51,45 @@ def message_refs(payload):
     if not isinstance(entries, list):
         raise HTTPException(400)
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get('id') != asset:
+        if not isinstance(entry, dict) or (channel == 'page' and entry.get('id') != asset):
             continue
-        events = entry.get('messaging', [])
-        if not isinstance(events, list):
-            raise HTTPException(400)
-        for event in events:
-            if not isinstance(event, dict) or not isinstance(event.get('message'), dict):
-                continue
-            msg = event['message']
-            inbound = not msg.get('is_echo', False)
-            withdrawn = channel == 'instagram' and msg.get('is_deleted') is True
-            if withdrawn and isinstance(event.get('sender'), dict):
-                inbound = event['sender'].get('id') != asset
-            business = event.get('recipient' if inbound else 'sender')
-            peer = event.get('sender' if inbound else 'recipient')
-            if not isinstance(business, dict) or business.get('id') != asset or not isinstance(peer, dict):
-                continue
-            mid, peer_id = msg.get('mid'), peer.get('id')
-            if not all(isinstance(v, str) and 0 < len(v) <= 512 for v in (mid, peer_id)):
-                continue
-            record = dict(kind='meta_message_ref', channel=channel, asset_id=asset,
-                          peer_id=peer_id, message_id=mid, direction='inbound' if inbound else 'outbound')
-            if type(event.get('timestamp')) is int:
-                record['timestamp_ms'] = event['timestamp']
-            if withdrawn:
-                record['withdrawn'] = True
+        fields = ('messaging', 'standby') if channel == 'instagram' else ('messaging',)
+        for field in fields:
+            events = entry.get(field, [])
+            if not isinstance(events, list):
+                raise HTTPException(400)
+            for event in events:
+                if not isinstance(event, dict) or not isinstance(event.get('message'), dict):
+                    continue
+                msg = event['message']
+                inbound = not msg.get('is_echo', False)
+                withdrawn = channel == 'instagram' and msg.get('is_deleted') is True
+                if withdrawn and isinstance(event.get('sender'), dict):
+                    inbound = event['sender'].get('id') != asset
+                business = event.get('recipient' if inbound else 'sender')
+                peer = event.get('sender' if inbound else 'recipient')
+                if not isinstance(business, dict) or business.get('id') != asset or not isinstance(peer, dict):
+                    continue
+                mid, peer_id = msg.get('mid'), peer.get('id')
+                if not all(isinstance(v, str) and 0 < len(v) <= 512 for v in (mid, peer_id)):
+                    continue
+                record = dict(kind='meta_message_ref', channel=channel, asset_id=asset,
+                              peer_id=peer_id, message_id=mid, direction='inbound' if inbound else 'outbound')
+                if channel == 'instagram':
+                    record['delivery'] = 'standby' if field == 'standby' else 'primary'
+                if type(event.get('timestamp')) is int:
+                    record['timestamp_ms'] = event['timestamp']
+                if withdrawn:
+                    record['withdrawn'] = True
+                    yield record
+                    continue
+                text = msg.get('text')
+                record['text'] = text if isinstance(text, str) else ''
+                attachments = msg.get('attachments')
+                if isinstance(attachments, list):
+                    record['attachment_types'] = [a['type'] for a in attachments if isinstance(a, dict)
+                                                  and isinstance(a.get('type'), str)]
                 yield record
-                continue
-            text = msg.get('text')
-            record['text'] = text if isinstance(text, str) else ''
-            attachments = msg.get('attachments')
-            if isinstance(attachments, list):
-                record['attachment_types'] = [a['type'] for a in attachments if isinstance(a, dict)
-                                              and isinstance(a.get('type'), str)]
-            yield record
 
 
 def persist(payload):
