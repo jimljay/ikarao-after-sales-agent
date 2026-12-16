@@ -61,6 +61,9 @@ def message_refs(payload):
                 continue
             msg = event['message']
             inbound = not msg.get('is_echo', False)
+            withdrawn = channel == 'instagram' and msg.get('is_deleted') is True
+            if withdrawn and isinstance(event.get('sender'), dict):
+                inbound = event['sender'].get('id') != asset
             business = event.get('recipient' if inbound else 'sender')
             peer = event.get('sender' if inbound else 'recipient')
             if not isinstance(business, dict) or business.get('id') != asset or not isinstance(peer, dict):
@@ -72,6 +75,10 @@ def message_refs(payload):
                           peer_id=peer_id, message_id=mid, direction='inbound' if inbound else 'outbound')
             if type(event.get('timestamp')) is int:
                 record['timestamp_ms'] = event['timestamp']
+            if withdrawn:
+                record['withdrawn'] = True
+                yield record
+                continue
             text = msg.get('text')
             record['text'] = text if isinstance(text, str) else ''
             attachments = msg.get('attachments')

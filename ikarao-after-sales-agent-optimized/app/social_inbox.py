@@ -16,6 +16,7 @@ from app.review_routes import access, require_send
 
 CHANNELS = {'page': 'facebook', 'instagram': 'instagram'}
 DAY_MS = 86_400_000
+WITHDRAWN_TEXT = '[消息已撤回]'
 THREAD_FIELDS = ('id', 'channel', 'peer_id', 'last_message', 'last_timestamp_ms', 'status')
 MESSAGE_FIELDS = ('id', 'direction', 'text', 'timestamp_ms', 'attachment_types')
 
@@ -57,7 +58,24 @@ def save_message(store, record):
                attachment_types=record.get('attachment_types', []), timestamp_ms=stamp,
                created_at=stamp, kind='social-messages:' + thread_id)
     # A webhook retry repairs a partially applied write, retaining the first copy.
-    msg = store._atomic(key, lambda old: (None, old) if old else (row, row))
+    withdrawn = channel == 'instagram' and record.get('withdrawn') is True
+
+    def merge_message(old):
+        if withdrawn and (not old or old['kind'] == 'social-withdrawal'):
+            # The original may arrive later via webhook replay or history sync.
+            return {'kind': 'social-withdrawal'}, None
+        if old and old['kind'] != 'social-withdrawal':
+            if withdrawn and not old.get('withdrawn'):
+                redacted = dict(old, withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[])
+                return redacted, redacted
+            return None, old
+        if old:
+            row.update(withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[])
+        return row, row
+
+    msg = store._atomic(key, merge_message)
+    if msg is None:
+        return
     inbound = msg['direction'] == 'inbound'
     stamp = msg['timestamp_ms']
 
@@ -67,13 +85,16 @@ def save_message(store, record):
         if inbound:
             thread['last_inbound_ms'] = max(thread['last_inbound_ms'], stamp)
         if (stamp, mid) >= (thread.get('created_at', -1), thread.get('last_mid', '')):
-            thread.update(last_timestamp_ms=stamp, created_at=stamp, last_mid=mid,
+            # An original write may reach this transaction after its withdrawal.
+            if mid == thread.get('last_mid') and thread.get('last_withdrawn'):
+                return thread, None
+            thread.update(last_withdrawn=bool(msg.get('withdrawn')), last_timestamp_ms=stamp, created_at=stamp, last_mid=mid,
                           last_message=msg['text'] or ('[附件]' if msg['attachment_types'] else ''),
                           status='pending' if inbound else 'replied')
         return thread, None
 
     store._atomic('social-thread:' + thread_id, merge)
-    if inbound:
+    if inbound and not withdrawn:
         mark_evidence(store, channel, asset, 'last_inbound_ms', stamp)
 
 
@@ -154,8 +175,9 @@ def status():
 
 @router.get('/threads')
 def threads(view: Literal['pending', 'replied', 'history'] = 'pending',
-            limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
-    kinds = [thread_kind(ch, asset) for ch, asset in assets().items() if asset]
+            limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
+            channel: Literal['facebook', 'instagram'] | None = None):
+    kinds = [thread_kind(ch, asset) for ch, asset in assets().items() if asset and (channel is None or ch == channel)]
     rows = query_rows(db(), kinds, view, limit + 1, offset)
     return dict(items=[public(row, THREAD_FIELDS) for row in rows[:limit]], has_more=len(rows) > limit)
 

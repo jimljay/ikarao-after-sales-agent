@@ -71,41 +71,44 @@ with ExitStack() as stack:
     loc = page.locator
     def check_navigation():
         order = page.locator(".rail .channel-nav").all_text_contents()
-        assert [name.strip() for name in order] == ["邮箱", "社交私信", "来电"], order
-        for group in ("mail", "social"):
+        assert [name.strip() for name in order] == ["邮箱", "Facebook", "IG", "来电"], order
+        for group in ("mail", "facebook", "instagram"):
             assert page.locator(f"#{group}-entry + #{group}-folders").count() == 1
     check_navigation()
 
     nav = lambda name: loc('[data-tab="'+name+'"]')
     mail_value = page.evaluate("() => {const e=$('editor');e.value='Local unsaved fixture';return e.value}")
-    for selector in ['#mail-entry', '#social-entry', '#mail-entry']:
+    for selector in ['#mail-entry', '#facebook-entry', '#instagram-entry', '#mail-entry']:
         loc(selector).click()
     assert not traffic and page.evaluate("$('editor').value") == mail_value
-    expect(loc('#social-folders button')).to_have_count(3)
+    for group in ('facebook','instagram'):
+        expect(loc('#'+group+'-folders button')).to_have_text(['待回复','已回复','历史消息'])
     expect(loc('#mail-folders button')).to_have_count(3)
-    nav('social-pending').click()
+    nav('instagram-pending').click()
     expect(loc('#social-status')).to_contain_text('暂无已收录')
     expect(loc('#social-review')).to_be_disabled()
     stamp = int(time.time()*1000)-10000
     with patch.dict(os.environ, META_PAGE_ID='', META_INSTAGRAM_ID=''):
         loc('#social-refresh').click()
-        expect(loc('#social-status')).to_contain_text('Facebook 未配置')
+        expect(loc('#social-status')).not_to_contain_text('Facebook')
         expect(loc('#social-status')).to_contain_text('IG 未配置')
     for kind, asset, ms in [('page','page1',stamp), ('instagram','ig1',stamp+1000)]:
         assert fx.deliver(kind, asset, peer='fixture-contact', mid=kind+'-in', stamp=ms).status_code == 200
     loc('#social-refresh').click()
     cards = loc('.social-row')
-    expect(cards.locator('small')).to_have_text(['IG','Facebook'])
+    expect(cards.locator('small')).to_have_text(['IG'])
     expect(loc('#social-sender')).to_contain_text('IG')
     editor = loc('#social-editor')
     editor.fill('Instagram only')
-    loc('#social-entry').click()
+    loc('#instagram-entry').click()
     expect(editor).to_have_value('Instagram only')
-    loc('#social-entry').click()
-    delay = cards.nth(1).get_attribute('data-social-id')
-    cards.nth(1).click()
-    page.wait_for_function("document.querySelector('#social-editor').disabled")
+    loc('#instagram-entry').click()
+    nav('facebook-pending').click()
+    expect(loc('#social-sender')).to_contain_text('Facebook')
+    delay = cards.first.get_attribute('data-social-id')
     cards.first.click()
+    page.wait_for_function("document.querySelector('#social-editor').disabled")
+    nav('instagram-pending').click()
     expect(editor).to_have_value('Instagram only')
     assert held
     route, response = held.pop()
@@ -118,27 +121,28 @@ with ExitStack() as stack:
     expect(loc('#social-final-text')).to_have_text('Instagram only')
     loc('#social-cancel').click()
     sender.assert_not_called()
-    cards.nth(1).click()
+    nav('facebook-pending').click()
     expect(loc('#social-sender')).to_contain_text('Facebook')
     expect(editor).to_have_value('')
     editor.fill('Facebook only')
     loc('#social-review').click()
     expect(loc('#social-target')).to_have_text('Facebook → fixture-contact')
     loc('#social-send').click()
-    expect(cards).to_have_count(1)
-    expect(editor).to_have_value('Instagram only')
+    expect(cards).to_have_count(0)
+    expect(loc('#social-status')).to_contain_text('暂无已收录')
+    expect(editor).to_have_value('')
     assert sender.call_count == 1 and sender.call_args.args[0]['channel'] == 'facebook'
-    nav('social-replied').click()
+    nav('facebook-replied').click()
     expect(loc('.social-message.out')).to_contain_text('Facebook only')
     expect(editor).to_have_value('')
-    nav('social-history').click()
-    expect(cards).to_have_count(2)
+    nav('facebook-history').click()
+    expect(cards.locator('small')).to_have_text(['Facebook'])
     expect(loc('#social-status')).to_contain_text('已收录')
     loc('#social-review').wait_for(state='visible')
     # Capture before mobile navigation, once the normal confirmation toast has faded.
     expect(loc('#toast')).to_be_hidden(timeout=10000)
-    group_icon = loc('#social-entry svg').first.bounding_box()
-    arrow = loc('#social-entry svg').last.bounding_box()
+    group_icon = loc('#facebook-entry svg').first.bounding_box()
+    arrow = loc('#facebook-entry svg').last.bounding_box()
     assert group_icon['x'] < arrow['x'] and abs(group_icon['y']-arrow['y']) < 6
     page.screenshot(path=out/'desktop.png')
     loc('#open-settings').click()
@@ -149,7 +153,10 @@ with ExitStack() as stack:
     loc('#settings-back').click()
     page.set_viewport_size({'width':390,'height':844})
     check_navigation()
-    page.evaluate("document.querySelector('#social-view').dataset.pane='list'")
+    nav('instagram-replied').click()
+    expect(loc('#social-status')).to_contain_text('暂无已收录')
+    nav('instagram-history').click()
+    expect(cards.locator('small')).to_have_text(['IG'])
     cards.filter(has_text='IG').click()
     expect(loc('#social-messages')).to_be_visible()
     loc('[data-social-pane="draft"]').click()
@@ -170,6 +177,26 @@ with ExitStack() as stack:
     expect(editor).to_have_value('Instagram only')
     expect(loc('#social-review')).to_be_disabled()
     assert sender.call_count == 2
+    # More Facebook rows than fit on one page, interleaved with IG timestamps.
+    from app.social_inbox import save_message
+    for i in range(51):
+        for kind,asset in [('page','page1'),('instagram','ig1')]:
+            save_message(fx.db, dict(channel=kind,asset_id=asset,peer_id=f'fixture-{i}',direction='inbound',
+                                     timestamp_ms=stamp-i-1,message_id=f'fixture-{kind}-{i}',text='分页测试'))
+    nav('facebook-history').click()
+    expect(cards).to_have_count(50)
+    loc('#social-more').click()
+    expect(cards).to_have_count(52)
+    expect(loc('#social-more')).to_be_hidden()
+    assert set(cards.locator('small').all_text_contents())=={'Facebook'}
+    nav('instagram-pending').click()
+    expect(cards).to_have_count(50)
+    loc('#social-more').click()
+    expect(cards).to_have_count(52)
+    assert set(cards.locator('small').all_text_contents())=={'IG'}
+    expect(loc('#social-more')).to_be_hidden()
+    nav('facebook-replied').click()
+    expect(cards.locator('small')).to_have_text(['Facebook'])
     assert not errors, errors
-    print('PASS: independent navigation, mixed inbox, empty state, actor binding, delayed detail, isolated drafts, '
+    print('PASS: independent navigation, separate Facebook/IG folders and real channel pagination, empty state, actor binding, delayed detail, isolated drafts, '
           'original-channel preview and cancel, confirmed delivery with mocked Graph, replied/history, mobile layout.')
