@@ -1,0 +1,290 @@
+{
+  "fetched_at": "2026-12-16",
+  "pdfs": [
+    {
+      "path": "raw-sources/pdfs/Instruction_Manual_of_Break_X1.pdf",
+      "bytes": 3425735,
+      "sha256": "547acc4cf49012e9ff7e1ff589fff6834423885c7fa720918d0259b185e518d8",
+      "fetched_at": "2026-12-16",
+      "filename": "Instruction_Manual_of_Break_X1.pdf",
+      "url": "https://cdn.shopify.com/s/files/1/0797/9588/0247/files/Instruction_Manual_of_Break_X1.pdf?v=1792982354",
+      "pages": 65,
+      "extracted_markdown": "raw-sources/extracted-manuals/break-x1.md",
+      "markdown_sha256": "138ee643f5c53279fbd11b799c0ba1b81427cb25e10054e443774c8de29ab12e",
+      "markdown_bytes": 34894
+    },
+    {
+      "path": "raw-sources/pdfs/Instruction_Manual_of_Break_X2.pdf",
+      "bytes": 3795167,
+      "sha256": "538a040ee5ab4200cd43ff7ee09ca48a6d017a21c1eea9cf9c480de9a5d89a60",
+      "fetched_at": "2026-12-16",
+      "filename": "Instruction_Manual_of_Break_X2.pdf",
+      "url": "https://cdn.shopify.com/s/files/1/0797/9588/0247/files/Instruction_Manual_of_Break_X2.pdf?v=1730254877",
+      "pages": 65,
+      "extracted_markdown": "raw-sources/extracted-manuals/break-x2.md",
+      "markdown_sha256": "8c52ba562149b079fcc8cec95183247e09987b3b77a20da1d80b9f50cd439d49",
+      "markdown_bytes": 35363
+    },
+    {
+      "path": "raw-sources/pdfs/ikarao-support-micbox-pro-user-manual-en.pdf",
+      "bytes": 1511633,
+      "sha256": "d08c4f9b57b0d7a4650c92c575611e9266172788681e7b11572c32a51302ee12",
+      "fetched_at": "2026-12-16",
+      "filename": "ikarao-support-micbox-pro-user-manual-en.pdf",
+      "url": "https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-micbox-pro-user-manual-en.pdf?v=21750722307773313001789096340",
+      "pages": 10,
+      "extracted_markdown": "raw-sources/extracted-manuals/micbox-pro.md",
+      "markdown_sha256": "fbd13a21389dd0c401ce3abe35ed64581d1c160753de2e17be326a28625db815",
+      "markdown_bytes": 3624
+    },
+    {
+      "path": "raw-sources/pdfs/ikarao-support-shell-s1-user-manual-en.pdf",
+      "bytes": 4348439,
+      "sha256": "371aa48a6e6da46be892a8176f50aa1440bfa203f0b229adb54e58cbe4377f5d",
+      "fetched_at": "2026-12-16",
+      "filename": "ikarao-support-shell-s1-user-manual-en.pdf",
+      "url": "https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-shell-s1-user-manual-en.pdf?v=37272644241080811141789096342",
+      "pages": 58,
+      "extracted_markdown": "raw-sources/extracted-manuals/shell-s1.md",
+      "markdown_sha256": "b392b5294b97f0e7f2072bc131afc3f019bcef6d1a83df8a5eb82ef79e167fc5",
+      "markdown_bytes": 31704
+    },
+    {
+      "path": "raw-sources/pdfs/ikarao-support-shell-s2-user-manual-en.pdf",
+      "bytes": 3497456,
+      "sha256": "ff688c2f55344e703ea58d56ff81135b7e50a37a8229529fd5f10b13ed3ab4cd",
+      "fetched_at": "2026-12-16",
+      "filename": "ikarao-support-shell-s2-user-manual-en.pdf",
+      "url": "https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-shell-s2-user-manual-en.pdf?v=146622078922119645691789096341",
+      "pages": 60,
+      "extracted_markdown": "raw-sources/extracted-manuals/shell-s2.md",
+      "markdown_sha256": "abe4fee7298dfc7ed165fc599b0cae8c6e9370bc8c00f794602bf241833d328c",
+      "markdown_bytes": 31425
+    },
+    {
+      "path": "raw-sources/pdfs/ikarao-support-sparkle-quick-start-guide-en.pdf",
+      "bytes": 5736124,
+      "sha256": "39a39fd326bc607918db936b17984639a98c01b200f366926ebe748acf73d7a8",
+      "fetched_at": "2026-12-16",
+      "filename": "ikarao-support-sparkle-quick-start-guide-en.pdf",
+      "url": "https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-sparkle-quick-start-guide-en.pdf?v=157150396770621454221789096345",
+      "pages": 8,
+      "extracted_markdown": "raw-sources/extracted-manuals/sparkle-k1-qsg.md",
+      "markdown_sha256": "a1e6be5b5aa264dee079c162b8e7b6d24f5e5b64c90930d7f0b267f8072931b9",
+      "markdown_bytes": 2518
+    }
+  ],
+  "official_pages": [
+    {
+      "path": "raw-sources/official-pages/a09.json",
+      "bytes": 1370,
+      "sha256": "0f69aa8a5d8d1d55937817492cfb31698f7952c95bb5af0d9e56d23fb7514dc9",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/a09"
+    },
+    {
+      "path": "raw-sources/official-pages/apps_frequently-asked-questions_faq-section-id_110582.json",
+      "bytes": 22797,
+      "sha256": "3ee2333bd2bab0c48aadca2e22a6bbbe9f72ba53183317d47d31556b2d9a1366",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/apps/frequently-asked-questions?faq-section-id=110582"
+    },
+    {
+      "path": "raw-sources/official-pages/faq-routes.json",
+      "bytes": 2164,
+      "sha256": "8e6485973050ce43355df31345be8993a2da2e6553565599d5f72ef398c4fdbc",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-resources.js?v=136368241992637115061795076974"
+    },
+    {
+      "path": "raw-sources/official-pages/faq.json",
+      "bytes": 13392,
+      "sha256": "ab8294301cd5bbf5c9e89c14ff1d4ca3c9296585cb9662d12f56284ecf50d20e",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/faqs"
+    },
+    {
+      "path": "raw-sources/official-pages/faqs.json",
+      "bytes": 12603,
+      "sha256": "fe62273bdd92ca2bbd1885529099db3ce14dec3a956d5aaa6fcd7b127fa9310c",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/faqs"
+    },
+    {
+      "path": "raw-sources/official-pages/guided-help.json",
+      "bytes": 33219,
+      "sha256": "91fd9ce3e1cc8218723d6e260d4ac35cf54c4d0dd31151b918089894b48e84d1",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-v4.js?v=133766113386291797561795088679",
+      "help_url": "https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-help-content.js?v=31426830296787989961789089384"
+    },
+    {
+      "path": "raw-sources/official-pages/how-to-find-your-karaoke-machine-sn-number.json",
+      "bytes": 305,
+      "sha256": "0e1460c813575b4701a707ff562147fb3aa63cd17b50c6e3ffbbc87f3897924f",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/how-to-find-your-karaoke-machine-sn-number"
+    },
+    {
+      "path": "raw-sources/official-pages/ikarao-karaoke-machine-product-comparison-buying-guide.json",
+      "bytes": 9784,
+      "sha256": "b12fa332940c993f44b89ce71513c6cf4ac587ca3200af58f84310290a04d32d",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/ikarao-karaoke-machine-product-comparison-buying-guide"
+    },
+    {
+      "path": "raw-sources/official-pages/ikarao-user-guide.json",
+      "bytes": 1432,
+      "sha256": "622cc194acfe6edbe91efe5e5153aee59be3e90bd995aa46001bcf25aa33db7d",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/ikarao-user-guide"
+    },
+    {
+      "path": "raw-sources/official-pages/manuals-center.json",
+      "bytes": 115,
+      "sha256": "69b28744c35bc6802cd69f51b495b9cebbf84a08e924a030f668d64a859e7a5b",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/manuals-center"
+    },
+    {
+      "path": "raw-sources/official-pages/manuals.json",
+      "bytes": 1870,
+      "sha256": "7728ff9531983603a4d916dc23fe8064635e7fc055311109b0e9e63e7d5a0af3",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-search-catalog.js?v=184387826440813259591795077017"
+    },
+    {
+      "path": "raw-sources/official-pages/products.json",
+      "bytes": 31532,
+      "sha256": "79fe8c997fb2cba5b34785e7243dacc9a787012971a42ce73fd7aaecfebbd2be",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/products.json?limit=250"
+    },
+    {
+      "path": "raw-sources/official-pages/return-exchange-policy.json",
+      "bytes": 3254,
+      "sha256": "dd8f3b0df91ea353aadb9ffa43afe2550969ea555eb0ca1168bc4300a972a195",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/return-exchange-policy"
+    },
+    {
+      "path": "raw-sources/official-pages/sense-500-user-manual.json",
+      "bytes": 129,
+      "sha256": "e6a777fede48b66bd3178800a9a3c7bb0fa8f0f058f5d13abd8b8a921e93314f",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/sense-500-user-manual"
+    },
+    {
+      "path": "raw-sources/official-pages/shipping-policy.json",
+      "bytes": 4606,
+      "sha256": "c1051b44c9e4db38506888af249f48d3fab71a43254e969a6977ca35019ec9d6",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/shipping-policy"
+    },
+    {
+      "path": "raw-sources/official-pages/sparkle-k1.json",
+      "bytes": 4017,
+      "sha256": "62646f173b48312a79da4e45eb2d521dffe001ba5900dbb5ad11d9f2a5c48896",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/sparkle-k1"
+    },
+    {
+      "path": "raw-sources/official-pages/support-contact.json",
+      "bytes": 650,
+      "sha256": "b32bcaf60c592be14085f3af3ce52991ed5849683646ba802106b0f86f1e1386",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support-contact"
+    },
+    {
+      "path": "raw-sources/official-pages/support-device-info.json",
+      "bytes": 654,
+      "sha256": "40875e4cb92bbae3718ba0aefd067de67b71126b46bed6b0ec096296c6e7dbff",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support-device-info"
+    },
+    {
+      "path": "raw-sources/official-pages/support-faqs.json",
+      "bytes": 623,
+      "sha256": "ddb954c31bbef2e3fbf0bfd06aeb150873bce3b1ee887d9c5c45b4b0493e0235",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support-faqs"
+    },
+    {
+      "path": "raw-sources/official-pages/support-guided-help.json",
+      "bytes": 654,
+      "sha256": "d9a88931aa03508bc5d89f8b3f88890e293e6f48859bf5f48b99ee97c2a6bbf9",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support-guided-help"
+    },
+    {
+      "path": "raw-sources/official-pages/support-manuals.json",
+      "bytes": 3088,
+      "sha256": "e765a75333e7b6191d53cc2951c0b63e0bc9ddfba96c17c359709f70c061c391",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support-manuals"
+    },
+    {
+      "path": "raw-sources/official-pages/support-policy.json",
+      "bytes": 2681,
+      "sha256": "2296c122148fda36d77ce569697c42f9afe6b0bc245c507cc3285cc6f116e3c8",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support-policy"
+    },
+    {
+      "path": "raw-sources/official-pages/support-product.json",
+      "bytes": 650,
+      "sha256": "71beec3f078e9f70e6ff38d149ea8d3ae201c2693bd7be33d5417703c430080a",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support-product"
+    },
+    {
+      "path": "raw-sources/official-pages/support-progress.json",
+      "bytes": 641,
+      "sha256": "9036ce191c56bc4ad0b6885bdc7078cecf6e031c6079013fde616b0cef0f5c58",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support-progress"
+    },
+    {
+      "path": "raw-sources/official-pages/support-repair.json",
+      "bytes": 656,
+      "sha256": "7d4895854afcdf2e89dda54ff1169b84e28811c7a80ffac3b35890a07b9d7896",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support-repair"
+    },
+    {
+      "path": "raw-sources/official-pages/support-track-order.json",
+      "bytes": 1506,
+      "sha256": "94e732efcff3897f730762ebd0f9affeb082639ae5b514be2260c7a684efceb1",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support-track-order"
+    },
+    {
+      "path": "raw-sources/official-pages/support-video-guide.json",
+      "bytes": 1268,
+      "sha256": "ab3fff87fbf9a6d8b8040212d04f60f5ca633001df58147cbd846a5754a6c269",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support-video-guide"
+    },
+    {
+      "path": "raw-sources/official-pages/support.json",
+      "bytes": 972,
+      "sha256": "f9c7a79d26cc0d06f6f2cf850485de2465558fce6382736ddb47ee89ea9f9f5d",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/support"
+    },
+    {
+      "path": "raw-sources/official-pages/videos.json",
+      "bytes": 3635,
+      "sha256": "8ae025346d2ad48f75709ad2e5b6e2c5b0f2c82e0b91fbedb1a75793143f6e4c",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-resources.js?v=136368241992637115061795076974"
+    },
+    {
+      "path": "raw-sources/official-pages/warranty-extension.json",
+      "bytes": 110,
+      "sha256": "54baba3ecb17d03222250d188a48446af8148fae06007bd0aa135be5b6030e12",
+      "fetched_at": "2026-12-16",
+      "url": "https://www.ikarao.com/pages/warranty-extension"
+    }
+  ]
+}

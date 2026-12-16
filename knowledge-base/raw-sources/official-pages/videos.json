@@ -1,0 +1,116 @@
+[
+  {
+    "id": "guide-quick-start",
+    "title": "How do I start singing with IKARAO?",
+    "group": "Product introduction",
+    "url": "https://www.youtube.com/watch?v=pD1eFws1KZk"
+  },
+  {
+    "id": "guide-hardware",
+    "title": "Where are the buttons and ports on my IKARAO?",
+    "group": "Product introduction",
+    "url": "https://www.youtube.com/watch?v=ryqZEcoVZHE"
+  },
+  {
+    "id": "guide-software",
+    "title": "How do I use the IKARAO touchscreen and software?",
+    "group": "Product introduction",
+    "url": "https://www.youtube.com/watch?v=E4feinTRL0I"
+  },
+  {
+    "id": "guide-karafun",
+    "title": "How do I sing with KaraFun and use the 6-month pass?",
+    "group": "How to sing",
+    "url": "https://www.youtube.com/watch?v=UWFyGAzlEbc"
+  },
+  {
+    "id": "guide-youtube-karaoke",
+    "title": "How do I sing karaoke with YouTube?",
+    "group": "How to sing",
+    "url": "https://www.youtube.com/watch?v=sCTsgLwce_c"
+  },
+  {
+    "id": "guide-local-files",
+    "title": "How do I play karaoke files from USB or a TF card?",
+    "group": "How to sing",
+    "url": "https://www.youtube.com/watch?v=G91H5rjI-ww"
+  },
+  {
+    "id": "guide-microphone-setup",
+    "title": "How do I set up and sync the wireless microphones?",
+    "group": "How to sing",
+    "url": "https://www.youtube.com/watch?v=VLjrGHvbEFc"
+  },
+  {
+    "id": "guide-mobile-apps",
+    "title": "How do I connect mobile apps to IKARAO?",
+    "group": "How to sing",
+    "url": "https://www.youtube.com/watch?v=DWO5aJ6Bdqw"
+  },
+  {
+    "id": "guide-spotify",
+    "title": "How do I stream Spotify on IKARAO?",
+    "group": "How to listen",
+    "url": "https://www.youtube.com/watch?v=1Lnbj2-sU8A"
+  },
+  {
+    "id": "guide-apple-music",
+    "title": "How do I stream Apple Music on IKARAO?",
+    "group": "How to listen",
+    "url": "https://www.youtube.com/watch?v=l1cZt7frhrM"
+  },
+  {
+    "id": "guide-external-audio-in",
+    "title": "How do I play audio from an external device?",
+    "group": "How to listen",
+    "url": "https://www.youtube.com/watch?v=90Dk6wHWbfY"
+  },
+  {
+    "id": "guide-youtube-video",
+    "title": "How do I watch YouTube videos on IKARAO?",
+    "group": "How to watch",
+    "url": "https://www.youtube.com/watch?v=7Ybbtt3A9-g"
+  },
+  {
+    "id": "guide-tv-projector",
+    "title": "How do I connect IKARAO to a TV or projector?",
+    "group": "How to watch",
+    "url": "https://www.youtube.com/watch?v=Ofz2MphaaDQ"
+  },
+  {
+    "id": "guide-electric-guitar",
+    "title": "How do I connect and use an electric guitar?",
+    "group": "How to play",
+    "url": "https://www.youtube.com/watch?v=XsWm7aDlR-s"
+  },
+  {
+    "id": "guide-external-audio-out",
+    "title": "How do I output IKARAO sound to an external speaker?",
+    "group": "How to play",
+    "url": "https://www.youtube.com/watch?v=D2B12tdwyBA"
+  },
+  {
+    "id": "guide-charging",
+    "title": "How do I charge the machine and microphones correctly?",
+    "group": "Other useful features",
+    "url": "https://www.youtube.com/watch?v=fW8IAMYDpSA"
+  },
+  {
+    "id": "guide-dsp-effects",
+    "title": "How do I adjust microphone DSP sound effects?",
+    "group": "Other useful features",
+    "url": "https://www.youtube.com/watch?v=iBo__XWoBt4"
+  },
+  {
+    "id": "guide-firmware-update",
+    "title": "How do I update IKARAO firmware over the air?",
+    "group": "Other useful features",
+    "url": "https://www.youtube.com/watch?v=yR35JXnaw_8"
+  },
+  {
+    "id": "guide-volume",
+    "title": "How do I adjust master, music and microphone volume?",
+    "group": "Other useful features",
+    "url": "https://www.youtube.com/watch?v=s_MkD3NGNTg"
+  }
+]

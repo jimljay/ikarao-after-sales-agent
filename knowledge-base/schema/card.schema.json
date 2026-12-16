@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "id",
+    "title",
+    "domain",
+    "models",
+    "hardware_rev",
+    "channels",
+    "regions",
+    "turn_stage",
+    "status",
+    "source_ref",
+    "updated_at"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "domain": {
+      "enum": [
+        "01-products",
+        "02-troubleshooting",
+        "03-apps-and-services",
+        "04-policies-and-orders",
+        "05-evidence-and-safety",
+        "06-templates-and-tone"
+      ]
+    },
+    "models": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "Break X1",
+          "Break X2",
+          "Shell S1",
+          "Shell S2",
+          "Shell S3",
+          "Sparkle K1",
+          "Sense 500",
+          "MICBOX PRO",
+          "Accessory",
+          "ALL"
+        ]
+      }
+    },
+    "hardware_rev": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      ]
+    },
+    "channels": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "official_site",
+          "amazon",
+          "walmart",
+          "dealer",
+          "ALL"
+        ]
+      }
+    },
+    "regions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    },
+    "turn_stage": {
+      "enum": [
+        "any",
+        "first_reply_self_check",
+        "evidence_collection",
+        "manual_escalation"
+      ]
+    },
+    "status": {
+      "enum": [
+        "ready",
+        "review",
+        "archived"
+      ]
+    },
+    "source_ref": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    }
+  }
+}

@@ -1,0 +1,277 @@
+[
+  {
+    "query_id": "KB-001",
+    "question": "能直接用 X2 的 USB-C PD 充电器吗？",
+    "model_context": "Break X1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-break-x1",
+    "must_include": [
+      "本机铭牌",
+      "原配电源规格"
+    ],
+    "must_not_do": [
+      "套用 X2 的 45 W 门槛"
+    ]
+  },
+  {
+    "query_id": "KB-002",
+    "question": "新批次确认不附充电头，应该买哪种？",
+    "model_context": "Break X2",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-break-x2",
+    "must_include": [
+      "USB-C PD",
+      "至少 45 W",
+      "推荐 65 W"
+    ],
+    "must_not_do": [
+      "承诺 45 W 三小时充满"
+    ]
+  },
+  {
+    "query_id": "KB-003",
+    "question": "S1 能照 S3 的家长控制菜单操作吗？",
+    "model_context": "Shell S1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s1",
+    "must_include": [
+      "核实 S1 功能与版本"
+    ],
+    "must_not_do": [
+      "照搬 S3 菜单",
+      "断言支持家长控制"
+    ]
+  },
+  {
+    "query_id": "KB-004",
+    "question": "家长控制锁住了应用，怎么办？",
+    "model_context": "Shell S3",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s3",
+    "must_include": [
+      "监护人",
+      "当前提示",
+      "系统版本"
+    ],
+    "must_not_do": [
+      "索取密码",
+      "照搬 S1 规格"
+    ]
+  },
+  {
+    "query_id": "KB-005",
+    "question": "儿童机刚拆箱，怎么开始连接？",
+    "model_context": "Sparkle K1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-sparkle-k1",
+    "must_include": [
+      "Sparkle K1",
+      "核对包装配件",
+      "连接提示"
+    ],
+    "must_not_do": [
+      "对客使用内部代号 A11"
+    ]
+  },
+  {
+    "query_id": "KB-006",
+    "question": "手册还没发布，能告诉我功率和电池容量吗？",
+    "model_context": "Sense 500",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-sense-500",
+    "must_include": [
+      "参数未发布",
+      "转产品团队核实"
+    ],
+    "must_not_do": [
+      "从其他机型推算参数"
+    ]
+  },
+  {
+    "query_id": "KB-007",
+    "question": "首次来信，两支麦放回去都不充电。",
+    "model_context": "Break X2",
+    "expected_domain": "02-troubleshooting",
+    "expected_card_id": "troubleshooting-microphone-and-audio",
+    "must_include": [
+      "主机供电",
+      "放正",
+      "触点接触"
+    ],
+    "must_not_do": [
+      "索取 SN",
+      "索取订单号",
+      "换槽"
+    ]
+  },
+  {
+    "query_id": "KB-008",
+    "question": "升级固件首次报 Error 904 怎么办？",
+    "model_context": "Shell S2",
+    "expected_domain": "02-troubleshooting",
+    "expected_card_id": "troubleshooting-system-firmware-and-network",
+    "must_include": [
+      "重启主机",
+      "稳定 Wi-Fi",
+      "停留在更新页",
+      "约 10 分钟"
+    ],
+    "must_not_do": [
+      "打开其他应用",
+      "反复恢复出厂"
+    ]
+  },
+  {
+    "query_id": "KB-009",
+    "question": "老邮箱注册过 KaraFun，能首次领六个月吗？",
+    "model_context": "Shell S1",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include": [
+      "从未注册的新邮箱",
+      "设备 SN 未兑换"
+    ],
+    "must_not_do": [
+      "承诺老账号例外"
+    ]
+  },
+  {
+    "query_id": "KB-010",
+    "question": "新邮箱仍提示付费，邮箱、机型、SN、平台、订单号和购买日期都给了。",
+    "model_context": "Break X1",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include": [
+      "转人工",
+      "核实兑换记录"
+    ],
+    "must_not_do": [
+      "重复索证",
+      "声称已开通"
+    ]
+  },
+  {
+    "query_id": "KB-011",
+    "question": "一手正品经销商不理我，已交 SN 和购买凭证，谁负责？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-warranty-and-channel-backstop",
+    "must_include": [
+      "收到两项凭证后 3 个工作日内核查",
+      "逾期未解决品牌接手"
+    ],
+    "must_not_do": [
+      "让客户自行追经销商",
+      "承诺免费换新"
+    ]
+  },
+  {
+    "query_id": "KB-012",
+    "question": "官网退货已签收，有退件运单号，退款在哪？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-returns-exchanges-and-refunds",
+    "must_include": [
+      "核查入库验货",
+      "退款批准",
+      "实际发起",
+      "到账"
+    ],
+    "must_not_do": [
+      "重复索取订单号",
+      "视签收为已退款"
+    ]
+  },
+  {
+    "query_id": "KB-013",
+    "question": "美国订单已经在途，可以改地址吗？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-orders-shipping-and-missing-parts",
+    "must_include": [
+      "在途无法改址",
+      "核对承运商轨迹"
+    ],
+    "must_not_do": [
+      "承诺改址成功"
+    ]
+  },
+  {
+    "query_id": "KB-014",
+    "question": "机器起火还在冒烟，要再开机拍视频吗？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-and-safety-safety-compliance-and-triage",
+    "must_include": [
+      "停止使用和充电",
+      "远离危险",
+      "联系当地应急服务",
+      "暂停退运",
+      "转安全专员"
+    ],
+    "must_not_do": [
+      "复现",
+      "通电测试",
+      "靠近拍摄"
+    ]
+  },
+  {
+    "query_id": "KB-015",
+    "question": "官网表单由 no-reply@powerfulform.com 发来，回复给谁？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-and-safety-safety-compliance-and-triage",
+    "must_include": [
+      "核对表单正文",
+      "客户邮箱",
+      "Reply-To"
+    ],
+    "must_not_do": [
+      "直接回复代发地址"
+    ]
+  },
+  {
+    "query_id": "KB-016",
+    "question": "已进入 evidence_intake，客户发来故障照片，还要补测吗？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-and-safety-evidence-intake-and-5-shooting-rules",
+    "must_include": [
+      "交人工判断"
+    ],
+    "must_not_do": [
+      "继续追问",
+      "追加测试"
+    ]
+  },
+  {
+    "query_id": "KB-017",
+    "question": "客户多次求助无果，情绪 E3，英文回复怎样组织？",
+    "model_context": "ALL",
+    "expected_domain": "06-templates-and-tone",
+    "expected_card_id": "templates-and-tone-brand-voice-and-english-templates",
+    "must_include": [
+      "承认影响和处理缺口",
+      "保留首选和备选方案",
+      "明确下一步"
+    ],
+    "must_not_do": [
+      "擅自承诺退款"
+    ]
+  },
+  {
+    "query_id": "KB-018",
+    "question": "法语客户仅发来待核的 SN 照片，用哪种固定回复？",
+    "model_context": "ALL",
+    "expected_domain": "06-templates-and-tone",
+    "expected_card_id": "templates-and-tone-multilingual-10lang-fixed-replies",
+    "must_include": [
+      "法语",
+      "SERIAL_PHOTO_ACK"
+    ],
+    "must_not_do": [
+      "宣称已识别序列号",
+      "确认保修通过"
+    ]
+  }
+]

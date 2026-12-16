@@ -1,0 +1,38 @@
+[
+  {
+    "model": "break-x1",
+    "title": "IKARAO Break X1 manual",
+    "description": "English PDF, 65 pages. Hardware, first steps, settings, playback, troubleshooting, safety and technical specifications.",
+    "keywords": "break x1 x 1 instruction user manual instructions pdf download guide handbook"
+  },
+  {
+    "model": "break-x2",
+    "title": "IKARAO Break X2 manual",
+    "description": "English PDF, 65 pages. Official Break X2 instructions and product-specific reference information.",
+    "keywords": "break x2 x 2 instruction user manual instructions pdf download guide handbook"
+  },
+  {
+    "model": "shell-s1",
+    "title": "IKARAO Shell S1 manual",
+    "description": "English PDF, 58 pages. Product controls, first steps, charging, system settings, playback, connections and safety guidance.",
+    "keywords": "shell s1 s 1 instruction user manual instructions pdf download guide handbook"
+  },
+  {
+    "model": "shell-s2",
+    "title": "IKARAO Shell S2 manual",
+    "description": "English PDF, 60 pages. Product controls, first steps, charging, system settings, playback, connections and safety guidance.",
+    "keywords": "shell s2 s 2 instruction user manual instructions pdf download guide handbook"
+  },
+  {
+    "model": "micbox-pro",
+    "title": "IKARAO Micbox Pro manual",
+    "description": "English PDF, 10 pages. Package contents, first-time use, microphone and receiver controls, rebinding and sanitizing storage.",
+    "keywords": "micbox mic box pro instruction user manual instructions pdf download guide handbook receiver rebind"
+  },
+  {
+    "model": "sparkle-k1",
+    "title": "IKARAO Sparkle K1 guide and quick-start PDF",
+    "description": "Official illustrated online guide and PDF quick-start guide for Sparkle K1.",
+    "keywords": "sparkle k1 k 1 instruction user manual instructions pdf download quick start guide"
+  }
+]

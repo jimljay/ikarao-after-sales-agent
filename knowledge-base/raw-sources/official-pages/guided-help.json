@@ -1,0 +1,780 @@
+{
+  "models": {
+    "unknown": "Not sure yet",
+    "break-x1": "Break X1",
+    "break-x2": "Break X2",
+    "shell-s1": "Shell S1",
+    "shell-s2": "Shell S2",
+    "shell-s3": "Shell S3",
+    "micbox-pro": "Micbox Pro",
+    "sparkle-k1": "Sparkle K1"
+  },
+  "topics": {
+    "karafun": {
+      "title": "Activate KaraFun",
+      "intro": "Choose your KaraFun issue.",
+      "branches": {
+        "register": {
+          "label": "I cannot create an account",
+          "steps": [
+            [
+              "Check the registration message",
+              "Read the message shown in KaraFun. If you have an account already, choose the sign-in path instead. Do not create multiple accounts to work around an error.",
+              "You can identify whether registration is blocked, or whether the email already belongs to an account."
+            ],
+            [
+              "Check the information you entered",
+              "Check your email spelling and complete only the fields requested by the registration screen. If it still fails, note the exact message and request help. Never share your password.",
+              "Registration works, or the same error can be described to Support."
+            ]
+          ]
+        },
+        "login": {
+          "label": "I have an account but cannot sign in",
+          "steps": [
+            [
+              "Check which account you are using",
+              "Check the email spelling and use the existing KaraFun account you intend to use on this device. Do not switch accounts to try to unlock an offer.",
+              "You can sign in to the intended account, or identify the sign-in error."
+            ],
+            [
+              "Use available account recovery",
+              "If KaraFun displays a password-recovery option, use it and check your inbox. If the option is missing, you cannot access the inbox or recovery fails, select Unable to complete and ask Support.",
+              "You regain account access, or can explain why recovery could not be completed. Never include passwords or recovery codes."
+            ]
+          ]
+        },
+        "preview": {
+          "label": "I can sign in, but only hear song previews",
+          "steps": [
+            [
+              "Check the signed-in account",
+              "If an account email is visible in KaraFun, compare it with the email you intended to use. If you cannot find it, select Unable to complete. Do not sign up again as a troubleshooting step.",
+              "The account matches, or you have identified an account mismatch to report."
+            ],
+            [
+              "Capture the preview and membership screen",
+              "Record what happens when you try a song and what your account or offer screen shows, if available. Do not purchase a plan just to test an included offer. Ask Support if previews remain.",
+              "You have either regained the expected access or can show Support the preview restriction. An offer is not guaranteed."
+            ]
+          ]
+        },
+        "offer": {
+          "label": "I cannot see an included offer / only see paid plans",
+          "steps": [
+            [
+              "Check the offer you expected",
+              "Refer to the offer description that came with your purchase, if available. Note what you expected and what the device shows. You can continue if you cannot find the offer information.",
+              "The expected offer and the screen you actually see can be compared by Support."
+            ],
+            [
+              "Ask for an account and offer review",
+              "Capture the current offer screen and provide your intended KaraFun email. Support must review any account association or eligibility issue. Repeated registration is not required.",
+              "You can request a human review without buying a plan or creating another account. This step does not establish eligibility."
+            ]
+          ]
+        }
+      }
+    },
+    "power": {
+      "title": "Power & Charging",
+      "intro": "Choose your power or charging issue.",
+      "branches": {
+        "dead": {
+          "label": "It will not turn on at all",
+          "steps": [
+            [
+              "Identify the product without turning it on",
+              "Look for the model and serial number on the external product label, packaging or purchase record. If not accessible, leave the model as Not sure yet and continue. Do not open the product.",
+              "You can identify the product, or record that the label could not be found. No system settings are needed."
+            ],
+            [
+              "Check the visible power setup",
+              "If safe, compare the supplied adapter and its connection with the manual for your exact model. Check only visible connections. Do not use an unverified replacement adapter or assume another model uses the same rating.",
+              "The connection matches your manual, or you can describe the mismatch. If no verified manual is available, skip this check and contact Support."
+            ],
+            [
+              "Record the power-on response",
+              "If the product is safe to use and you have a verified power setup, follow the power-on instruction in your model’s manual. Capture the connector, indicator and screen response. Do not repeat a test on a damaged product.",
+              "The product starts normally, or the no-response / indicator behaviour is recorded for Support."
+            ]
+          ]
+        },
+        "notcharging": {
+          "label": "It turns on but does not charge",
+          "steps": [
+            [
+              "Compare the charging setup",
+              "Read the supplied adapter output label and check the connected port against your exact model’s manual. Do not guess charging wattage or use a different adapter for a test.",
+              "The setup matches the manual, or a mismatch can be reported."
+            ],
+            [
+              "Observe the charging indication",
+              "If safe, connect the verified supplied power setup as described in the manual. Record whether the charging indication appears or changes; report exactly what you see.",
+              "Charging behaves as described in the manual, or the unchanged / missing indication is ready to share. No universal charging time is assumed."
+            ]
+          ]
+        },
+        "unplugged": {
+          "label": "It works plugged in, but turns off when unplugged",
+          "steps": [
+            [
+              "Describe the plugged-in and battery behaviour",
+              "Note whether the product has ever worked without external power, and what it showed immediately before it turned off. You do not need to repeat an unplugging test.",
+              "You can describe the two power states without assuming a battery fault."
+            ],
+            [
+              "Check the model’s power information",
+              "Compare the adapter, port and charging indication with your exact model’s manual. If you cannot verify the required setup, choose Unable to complete and request help.",
+              "You have a verified setup to describe, or have flagged what still needs Support to check."
+            ]
+          ]
+        },
+        "shutdown": {
+          "label": "It shuts down during use",
+          "steps": [
+            [
+              "Record when the shutdown happens",
+              "Note whether the product was plugged in, what was playing, any visible warning and roughly how long it had been in use. Do not keep reproducing an unsafe condition.",
+              "The circumstances are recorded, or you can tell Support which details are unknown."
+            ],
+            [
+              "Check for visible warning signs",
+              "Without opening the product, look for visible damage and note unusual heat, smell or swelling. If present, stop use and contact Support. Only compare external connections with the manual if safe.",
+              "You can report visible warning signs or the absence of them. This does not diagnose the cause."
+            ]
+          ]
+        },
+        "replacement": {
+          "label": "Replace a lost or damaged charger"
+        }
+      }
+    },
+    "apps": {
+      "title": "Apps & Updates",
+      "intro": "Choose your app or update issue.",
+      "branches": {
+        "update": {
+          "label": "Check system updates",
+          "steps": [
+            [
+              "Find the model-specific update guide",
+              "For Break X1/X2 and Shell S1/S2, open the model manual and look for the Settings / About section and Version Update. Names may differ by revision. For other models or a different screen, ask Support for the correct entry point.",
+              "You find the update entry shown in your manual, or record that the entry is missing."
+            ],
+            [
+              "Record the available update status",
+              "Read the status displayed by your device. Follow on-screen instructions only when they match your model guide. If no update is offered, note that status and your version if visible; do not assume the fault is fixed.",
+              "An update is offered, no update is available, or an error appears. If the issue remains, Support can review whether assisted updating is needed; remote updates are not user-triggered here."
+            ]
+          ]
+        },
+        "download": {
+          "label": "An app will not download",
+          "steps": [
+            [
+              "Record the app and error",
+              "For an IKARAO device with the affected app available, note the app name, what happens during download and the exact message. Micbox Pro does not use these screen-based steps.",
+              "You can distinguish a failed download from an app that installed but will not open."
+            ],
+            [
+              "Try an optional network comparison",
+              "If your model supports Wi-Fi and you have permission and sufficient data, compare the same download on another known working network or a phone hotspot. Skip if unavailable or costly. Do not change router security settings.",
+              "Record whether the download works on both, one or neither network. A different result is useful evidence, not proof that a router is faulty."
+            ]
+          ]
+        },
+        "wifi": {
+          "label": "Connect to Wi-Fi"
+        }
+      }
+    },
+    "sound": {
+      "title": "Microphone & Sound",
+      "intro": "Choose your microphone or sound issue.",
+      "branches": {
+        "speech": {
+          "label": "Use microphones for speech without music",
+          "steps": [
+            [
+              "Stop music playback",
+              "For Break X1/X2 or Shell S1/S2, consult the playback controls in your manual and pause the active music source. Use the supplied microphones according to that model’s manual. For other models or a different setup, ask Support for the applicable steps.",
+              "The music stops. If music continues, note the source rather than assuming the microphone is faulty."
+            ],
+            [
+              "Check the voice output",
+              "Using the microphone controls documented for your model, check that the microphone is powered and use a comfortable voice volume. Keep it away from and not pointed toward the speaker to avoid feedback. Do not use an unverified pairing sequence.",
+              "Your voice is heard without music, or you can report which microphone and audio source are affected."
+            ]
+          ]
+        },
+        "voice": {
+          "label": "No voice or intermittent microphone sound",
+          "steps": [
+            [
+              "Separate the affected sources",
+              "Note whether one or both microphones are affected and whether music still plays normally. Use the exact model manual for any power, volume or connection check.",
+              "You can distinguish a single microphone problem from a shared audio issue."
+            ],
+            [
+              "Record the indication",
+              "If safe, capture the affected microphone indicator and the sound you hear at a comfortable volume. If the model-specific controls are unclear, stop and request help.",
+              "Support can see the affected microphone and understand the symptom without an assumed cause."
+            ]
+          ]
+        },
+        "charging": {
+          "label": "Charge microphones / understand the indicator"
+        },
+        "phone": {
+          "label": "Play audio from my phone"
+        }
+      }
+    },
+    "setup": {
+      "title": "Getting Started",
+      "intro": "Get started with your IKARAO.",
+      "branches": {
+        "first": {
+          "label": "Set up my product for the first time",
+          "steps": [
+            [
+              "Find your model guide",
+              "Use the external label or packaging to identify the model. Open its manual or quick-start guide. If no model can be identified, use Not sure which model? or contact Support.",
+              "You find the matching guide, or can ask for help identifying the product."
+            ],
+            [
+              "Follow the matching first-use instructions",
+              "Follow the first-use section for your exact product and supplied accessories. The Video Guide is optional; confirm the featured controls match your product.",
+              "You can begin using the product, or describe the first step where you got stuck."
+            ]
+          ]
+        },
+        "tv": {
+          "label": "Connect to a TV"
+        },
+        "choose": {
+          "label": "Compare models and find my guide"
+        },
+        "accessories": {
+          "label": "Choose compatible accessories or stands"
+        },
+        "outdoor": {
+          "label": "Check outdoor-use limits"
+        }
+      }
+    },
+    "orders": {
+      "title": "Orders & Delivery",
+      "intro": "Get help with your order or delivery.",
+      "secondary": true,
+      "branches": {
+        "delivery": {
+          "label": "Delivery availability, estimates or separate parcels"
+        },
+        "costs": {
+          "label": "Shipping charges, taxes or duties"
+        },
+        "address": {
+          "label": "Correct a delivery address"
+        },
+        "damage": {
+          "label": "Damaged, wrong or missing items"
+        },
+        "tracking": {
+          "label": "Find my tracking number or carrier"
+        }
+      }
+    },
+    "service": {
+      "title": "Warranty & Returns",
+      "intro": "Get help with warranty, returns or exchanges.",
+      "secondary": true,
+      "branches": {
+        "warranty": {
+          "label": "Warranty coverage or extension"
+        },
+        "request": {
+          "label": "Get help with a product problem"
+        },
+        "exchange": {
+          "label": "Ask about an exchange or replacement"
+        }
+      }
+    }
+  },
+  "help": [
+    {
+      "id": "activation",
+      "flow": "karafun",
+      "branch": "offer",
+      "title": "Find your KaraFun activation step",
+      "body": "Choose whether you are registering, signing in, hearing previews or missing an included offer. If you need help, have your device details and the offer from your purchase ready. Do not send passwords.",
+      "cta": {
+        "label": "Choose my activation step",
+        "url": "troubleshooting.html?flow=karafun"
+      },
+      "sourceIds": [
+        "FAQ-01"
+      ],
+      "keywords": "How to activate KaraFun?"
+    },
+    {
+      "id": "x1-guide",
+      "flow": "setup",
+      "branch": "first",
+      "title": "Start with your Break X1 guide",
+      "body": "For Break X1, open the matching manual for setup and controls. A video can help, but confirm that the featured product matches yours.",
+      "cta": {
+        "label": "Open Break X1 manual",
+        "url": "manuals.html#break-x1"
+      },
+      "sourceIds": [
+        "FAQ-02"
+      ],
+      "keywords": "Break X1 Video Guide"
+    },
+    {
+      "id": "x2-guide",
+      "flow": "setup",
+      "branch": "first",
+      "title": "Start with your Break X2 guide",
+      "body": "For Break X2, open the matching manual for setup and controls. A video can help, but confirm that the featured product matches yours.",
+      "cta": {
+        "label": "Open Break X2 manual",
+        "url": "manuals.html#break-x2"
+      },
+      "sourceIds": [
+        "FAQ-03"
+      ],
+      "keywords": "Break X2 Video Guide"
+    },
+    {
+      "id": "version",
+      "flow": "apps",
+      "branch": "update",
+      "title": "Find your software version",
+      "body": "Use the About or version section documented for your model to identify the installed software. Record the version you actually see; do not assume every IKARAO product runs the same Android version.",
+      "cta": {
+        "label": "Find my model manual",
+        "url": "manuals.html"
+      },
+      "sourceIds": [
+        "FAQ-04"
+      ],
+      "keywords": "Which Android version does this machine use?"
+    },
+    {
+      "id": "mic-support",
+      "flow": "sound",
+      "branch": "voice",
+      "title": "Check microphone compatibility",
+      "body": "Identify your machine and microphones before adding another microphone. Check the matching manual for supported inputs and simultaneous use. Phone Bluetooth audio and wireless microphone connections are different tasks.",
+      "cta": {
+        "label": "Check model resources",
+        "url": "manuals.html"
+      },
+      "sourceIds": [
+        "FAQ-05",
+        "FAQ-11"
+      ],
+      "keywords": "How many microphones can be connected at the same time? What about Bluetooth microphones? How many microphones does your product support?"
+    },
+    {
+      "id": "mic-charge",
+      "flow": "sound",
+      "branch": "charging",
+      "title": "Charge the supplied microphones",
+      "body": "Use the charging method documented for your machine and microphone model. If your model uses charging slots, check seating against its manual. Compare the indicator with that same manual; if charging remains unclear, share the microphone and dock indicators.",
+      "cta": {
+        "label": "Ask about microphone charging",
+        "url": "contact.html#request"
+      },
+      "sourceIds": [
+        "FAQ-06",
+        "FAQ-21"
+      ],
+      "keywords": "Does the microphone use batteries? How do you charge it? How do I know if the mic is fully charged?"
+    },
+    {
+      "id": "wifi",
+      "flow": "apps",
+      "branch": "wifi",
+      "title": "Connect the device to Wi-Fi",
+      "body": "On a compatible screen-equipped model, open the Wi-Fi settings shown in its manual, choose your network and enter the password on the device. If connection fails, record the message. Never send your network password to Support.",
+      "cta": {
+        "label": "App download help",
+        "url": "troubleshooting.html?flow=apps&branch=download"
+      },
+      "sourceIds": [
+        "FAQ-07"
+      ],
+      "keywords": "Can I connect to Wi-Fi? How to connect?"
+    },
+    {
+      "id": "hdmi",
+      "flow": "setup",
+      "branch": "tv",
+      "title": "Connect to a television",
+      "body": "For a model with a documented HDMI output, connect it to a TV HDMI input and select that input on the TV. If there is no picture, record the product model, port and TV input. This is a cable connection, not a promise of wireless casting.",
+      "cta": {
+        "label": "Check connection instructions",
+        "url": "manuals.html"
+      },
+      "sourceIds": [
+        "FAQ-08"
+      ],
+      "keywords": "Can you connect to a TV for screen casting?"
+    },
+    {
+      "id": "compare",
+      "flow": "setup",
+      "branch": "choose",
+      "title": "Choose the right product resources",
+      "body": "Compare the exact product pages for screen, size, output and ports. For a product you already own, identify it from the label or purchase record before following setup steps.",
+      "cta": {
+        "label": "Identify my model",
+        "url": "device-info.html"
+      },
+      "sourceIds": [
+        "FAQ-09"
+      ],
+      "keywords": "What are the differences between Break X1 and Break X2?"
+    },
+    {
+      "id": "accessory",
+      "flow": "setup",
+      "branch": "accessories",
+      "title": "Find a compatible accessory",
+      "body": "Match bags, stands and replacement microphones to your exact product. Confirm fit, connector and any load limits before purchase; a similar appearance or socket size alone does not establish compatibility.",
+      "cta": {
+        "label": "Ask about compatibility",
+        "url": "contact.html"
+      },
+      "sourceIds": [
+        "FAQ-10",
+        "FAQ-37"
+      ],
+      "keywords": "What accessories can I buy? Are your stands a universal size? What are the dimensions?"
+    },
+    {
+      "id": "updates",
+      "flow": "apps",
+      "branch": "update",
+      "title": "Check for available updates",
+      "body": "Check the update status on your device using its model guide. If an issue remains and no update appears, share the displayed version with Support. This page cannot request or schedule a remote update.",
+      "cta": {
+        "label": "Continue update checks",
+        "url": "troubleshooting.html?flow=apps&branch=update"
+      },
+      "sourceIds": [
+        "FAQ-12"
+      ],
+      "keywords": "Will your product's software be continuously updated?"
+    },
+    {
+      "id": "box",
+      "flow": "setup",
+      "branch": "first",
+      "title": "Check what came with your product",
+      "body": "Compare the contents with the supplied-accessories list for your exact model and order. If something is missing, note which item and check whether another parcel is still due.",
+      "cta": {
+        "label": "Missing or damaged delivery",
+        "url": "troubleshooting.html?flow=orders&branch=damage"
+      },
+      "sourceIds": [
+        "FAQ-13"
+      ],
+      "keywords": "What's in the box?"
+    },
+    {
+      "id": "overview",
+      "flow": "setup",
+      "branch": "first",
+      "title": "Understand your product before starting",
+      "body": "Identify your product's screen, microphone storage and playback controls in its guide. Product layouts and features differ. Start with the first-use instructions for your own model.",
+      "cta": {
+        "label": "Open first-use help",
+        "url": "troubleshooting.html?flow=setup&branch=first"
+      },
+      "sourceIds": [
+        "FAQ-14"
+      ],
+      "keywords": "What makes your product different from others?"
+    },
+    {
+      "id": "simple-start",
+      "flow": "setup",
+      "branch": "first",
+      "title": "Start one step at a time",
+      "body": "Use the matching quick-start guide, then try one playback task at a time. A helper can follow the same guide with you. If a step is unclear, tell Support which screen or control you reached.",
+      "cta": {
+        "label": "Watch a setup guide",
+        "url": "user-guide.html"
+      },
+      "sourceIds": [
+        "FAQ-15"
+      ],
+      "keywords": "Is it easy to use? I want to buy it for my parents."
+    },
+    {
+      "id": "screen",
+      "flow": "setup",
+      "branch": "first",
+      "title": "Check whether your model has a screen",
+      "body": "Use your product guide to identify its controls and any built-in screen. Screen-based app instructions do not apply to every IKARAO product. App access or subscriptions may require separate steps.",
+      "cta": {
+        "label": "Choose product resources",
+        "url": "manuals.html"
+      },
+      "sourceIds": [
+        "FAQ-16"
+      ],
+      "keywords": "Does the machine include a tablet?"
+    },
+    {
+      "id": "portable",
+      "flow": "power",
+      "branch": "unplugged",
+      "title": "Plan portable or plugged-in use",
+      "body": "Check your exact model's battery and charging instructions before portable use or use while charging. Use the specified power equipment. If it turns off without external power, record that behaviour rather than assuming the battery is faulty.",
+      "cta": {
+        "label": "Battery-use help",
+        "url": "troubleshooting.html?flow=power&branch=unplugged"
+      },
+      "sourceIds": [
+        "FAQ-17",
+        "FAQ-18"
+      ],
+      "keywords": "Does it have a built-in battery? I want to use it outdoors. Can I use it while charging?"
+    },
+    {
+      "id": "phone",
+      "flow": "sound",
+      "branch": "phone",
+      "title": "Play audio from a phone",
+      "body": "If your model supports phone Bluetooth audio, use its documented pairing instructions to play audio from your iPhone or another compatible phone. This does not mean phone-screen mirroring or arbitrary Bluetooth microphones are supported.",
+      "cta": {
+        "label": "Open model instructions",
+        "url": "manuals.html"
+      },
+      "sourceIds": [
+        "FAQ-19"
+      ],
+      "keywords": "I use an Apple phone, can your Android system work with it?"
+    },
+    {
+      "id": "outdoor",
+      "flow": "setup",
+      "branch": "outdoor",
+      "title": "Check outdoor-use limits",
+      "body": "Check the environmental-use instructions for your exact model before taking it outdoors. Do not interpret a water-resistance rating as waterproofing or permission to expose open ports to water.",
+      "cta": {
+        "label": "Read model guidance",
+        "url": "manuals.html"
+      },
+      "sourceIds": [
+        "FAQ-20"
+      ],
+      "keywords": "What is the waterproof rating of IKARAO product?"
+    },
+    {
+      "id": "destination",
+      "flow": "orders",
+      "branch": "delivery",
+      "title": "Check delivery availability",
+      "body": "For a new order, check delivery availability for your destination at checkout. For an existing order, use its confirmation and tracking details. Contact Support if the destination or delivery arrangement is unclear.",
+      "cta": {
+        "label": "Track an existing order",
+        "url": "track-order.html"
+      },
+      "sourceIds": [
+        "FAQ-22"
+      ],
+      "keywords": "Where do you ship?"
+    },
+    {
+      "id": "charges",
+      "flow": "orders",
+      "branch": "costs",
+      "title": "Check shipping and import charges",
+      "body": "Review the charges shown for your destination at checkout and in your order confirmation. If tax, duty or shipping charges are unclear, ask Support before assuming they are included or refundable.",
+      "cta": {
+        "label": "Ask about order charges",
+        "url": "contact.html"
+      },
+      "sourceIds": [
+        "FAQ-23",
+        "FAQ-26"
+      ],
+      "keywords": "Will my package be charged customs duties and taxes? How are shipping costs calculated?"
+    },
+    {
+      "id": "delivery",
+      "flow": "orders",
+      "branch": "delivery",
+      "title": "Find the delivery estimate",
+      "body": "Use your shipment confirmation and carrier tracking for the estimate that applies to your parcel. Delivery can vary by destination and service. If the estimate has passed or no tracking is available, contact Support with the order reference.",
+      "cta": {
+        "label": "Track my shipment",
+        "url": "track-order.html"
+      },
+      "sourceIds": [
+        "FAQ-24"
+      ],
+      "keywords": "How long will it take for my order to arrive?"
+    },
+    {
+      "id": "address",
+      "flow": "orders",
+      "branch": "address",
+      "title": "An address needs correcting",
+      "body": "Contact Support promptly with the order reference and explain whether the order has shipped. Address changes may not be possible after dispatch. Do not assume a correction or redelivery has been arranged until confirmed.",
+      "cta": {
+        "label": "Contact Support",
+        "url": "contact.html"
+      },
+      "sourceIds": [
+        "FAQ-25",
+        "FAQ-28"
+      ],
+      "keywords": "Can I change the delivery address after shipment? What happens if I gave the wrong delivery address?"
+    },
+    {
+      "id": "damage",
+      "flow": "orders",
+      "branch": "damage",
+      "title": "An item is damaged, wrong or missing",
+      "body": "Compare the received items with the order and any remaining parcels. Keep packaging and take clear photos of the affected item and package. Explain what was expected and what arrived so Support can review it.",
+      "cta": {
+        "label": "Prepare support details",
+        "url": "contact.html#request"
+      },
+      "sourceIds": [
+        "FAQ-27"
+      ],
+      "keywords": "What should I do if I find shipping damage or wrong items?"
+    },
+    {
+      "id": "tracking",
+      "flow": "orders",
+      "branch": "tracking",
+      "title": "Find a tracking number",
+      "body": "Check your shipping confirmation for the carrier and tracking number. Use shipment tracking for delivery updates. An order reference is not always the carrier tracking number.",
+      "cta": {
+        "label": "Open Track Order",
+        "url": "track-order.html"
+      },
+      "sourceIds": [
+        "FAQ-29"
+      ],
+      "keywords": "What is my tracking number? How can I track my order?"
+    },
+    {
+      "id": "carrier",
+      "flow": "orders",
+      "branch": "tracking",
+      "title": "Identify the carrier",
+      "body": "Use the carrier named in your shipping confirmation or tracking result. Carrier arrangements can differ between orders; do not select one solely from a general carrier list.",
+      "cta": {
+        "label": "Track a shipment",
+        "url": "track-order.html"
+      },
+      "sourceIds": [
+        "FAQ-30"
+      ],
+      "keywords": "Which logistics companies do we cooperate with?"
+    },
+    {
+      "id": "split",
+      "flow": "orders",
+      "branch": "delivery",
+      "title": "Check for separate parcels",
+      "body": "Items and accessories may arrive in separate parcels. Compare the shipping notices and tracking numbers before reporting an item missing. If no remaining parcel explains it, tell Support which item is absent.",
+      "cta": {
+        "label": "Report a missing item",
+        "url": "troubleshooting.html?flow=orders&branch=damage"
+      },
+      "sourceIds": [
+        "FAQ-31"
+      ],
+      "keywords": "Will my accessories be delivered along with the product?"
+    },
+    {
+      "id": "warranty",
+      "flow": "service",
+      "branch": "warranty",
+      "title": "Check warranty and extension options",
+      "body": "Have the model, purchase date and seller ready when asking about coverage. Review the official warranty-extension page for the current registration terms. Missing purchase details do not stop you from asking Support for help.",
+      "cta": {
+        "label": "View extension information",
+        "url": "https://ikarao.com/pages/warranty-extension"
+      },
+      "sourceIds": [
+        "FAQ-32",
+        "FAQ-33"
+      ],
+      "keywords": "How long is the warranty period? Is there an additional extended warranty service?"
+    },
+    {
+      "id": "problem",
+      "flow": "service",
+      "branch": "request",
+      "title": "Get help with a product problem",
+      "body": "Choose your symptom on the Support home page or prepare a support request. Include only the checks you actually tried and the result. You can contact the team without completing every check.",
+      "cta": {
+        "label": "Prepare a request",
+        "url": "contact.html#request"
+      },
+      "sourceIds": [
+        "FAQ-34"
+      ],
+      "keywords": "What should I do if there is a problem with the product?"
+    },
+    {
+      "id": "contact",
+      "flow": "service",
+      "branch": "request",
+      "title": "Contact the Support team",
+      "body": "Email support@ikarao.com for help. If you are already in touch, reply in the existing email conversation so the team can follow the details. Do not include passwords or verification codes.",
+      "cta": {
+        "label": "Contact Support",
+        "url": "contact.html"
+      },
+      "sourceIds": [
+        "FAQ-35"
+      ],
+      "keywords": "What are the contact methods?"
+    },
+    {
+      "id": "exchange",
+      "flow": "service",
+      "branch": "exchange",
+      "title": "Ask about a replacement or exchange",
+      "body": "Contact Support with the product, issue and purchase information you have. The team needs to review the appropriate route before an exchange can be confirmed. This prototype does not submit or approve an exchange.",
+      "cta": {
+        "label": "Prepare support details",
+        "url": "contact.html#request"
+      },
+      "sourceIds": [
+        "FAQ-36"
+      ],
+      "keywords": "How can I apply for an exchange?"
+    },
+    {
+      "id": "charger",
+      "flow": "power",
+      "branch": "replacement",
+      "title": "Replace a lost or damaged power supply",
+      "body": "Identify the exact product and the original power-supply specifications in its guide. Confirm compatibility before buying a replacement. If the label or required rating is unclear, ask Support rather than choosing by wattage alone.",
+      "cta": {
+        "label": "Ask about a replacement",
+        "url": "contact.html"
+      },
+      "sourceIds": [
+        "FAQ-38"
+      ],
+      "keywords": "If my charger is broken or lost, what should I do?"
+    }
+  ]
+}

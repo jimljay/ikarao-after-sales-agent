@@ -1,0 +1,75 @@
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CARDS = sorted(ROOT.glob("0[1-6]-*/**/*.md"))
+
+
+def run_script(name, *args, root=ROOT):
+    return subprocess.run([sys.executable, root / "scripts" / name, *args],
+                          cwd=root, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True)
+
+
+class KnowledgeBaseTests(unittest.TestCase):
+    def test_validate_library(self):
+        result = run_script("validate_kb.py")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout.strip(), "23 valid cards, 0 errors")
+
+    def test_official_support(self):
+        result = run_script("sync_official_support.py", "--verify")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_sop_coverage(self):
+        source = ROOT.parent / "ikarao-after-sales-agent-optimized/rules/case_sop.json"
+        scenes = set(json.loads(source.read_text(encoding="utf-8")))
+        self.assertEqual(scenes, {f"{i:02}.{j}" for i in range(1, 11) for j in range(1, 5)})
+        covered = set()
+        for path in ROOT.glob("0[2-5]-*/**/*.md"):
+            body = path.read_text(encoding="utf-8-sig").split("\n---\n", 1)[1]
+            covered.update(re.findall(r"(?<![\d.])\d{2}\.\d(?!\d)", body))
+        self.assertFalse(scenes - covered, sorted(scenes - covered))
+
+    def test_golden_queries(self):
+        domains = {}
+        for path in CARDS:
+            header = path.read_text(encoding="utf-8-sig").split("\n---\n", 1)[0]
+            card_id = json.loads(re.search(r"^id: (.+)$", header, re.M)[1])
+            domains[card_id] = path.relative_to(ROOT).parts[0]
+        cases = json.loads((ROOT / "evals/golden_kb_queries.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(cases), 18)
+        self.assertEqual(len({q["query_id"] for q in cases}), 18)
+        self.assertEqual({q["expected_domain"] for q in cases}, set(domains.values()))
+        for q in cases:
+            with self.subTest(query=q["query_id"]):
+                self.assertIn(q["expected_card_id"], domains)
+                self.assertEqual(domains[q["expected_card_id"]], q["expected_domain"])
+                for key in ("question", "model_context", "must_include", "must_not_do"):
+                    self.assertTrue(q[key])
+
+    def test_invalid_cards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ("scripts/validate_kb.py", "schema/card.schema.json"):
+                (root / rel).parent.mkdir()
+                shutil.copyfile(ROOT / rel, root / rel)
+            path = root / "01-products/bad.md"
+            path.parent.mkdir()
+            header = (ROOT / "01-products/models/break-x1.md").read_text(
+                encoding="utf-8").split("\n---\n", 1)[0]
+            for key, replacement in (("title", ""), ("models", 'models: ["INVALID"]'),
+                                     ("domain", 'domain: "INVALID"')):
+                with self.subTest(field=key):
+                    bad = re.sub(f"^{key}:.*$", replacement, header, flags=re.M)
+                    path.write_text(bad + "\n---\nBody\n", encoding="utf-8")
+                    result = run_script("validate_kb.py", root=root)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn(f"bad.md missing/invalid: {key}\n", result.stdout)
+                    self.assertIn("0 valid cards, 1 errors", result.stdout)
