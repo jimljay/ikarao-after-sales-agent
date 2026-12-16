@@ -2223,14 +2223,19 @@ function clearSocialThread(){
   $('social-editor').value='';$('social-sender').textContent='';$('social-recipient').textContent='';
   $('social-messages').replaceChildren();updateSocialControls();
 }
+function socialContactLabel(thread){
+  if(thread.channel!=='instagram')return thread.peer_name||thread.peer_id;
+  const username=typeof thread.peer_username==='string'?thread.peer_username.trim().replace(/^@+/,''):'';
+  return thread.peer_username_verified===true&&username?'@'+username:'IG 用户';
+}
 function paintSocialRows(){
-  $('social-rows').innerHTML=socialRows.map(t=>'<button class="social-row '+(t.id===socialThread?.id?'active':'')+'" data-social-id="'+esc(t.id)+'"><time>'+esc(socialClock(t.last_timestamp_ms))+'</time><strong>'+esc(t.peer_name||t.peer_id)+'</strong><span class="excerpt">'+esc(t.last_message||'消息记录')+'</span><small>'+socialNames[t.channel]+'</small></button>').join('');
+  $('social-rows').innerHTML=socialRows.map(t=>'<button class="social-row '+(t.id===socialThread?.id?'active':'')+'" data-social-id="'+esc(t.id)+'"><time>'+esc(socialClock(t.last_timestamp_ms))+'</time><strong>'+esc(socialContactLabel(t))+'</strong><span class="excerpt">'+esc(t.last_message||'消息记录')+'</span><small>'+socialNames[t.channel]+'</small></button>').join('');
 }
 function paintSocialMessages(){
   const node=$('social-messages');
   node.innerHTML=(socialCanPage?'<button class="button subtle" id="social-earlier">查看更早消息</button>':'')+socialMessages.map(m=>{
     const out=m.direction==='outbound',types=Array.isArray(m.attachment_types)?m.attachment_types:[];
-    return '<article class="social-message'+(out?' out':'')+'"><small>'+esc(out?'品牌回复':socialThread.peer_name||socialThread.peer_id)+'　'+esc(socialClock(m.timestamp_ms))+'</small>'+
+    return '<article class="social-message'+(out?' out':'')+'"><small>'+esc(out?'品牌回复':socialContactLabel(socialThread))+'　'+esc(socialClock(m.timestamp_ms))+'</small>'+
       (m.text?'<p>'+esc(m.text)+'</p>':'')+(types.length?'<small>附件 · '+esc(types.join('、'))+'</small>':!m.text?'<small>此条记录没有可显示的正文</small>':'')+'</article>';
   }).join('');
   if(!socialMessages.length)node.textContent='此会话暂无已收录的消息';
@@ -2258,8 +2263,8 @@ async function openSocialThread(row,mobile=true){
     if(!socialLive(version))return;
     if(v.thread?.id!==row.id||v.thread.channel!==row.channel||v.thread.peer_id!==row.peer_id||!Array.isArray(v.messages))throw Error('会话身份已变化，请刷新列表。');
     socialThread=v.thread;socialMessages=v.messages;socialCanPage=v.has_more===true;
-    $('social-recipient').textContent=(row.peer_name||row.peer_id)+' · '+socialNames[row.channel];
-    $('social-sender').textContent='回复渠道 · '+socialNames[row.channel]+'　收件人 · '+(row.peer_name||row.peer_id);
+    $('social-recipient').textContent=socialContactLabel(socialThread)+' · '+socialNames[row.channel];
+    $('social-sender').textContent='回复渠道 · '+socialNames[row.channel]+'　收件人 · '+socialContactLabel(socialThread);
     paintSocialRows();paintSocialMessages();$('social-messages').scrollTop=$('social-messages').scrollHeight;
     const draft=socialReadDraft(row);
     $('social-editor').value=draft.text||'';updateSocialControls();
@@ -2307,7 +2312,7 @@ $('social-review').onclick=async()=>{
     const v=await socialApi(socialPath(t.id)+'/preview','POST',{text});
     if(!socialLive(version)||$('social-editor').value!==original)return;
     if(!v.token||v.channel!==t.channel||v.peer_id!==t.peer_id||v.text!==text)throw Error('收件身份或正文已变化，请重新核对。');
-    socialPreview={token:v.token,text,original,version};$('social-target').textContent=socialNames[t.channel]+' → '+(t.peer_name||t.peer_id);
+    socialPreview={token:v.token,text,original,version};$('social-target').textContent=socialNames[t.channel]+' → '+socialContactLabel(t);
     $('social-final-text').textContent=v.text;$('social-review-note').textContent='';$('social-send').disabled=false;$('social-confirm').showModal();
   }catch(e){if(socialLive(version))notify(e.message)}finally{if(socialLive(version))updateSocialControls()}
 };

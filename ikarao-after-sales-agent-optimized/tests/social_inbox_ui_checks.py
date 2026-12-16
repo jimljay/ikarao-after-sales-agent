@@ -75,6 +75,19 @@ with ExitStack() as stack:
         for group in ("mail", "facebook", "instagram"):
             assert page.locator(f"#{group}-entry + #{group}-folders").count() == 1
     check_navigation()
+    peer='100020003333'
+    for name,username,verified,label in [
+        ('Jimmy Example','fixture.handle',True,'@fixture.handle'),
+        ('','@fixture.handle',True,'@fixture.handle'),
+        (peer,'001234',True,'@001234'),
+        ('',peer,True,'@'+peer),
+        ('Old ID',peer,False,'IG 用户'),
+        ('IG 用户 · '+peer,'',False,'IG 用户'),
+        ('Jimmy Example','',False,'IG 用户'),
+    ]:
+        thread={'channel':'instagram','peer_id':peer,'peer_name':name,
+                'peer_username':username,'peer_username_verified':verified}
+        assert page.evaluate('thread=>socialContactLabel(thread)',thread)==label
 
     nav = lambda name: loc('[data-tab="'+name+'"]')
     mail_value = page.evaluate("() => {const e=$('editor');e.value='Local unsaved fixture';return e.value}")
@@ -129,9 +142,24 @@ with ExitStack() as stack:
     expect(loc('#social-sender')).to_contain_text('IG')
     expect(editor).to_have_value('Instagram only')
     loc('#social-review').click()
-    expect(loc('#social-target')).to_have_text('IG → fixture-contact')
+    expect(loc('#social-target')).to_have_text('IG → IG 用户')
     expect(loc('#social-final-text')).to_have_text('Instagram only')
     loc('#social-cancel').click()
+    from app.instagram_contacts import save_profile
+    current_id=page.evaluate('socialThread.id')
+    for contact,expected in [({'username':'example.handle'},'@example.handle'),
+                             ({'name':'Jimmy Example','username':'new.example.handle'},'@new.example.handle'),
+                             ({'username':'001234'},'@001234')]:
+        assert save_profile(fx.db,'ig1','fixture-contact',{'id':'fixture-contact',**contact})
+        loc('#social-refresh').click()
+        expect(cards.locator('strong')).to_have_text(expected)
+        expect(loc('#social-recipient')).to_have_text(expected+' · IG')
+        expect(loc('#social-sender')).to_contain_text(expected)
+        expect(editor).to_have_value('Instagram only')
+        assert page.evaluate('[socialThread.id,socialThread.peer_id]')==[current_id,'fixture-contact']
+        loc('#social-review').click()
+        expect(loc('#social-target')).to_have_text('IG → '+expected)
+        loc('#social-cancel').click()
     sender.assert_not_called()
     nav('facebook-pending').click()
     expect(loc('#social-sender')).to_contain_text('Facebook')
@@ -209,6 +237,7 @@ with ExitStack() as stack:
     expect(loc('#social-more')).to_be_hidden()
     nav('facebook-replied').click()
     expect(cards.locator('small')).to_have_text(['Facebook'])
+    expect(loc('#social-recipient')).to_contain_text('Facebook')
     assert not errors, errors
     print('PASS: independent navigation, separate Facebook/IG folders and real channel pagination, empty state, actor binding, delayed detail, isolated drafts, '
           'original-channel preview and cancel, confirmed delivery with mocked Graph, replied/history, mobile layout.')

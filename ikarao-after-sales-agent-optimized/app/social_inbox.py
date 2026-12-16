@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import instagram_connection as ig
+from app.instagram_contacts import valid_username
 from app.meta_messaging import ASSETS, secret
 from app.review_routes import access, require_send
 
@@ -139,7 +140,12 @@ def query_rows(store, kinds, view, limit, offset):
 
 
 def public(row, fields):
-    return {name: row[name] for name in fields}
+    result = {name: row[name] for name in fields}
+    if fields is THREAD_FIELDS and row.get('channel') == 'instagram':
+        result['peer_username'] = (valid_username(row.get('peer_username'))
+                                   if row.get('peer_username_verified') is True else None)
+        result['peer_username_verified'] = result['peer_username'] is not None
+    return result
 
 
 def get_thread(thread_id):

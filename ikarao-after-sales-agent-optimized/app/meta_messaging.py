@@ -10,6 +10,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse, Response
 
+from starlette.background import BackgroundTask
+from app.instagram_contacts import refresh_contacts
 from app.meta_webhook_diagnostics import lifespan, log, safe_maintain
 
 router = APIRouter(lifespan=lifespan)
@@ -172,6 +174,10 @@ def persist(payload, body):
             if len(records)==sum(1 for e in entries for _ in events(e,channel)):
                 safe_maintain(body)
 
+    if channel == 'instagram':
+        return {r['peer_id'] for r in records if r['kind'] != 'meta_postback' and not r.get('withdrawn')}
+    return set()
+
 
 @router.post(ALIAS, include_in_schema=False)
 @router.post(ENDPOINT, include_in_schema=False)
@@ -192,10 +198,11 @@ async def receive(request: Request):
     except (UnicodeError, ValueError, RecursionError):
         raise HTTPException(400) from None
     try:
-        await asyncio.to_thread(persist, payload, body)
+        peers = await asyncio.to_thread(persist, payload, body)
     except HTTPException:
         raise
     except Exception:
         log.error('meta_webhook persistence_failed bytes=%d sha256=%s',len(body),hashlib.sha256(body).hexdigest())
         raise HTTPException(503) from None
-    return Response(status_code=200)
+    task = BackgroundTask(refresh_contacts, os.environ[ASSETS['instagram']], peers) if peers else None
+    return Response(status_code=200, background=task)
