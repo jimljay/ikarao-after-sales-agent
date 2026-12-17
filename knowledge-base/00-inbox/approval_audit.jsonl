@@ -1,0 +1,4 @@
+{"timestamp": "2026-12-17T00:50:51.095809+00:00", "card_id": "products-official-bundles-and-accessories", "previous_status": "review", "reviewer": null, "reason": null, "status": "ready", "gate_tier": "green", "approved_by": "ai_auto_gate"}
+{"timestamp": "2026-12-17T00:50:51.097057+00:00", "card_id": "products-lineup-comparison-matrix", "previous_status": "review", "reviewer": null, "reason": null, "status": "ready", "gate_tier": "green", "approved_by": "ai_auto_gate"}
+{"timestamp": "2026-12-17T00:50:51.097690+00:00", "card_id": "products-media-formats-and-io-capabilities", "previous_status": "review", "reviewer": null, "reason": null, "status": "ready", "gate_tier": "green", "approved_by": "ai_auto_gate"}
+{"timestamp": "2026-12-17T00:50:51.098768+00:00", "card_id": "products-shell-s3-official-specs", "previous_status": "review", "reviewer": null, "reason": null, "status": "ready", "gate_tier": "green", "approved_by": "ai_auto_gate"}

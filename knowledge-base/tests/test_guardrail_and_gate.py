@@ -69,6 +69,11 @@ class GuardrailTests(unittest.TestCase):
             def read(tier):
                 return validate_kb.parse(paths[tier].read_text())
 
+            pack = inbox / "CONSOLIDATED_APPROVAL_PACK.md"
+            gate("--consolidate")
+            self.assertIn("待审批 **3**", pack.read_text())
+            self.assertIn("Dimensions", pack.read_text())
+            self.assertEqual(read("green")["status"], "review")
             gate("--auto-promote-green")
             self.assertEqual((read("green")["status"], read("green")["approved_by"]), ("ready", "ai_auto_gate"))
             for tier in ("yellow", "red"):
@@ -83,3 +88,33 @@ class GuardrailTests(unittest.TestCase):
             audit = [json.loads(line) for line in (inbox / "approval_audit.jsonl").read_text().splitlines()]
             self.assertEqual([row["status"] for row in audit], ["ready"] * 3 + ["archived"])
             self.assertEqual(audit[-1]["reason"], "obsolete")
+
+            for tier in ("yellow", "red"):
+                data = dict(template, id="batch-" + tier, title="batch-" + tier,
+                            domain=domain.name, status="review", gate_tier=tier,
+                            source_id=["official-manuals-pdf"], source_ref=["manual.pdf"])
+                paths[tier] = domain / ("batch-" + tier + ".md")
+                paths[tier].write_text("---\n" + "".join(k + ": " + json.dumps(v) + "\n"
+                                       for k, v in data.items()) + "---\n## 核心结论\n- 复核版本")
+            gate("--scan")
+            gate("--consolidate")
+            content = pack.read_text()
+            self.assertIn("核心结论", content)
+            self.assertIn("复核版本", content)
+            self.assertLess(content.index("batch-red"), content.index("🟡 黄灯待审区"))
+            for ids in ("batch-red,unknown", "batch-red,batch-red", "batch-red,sample-green"):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    gate("--approve-ids", ids, "--reviewer", "fixture")
+            with self.assertRaises(subprocess.CalledProcessError):
+                gate("--approve-ids", "batch-red")
+            self.assertEqual(read("red")["status"], "review")
+            gate("--approve-ids", "batch-red, batch-yellow", "--reviewer", "batch")
+            self.assertIn("待审批 **0**", pack.read_text())
+            self.assertNotIn("batch-red", pack.read_text())
+            for tier in ("yellow", "red"):
+                self.assertEqual((read(tier)["status"], read(tier)["approved_by"]), ("ready", "human"))
+                self.assertFalse((inbox / "pending-reviews" / paths[tier].name).exists())
+            rows = [json.loads(line) for line in (inbox / "approval_audit.jsonl").read_text().splitlines()]
+            self.assertEqual(len(rows), 6)
+            self.assertEqual({(r["card_id"], r["reviewer"]) for r in rows[-2:]},
+                             {("batch-red", "batch"), ("batch-yellow", "batch")})

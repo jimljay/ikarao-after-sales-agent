@@ -5,6 +5,8 @@ __pycache__/
 .DS_Store
 /00-inbox/*
 !/00-inbox/README.md
+!/00-inbox/CONSOLIDATED_APPROVAL_PACK.md
+!/00-inbox/approval_audit.jsonl
 !/00-inbox/pending-reviews/
 /00-inbox/pending-reviews/*
 !/00-inbox/pending-reviews/.gitkeep

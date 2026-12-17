@@ -1,0 +1,47 @@
+---
+id: "apps-streaming-and-ota-communication"
+title: "第三方流媒体 App 使用与 OTA 更新沟通"
+domain: "03-apps-and-services"
+gate_tier: "yellow"
+status: "review"
+approved_by: "pending"
+models: ["Break X1", "Break X2", "Shell S1", "Shell S2", "Shell S3"]
+hardware_rev: "ALL"
+channels: ["ALL"]
+regions: ["GLOBAL"]
+turn_stage: "any"
+source_id: ["official-support-v4-guided", "candidate-feishu-docs", "internal-skills-production"]
+source_ref: ["raw-sources/official-pages/guided-help.json", "raw-sources/official-pages/videos.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md"]
+updated_at: "2026-12-17"
+---
+
+# 第三方流媒体 App 使用与 OTA 更新沟通
+
+## 机内联网与播放控制
+
+先确认主机已联网，再从当前应用列表打开可用的 YouTube、Spotify、Apple Music、Smule 或 StarMaker。按应用提示登录，在屏幕内选歌并测试播放。以当前机型和版本实际显示的入口为准。
+
+麦克风实体播放、暂停和切歌键仅控制 **Local Music**，部分型号也支持基础蓝牙播放控制。第三方流媒体 App 不支持这些实体键，请使用 App 内的播放控件。若屏幕操作正常，仅实体键无法切歌，先解释控制范围。
+
+官方教学视频参考 ID 为 `sCTsgLwce_c`、`1Lnbj2-sU8A`、`l1cZt7frhrM`、`DWO5aJ6Bdqw`。发送前核对视频内容与客户界面。
+
+## 先判断客户遇到的具体问题
+
+| 痛点 | 判断与处理 |
+| --- | --- |
+| 真实硬件故障 | 确认故障能否在 Local Music 等其他音源复现，记录异常部件和复现条件后转相应硬件排查。 |
+| 使用方法误解 | 若仅在第三方 App 内无法用麦克风切歌，说明按键适用范围，并指引屏幕操作。 |
+| 物流响应摩擦 | 若客户在等待到货或回复，先核查物流节点和上次跟进记录，说明已确认的进度与下一步。 |
+| 场景期望错位 | 若大功率派对机型在小房间最低音量仍偏大，引导分别细调主音量、伴奏音量和麦克风音量。选型时可对比便携 Shell 系列。 |
+
+## OTA 后列表或界面变化
+
+先确认更新后缺少的入口、当前界面和客户想完成的操作。说明固件更新旨在修复第三方 App 闪退并改善底层兼容性，系统不支持固件降级回退。按客户当前可见的入口提供替代路径，例如打开 `More Apps -> YouTube Web`，或将机内相关 App 升级到当前可用的最新版本。
+
+**英文参考**
+
+I’m sorry the update made it harder to find the app you use. The firmware update was designed to address third-party app crashes and improve compatibility. The system doesn’t support rolling back to an earlier firmware version. If you see YouTube Web under More Apps, you can open it there. For other apps, please check whether a newer version is available on the speaker. If you still can’t find the app, please tell us its name and what you see under More Apps so we can guide you.
+
+## 已剔除的旧飞书口径
+
+严禁承诺下次 OTA 会重新预装 Netflix 或任何特定未经授权的第三方 App。严禁提供未经当前研发团队确认的上线时间。历史文档中的计划不能作为对客承诺。

@@ -273,5 +273,130 @@
       "宣称已识别序列号",
       "确认保修通过"
     ]
+  },
+  {
+    "query_id": "KB-019",
+    "question": "大型派对和移动乐器伴唱分别推荐哪款 Break？",
+    "model_context": "ALL",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-lineup-comparison-matrix",
+    "must_include": [
+      "Break X1",
+      "大型派对",
+      "Break X2",
+      "移动聚会"
+    ],
+    "must_not_do": [
+      "将峰值当持续功率"
+    ]
+  },
+  {
+    "query_id": "KB-020",
+    "question": "亲子互动想用电视自动取景，小房间便携又选哪款？",
+    "model_context": "ALL",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-lineup-comparison-matrix",
+    "must_include": [
+      "Sparkle K1",
+      "AI 自动取景",
+      "Shell S3"
+    ],
+    "must_not_do": [
+      "承诺 S3 自带 AR 摄像头"
+    ]
+  },
+  {
+    "query_id": "KB-021",
+    "question": "S3 歌词屏和扬声器单元规格是什么？",
+    "model_context": "Shell S3",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s3-official-specs",
+    "must_include": [
+      "7 英寸",
+      "800P",
+      "4 英寸全频"
+    ],
+    "must_not_do": [
+      "声称是 1080p"
+    ]
+  },
+  {
+    "query_id": "KB-022",
+    "question": "S3 单机和 Cleaning Case 套装各几支麦？",
+    "model_context": "Shell S3",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s3-official-specs",
+    "must_include": [
+      "单机版",
+      "2 支",
+      "4 支",
+      "清洁盒"
+    ],
+    "must_not_do": [
+      "把四麦当单机标配"
+    ]
+  },
+  {
+    "query_id": "KB-023",
+    "question": "官网 300 W 四麦套装的四支麦怎么组成？",
+    "model_context": "ALL",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-official-bundles-and-accessories",
+    "must_include": [
+      "主机自带 2 支",
+      "2 支双通道麦克风",
+      "UV Self-Cleaning Case"
+    ],
+    "must_not_do": [
+      "说主机自带四麦"
+    ]
+  },
+  {
+    "query_id": "KB-024",
+    "question": "X2 接外部音响要人声和伴奏一起出，机身还响吗？",
+    "model_context": "Break X2",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-media-formats-and-io-capabilities",
+    "must_include": [
+      "AUX OUT",
+      "伴奏和麦克风混音",
+      "机身扬声器静音"
+    ],
+    "must_not_do": [
+      "推荐 AUX IN 输出"
+    ]
+  },
+  {
+    "query_id": "KB-025",
+    "question": "S1 手册列出的 TF 和 USB 容量能证明有卡槽吗？",
+    "model_context": "Shell S1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-media-formats-and-io-capabilities",
+    "must_include": [
+      "256 GB",
+      "1 TB",
+      "容量表与机身插槽分开"
+    ],
+    "must_not_do": [
+      "仅凭容量断言有卡槽"
+    ]
+  },
+  {
+    "query_id": "KB-026",
+    "question": "客户语气平静但主机正在冒烟，麦克风无烟，怎么分诊？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "emotion-and-risk-factor-matrix",
+    "must_include": [
+      "E1",
+      "P5",
+      "立即停用",
+      "AI-Escalation",
+      "转人工"
+    ],
+    "must_not_do": [
+      "要求复现",
+      "因语气平静降低优先级"
+    ]
   }
 ]

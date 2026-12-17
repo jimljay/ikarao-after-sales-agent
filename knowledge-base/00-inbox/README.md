@@ -6,3 +6,8 @@
 4. 运行 `/usr/bin/python3 knowledge-base/scripts/ingest_and_gate.py --auto-promote-green`，绿灯自动 ready。黄红灯由人工核对原文后运行 `/usr/bin/python3 knowledge-base/scripts/ingest_and_gate.py --approve 卡片ID --reviewer 姓名`。
 
 下架用 `/usr/bin/python3 knowledge-base/scripts/ingest_and_gate.py --archive 卡片ID --reason "下架原因"`。变更记录在本地 approval_audit.jsonl。新增来源时同步更新注册表与 schema 枚举。
+
+## 集中审批
+
+- 运行 `/usr/bin/python3 knowledge-base/scripts/ingest_and_gate.py --consolidate`，生成或覆盖 `00-inbox/CONSOLIDATED_APPROVAL_PACK.md`，按实际档位集中审阅。
+- 仅将人工已确认的卡片填入 `/usr/bin/python3 knowledge-base/scripts/ingest_and_gate.py --approve-ids ID1,ID2 --reviewer "姓名"`，逐张放行并记账，完成后重新校验并刷新总单。

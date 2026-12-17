@@ -117,7 +117,7 @@
       "trust_level": "unverified",
       "default_gate_tier": "yellow",
       "location_or_url": "父工作区/references/ikarao-after-sales-agent/feishu_doc_*.txt",
-      "ingest_status": "pending_selection",
+      "ingest_status": "screened_and_ingested_in_review",
       "description": "早期流程和 8 月老客差评安抚文档含过时预装 App 表述，人工筛选，涉及权责升红灯。"
     },
     {
@@ -127,7 +127,7 @@
       "trust_level": "unverified",
       "default_gate_tier": "yellow",
       "location_or_url": "父工作区/review_packs/",
-      "ingest_status": "pending_selection",
+      "ingest_status": "screened_and_ingested_in_review",
       "description": "Stage 1 的 50 例打分表与 Stage 2 长周期拆解、麦克风一页自查图文分格稿待人工筛选。"
     },
     {

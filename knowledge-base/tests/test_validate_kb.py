@@ -73,8 +73,8 @@ class KnowledgeBaseTests(unittest.TestCase):
             card_id = parse(path.read_text(encoding="utf-8-sig"))["id"]
             domains[card_id] = path.relative_to(ROOT).parts[0]
         cases = json.loads((ROOT / "evals/golden_kb_queries.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(cases), 18)
-        self.assertEqual(len({q["query_id"] for q in cases}), 18)
+        self.assertGreaterEqual(len(cases), 26)
+        self.assertEqual(len({q["query_id"] for q in cases}), len(cases))
         self.assertEqual({q["expected_domain"] for q in cases}, set(domains.values()))
         for q in cases:
             with self.subTest(query=q["query_id"]):
