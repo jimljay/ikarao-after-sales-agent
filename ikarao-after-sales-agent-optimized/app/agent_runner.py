@@ -66,6 +66,7 @@ HOLDING_REPLIES = {
     "zh": "您好，\n\n感谢您联系 Ikarao 客服。我们的客服团队正在人工核查您的情况，会尽快回复您。",
     "ja": "お問い合わせいただき、ありがとうございます。\n\nIkaraoサポートの担当者が内容を確認しております。"
           "確認でき次第、ご連絡いたします。",
+    "ru": "Здравствуйте! Спасибо за обращение. Нам нужно проверить детали вашего случая.",
     "ko": "안녕하세요.\n\nIkarao 고객지원에 문의해 주셔서 감사합니다. 담당자가 문의 내용을 확인하고 있으며, "
           "곧 다시 연락드리겠습니다.",
 }
@@ -80,6 +81,7 @@ SAFETY_HOLDING_REPLIES = {
     "pt": "Pare de usar o aparelho imediatamente. Não toque nele, não o mova nem faça testes. Em caso de perigo imediato, afaste-se e ligue para os serviços de emergência locais.",
     "zh": "请立即停止使用设备，不要触碰、移动或重新测试。如有眼前危险，请先远离现场并联系当地紧急救援部门。",
     "ja": "直ちに機器の使用を中止してください。機器に触れたり、移動したり、動作確認をしたりしないでください。差し迫った危険がある場合はその場を離れ、地域の緊急窓口に連絡してください。",
+    "ru": "Немедленно прекратите пользоваться устройством. Не трогайте, не перемещайте и не проверяйте его. Если есть непосредственная опасность, отойдите на безопасное расстояние и обратитесь в местную экстренную службу.",
     "ko": "즉시 기기 사용을 중단하세요. 기기를 만지거나 옮기거나 다시 시험하지 마세요. 즉각적인 위험이 있다면 안전한 곳으로 대피한 뒤 현지 긴급 구조 기관에 연락하세요.",
 }
 
@@ -759,6 +761,12 @@ class AfterSalesAgentRunner:
         language_instruction=(f"Operator chose {LANGUAGES[choice]} ({choice})." if requested==choice
                               else f"Resolved customer reply language: {LANGUAGES[choice]} ({choice}).")
         language_instruction+=" Every customer-facing sentence, including the greeting, must use this language. Translate quoted error messages and interface labels into that language. Do not append their original-language spelling."
+        from app.attachment_reply import promised_video, claims_video_received
+        from app.reply_language import authored_language_text
+        video_pending = bool(customer_turns and promised_video(thread_ctx, customer_turns[-1],
+                                                               authored_language_text(latest_customer_text)))
+        if video_pending:
+            language_instruction += " The customer intends to send a recording later. There is no identified video attachment on this turn. Acknowledge the offer, never claim receipt or viewing."
         customer_bodies = customer_turn_bodies(turns)
         pre_check = (
             "[DETERMINISTIC TRIAGE PRE-CHECK]\n"
@@ -924,6 +932,7 @@ class AfterSalesAgentRunner:
                 'pt':'Olá, obrigado pelas informações. Nossa equipe verificará os detalhes e confirmará os próximos passos após a avaliação de um especialista.',
                 'nl':'Hallo, bedankt voor de informatie. Ons team controleert de gegevens en bevestigt de vervolgstappen na beoordeling door een medewerker.',
                 'ja':'こんにちは。情報をご提供いただきありがとうございます。担当者が内容を確認し、今後の対応をご案内します。対応の決定は担当者による確認後となります。',
+                'ru':'Спасибо за информацию. Мы проверим детали вашего запроса, прежде чем сообщить, какие варианты доступны.',
                 'ko':'안녕하세요. 정보를 보내 주셔서 감사합니다. 담당자가 내용을 검토한 후 다음 절차를 안내해 드리겠습니다. 최종 조치는 담당자의 확인 후 결정됩니다.'}
             selected=language if choice=='auto' else choice
             if selected == "en" and sop["ids"] == ["08.4"]:
@@ -944,19 +953,20 @@ class AfterSalesAgentRunner:
         # generated/public body (including previews and archived generations).
         outgoing=re.sub(r'^\s*\[INTERNAL NOTE:.*?\]\s*\n\s*---\s*\n','',guarded['draft_reply'],count=1,flags=re.S).strip()
         language_repair='not_needed'
-        if outgoing and not processing_error and not internal_leak(outgoing) and mismatched_generated_language(outgoing,choice):
+        receipt_error = video_pending and claims_video_received(outgoing)
+        if outgoing and not processing_error and not internal_leak(outgoing) and (mismatched_generated_language(outgoing,choice) or receipt_error):
             async def no_language_tools(*args,**kwargs):
                 raise ValueError('language repair has no tools')
             try:
                 repair=await self.provider.generate_with_tools(system_instruction='Translate the customer-facing reply into the specified target language. Omit internal notes. Preserve facts, decisions and uncertainty. Translate quoted device errors and menu labels too, without the original-language spelling in parentheses. No new advice, actions or promises. Return JSON {"draft_reply":"..."}.',
-                    user_prompt=json.dumps({'target_language':choice,'reply':outgoing},ensure_ascii=False),attachments=[],tools=[],tool_executor=no_language_tools)
+                    user_prompt=json.dumps({'target_language':choice,'reply':outgoing, **({'correction':'The customer plans to send the video later. Remove any claim of receipt or review.'} if video_pending else {})},ensure_ascii=False),attachments=[],tools=[],tool_executor=no_language_tools)
                 revised=parse_agent_json(repair.raw_text)['draft_reply'].strip()
                 from app.reply_quality import draft_readiness_error
-                if mismatched_generated_language(revised,choice) or draft_readiness_error(revised,choice):raise ValueError('invalid repair')
+                if mismatched_generated_language(revised,choice) or draft_readiness_error(revised,choice) or (video_pending and claims_video_received(revised)):raise ValueError('invalid repair')
                 # Keep refund/commitment controls after the translation as well.
                 checked=apply_safety_guardrails({**guarded,'draft_reply':revised},latest_customer_text=latest_customer_text)
                 if checked.get('human_decision_guarded') or re.search(r'\[INTERNAL NOTE',checked['draft_reply']):raise ValueError('unsafe repair')
-                outgoing=revised;language_repair='translated'
+                outgoing=revised;language_repair='corrected' if receipt_error else 'translated'
             except Exception:
                 from app.quick_reply import first_reply
                 outgoing=first_reply({'turns':turns},choice)['body'] if customer_turns else ''

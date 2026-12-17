@@ -17,6 +17,7 @@ _GREETINGS = {
     'nl': ('Hallo,', 'Hallo {name},'),
     'zh': ('您好！', '{name}，您好！'),
     'ja': ('こんにちは。', '{name} 様'),
+    'ru': ('Здравствуйте!', 'Здравствуйте, {name}!'),
     'ko': ('안녕하세요.', '{name} 님, 안녕하세요.'),
 }
 
@@ -84,7 +85,7 @@ def _given_name(context):
 
 # Only the opening salutation is replaceable. The text after its delimiter is authored prose.
 _OPENING = re.compile(
-    r"^(?:(?:hi|hello|dear|hey|guten tag|hallo|bonjour|hola|ciao|buongiorno|olá|beste|goedemorgen)"
+    r"^(?:(?:здравствуйте(?:,)?|добрый день|hi|hello|dear|hey|guten tag|hallo|bonjour|hola|ciao|buongiorno|olá|beste|goedemorgen)"
     r"(?:[ \t]+(?:\[name\]|\[customer name\]|(?:mr|ms|mrs|dr)\.|" + _NAME + r")){0,3}[ \t]*(?:[,!:，！]|(?=\r?\n|$))"
     r"|(?:[^\W\d_]{1,8}[，,][ \t]*)?(?:您好|你好)[，,！!。]?"
     r"|こんにちは[、。！!]?|[^\s，,]{1,30}[ \t]*様(?=\r?\n)"

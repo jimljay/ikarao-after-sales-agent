@@ -39,6 +39,7 @@ def is_generic_reply(body):
 
 
 SERIAL_PHOTO_ACK = {
+    'ru': 'Спасибо за фотографию серийного номера. Мы проверим её с учётом описанной вами проблемы.',
     'en': "Thanks for sending the serial-number photo. We’ll review it alongside the issue you described.",
     'zh': '谢谢您补发序列号照片。我们会结合您之前描述的问题核对这张照片。',
     'de': 'Danke für das Foto der Seriennummer. Wir prüfen es zusammen mit dem von Ihnen beschriebenen Problem.',

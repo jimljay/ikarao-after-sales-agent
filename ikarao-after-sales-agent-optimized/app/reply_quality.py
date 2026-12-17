@@ -6,7 +6,7 @@ from app.email_parser import strip_quoted_reply
 
 LANGUAGES = {'auto': '跟随客户语言', 'de': '德语', 'en': '英语', 'fr': '法语',
              'es': '西班牙语', 'it': '意大利语', 'pt': '葡萄牙语', 'nl': '荷兰语',
-             'zh': '中文', 'ja': '日语', 'ko': '韩语'}
+             'zh': '中文', 'ja': '日语', 'ko': '韩语', 'ru': '俄语'}
 
 
 def reply_text(body: str) -> str:
@@ -55,6 +55,7 @@ def customer_text(turns: list[dict]) -> str:
 
 
 THANKS_REPLIES={
+    'ru':'Пожалуйста! Рады, что смогли вам помочь.',
     'en':"You're very welcome! We're glad we could help.",
     'de':'Sehr gerne! Wir freuen uns, dass wir helfen konnten.',
     'fr':'Avec plaisir ! Nous sommes heureux d’avoir pu vous aider.',
@@ -72,7 +73,7 @@ def thanks_only(text):
     value=reply_text(text).strip().lstrip('¡').strip()
     if len(value)>200 or '?' in value or '？' in value:return False
     if re.search(r'(?i)\b(?:but|however|still|broken|refund|replacement|cancel|problem|question|help|cannot|can.t)\b|但是|不过|仍然|退款|换机|坏了',value):return False
-    return bool(re.fullmatch(r"(?is)\s*(?:(?:hi|hello|great|perfect|awesome|okay|ok|yes)[!, .]*)?(?:thanks(?:\s+(?:so|very)\s+much|\s+a\s+lot)?|thank\s+you(?:\s+(?:so|very)\s+much)?|danke(?:\s+schön)?|vielen\s+dank|merci(?:\s+beaucoup)?|gracias|grazie|obrigad[oa]|bedankt|dank(?:jewel| je(?: wel)?| u(?: wel)?)|谢谢(?:您|你)?|多谢|ありがとうございます|감사합니다)[!.！。 ,]*(?:(?:it\s+works(?:\s+(?:now|perfectly|great))?|all\s+(?:good|fixed)|that\s+worked|much\s+appreciated)[!. ]*)?",value))
+    return bool(re.fullmatch(r"(?is)\s*(?:(?:hi|hello|great|perfect|awesome|okay|ok|yes)[!, .]*)?(?:thanks(?:\s+(?:so|very)\s+much|\s+a\s+lot)?|thank\s+you(?:\s+(?:so|very)\s+much)?|danke(?:\s+schön)?|vielen\s+dank|merci(?:\s+beaucoup)?|gracias|grazie|obrigad[oa]|bedankt|dank(?:jewel| je(?: wel)?| u(?: wel)?)|谢谢(?:您|你)?|多谢|спасибо(?: большое)?|большое спасибо|благодарю|ありがとうございます|감사합니다)[!.！。 ,]*(?:(?:it\s+works(?:\s+(?:now|perfectly|great))?|all\s+(?:good|fixed)|that\s+worked|much\s+appreciated)[!. ]*)?",value))
 
 
 def draft_readiness_error(body: str, language: str = 'en') -> str:
