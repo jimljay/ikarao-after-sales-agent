@@ -149,6 +149,16 @@
       "location_or_url": "conversation://145a13f9-dfd5-4b7a-996f-4ff77c079e2b",
       "ingest_status": "ingested_in_review",
       "description": "基于 2,164 线程（去噪后 1,377 真实客户线程）及 Neon × Astra Ultra 118 例主机供电逐封核查，提炼跨机型/跨批次供电边界、Wi-Fi 双频/YouTube 排障、单麦直补止损与 25MB 视频上传替代规范（已剥离供应链实验与非客服策略）。"
+    },
+    {
+      "source_id": "production-social-inbox-815",
+      "name": "生产环境 Facebook Messenger (377) 与 Instagram DM (438) 共 815 会话 / 8,325 条消息脱敏分析",
+      "category": "internal_verified_sop",
+      "trust_level": "verified_internal",
+      "default_gate_tier": "yellow",
+      "location_or_url": "ikarao-agent-data/operations.db (read-only aggregated stats) + app/social_inbox.py",
+      "ingest_status": "ingested_in_review",
+      "description": "基于 815 个真实 FB/IG 私信会话的分布统计、连发行为、跨渠道催单、合规反例及短句情绪特征提炼（全量脱敏，零原始会话落盘）。"
     }
   ]
 }

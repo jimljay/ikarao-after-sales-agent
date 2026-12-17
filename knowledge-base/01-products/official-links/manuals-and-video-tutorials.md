@@ -8,8 +8,8 @@ channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
-source_ref: ["raw-sources/official-pages/support-contact.json", "raw-sources/official-pages/support-device-info.json", "raw-sources/official-pages/support-faqs.json", "raw-sources/official-pages/support-guided-help.json", "raw-sources/official-pages/support-manuals.json", "raw-sources/official-pages/support-policy.json", "raw-sources/official-pages/support-product.json", "raw-sources/official-pages/support-progress.json", "raw-sources/official-pages/support-repair.json", "raw-sources/official-pages/support-track-order.json", "raw-sources/official-pages/support-video-guide.json", "raw-sources/official-pages/support.json", "raw-sources/official-pages/videos.json", "raw-sources/official-pages/how-to-find-your-karaoke-machine-sn-number.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md", "../ikarao-after-sales-agent-optimized/skills/app-6month-activation/SKILL.md"]
-updated_at: "2026-12-16"
+source_ref: ["raw-sources/extracted-manuals/shell-s3.md", "raw-sources/official-pages/support-contact.json", "raw-sources/official-pages/support-device-info.json", "raw-sources/official-pages/support-faqs.json", "raw-sources/official-pages/support-guided-help.json", "raw-sources/official-pages/support-manuals.json", "raw-sources/official-pages/support-policy.json", "raw-sources/official-pages/support-product.json", "raw-sources/official-pages/support-progress.json", "raw-sources/official-pages/support-repair.json", "raw-sources/official-pages/support-track-order.json", "raw-sources/official-pages/support-video-guide.json", "raw-sources/official-pages/support.json", "raw-sources/official-pages/videos.json", "raw-sources/official-pages/how-to-find-your-karaoke-machine-sn-number.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md", "../ikarao-after-sales-agent-optimized/skills/app-6month-activation/SKILL.md"]
+updated_at: "2026-12-17"
 ---
 
 # 官方说明书、Support v4 与视频教程
@@ -20,6 +20,7 @@ updated_at: "2026-12-16"
 - [Instruction Manual of Break X2.pdf](https://cdn.shopify.com/s/files/1/0797/9588/0247/files/Instruction_Manual_of_Break_X2.pdf?v=1730254877)
 - [ikarao-support-shell-s1-user-manual-en.pdf](https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-shell-s1-user-manual-en.pdf?v=37272644241080811141789096342)
 - [ikarao-support-shell-s2-user-manual-en.pdf](https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-shell-s2-user-manual-en.pdf?v=146622078922119645691789096341)
+- [Shell S3 官方说明书（PDF，18 页）](https://cdn.shopify.com/s/files/1/0797/9588/0247/files/1035_Shell_S3_-_-1024X600_-_2024.03.24.pdf?v=1787962489)
 - [ikarao-support-micbox-pro-user-manual-en.pdf](https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-micbox-pro-user-manual-en.pdf?v=21750722307773313001789096340)
 - [ikarao-support-sparkle-quick-start-guide-en.pdf](https://www.ikarao.com/cdn/shop/t/42/assets/ikarao-support-sparkle-quick-start-guide-en.pdf?v=157150396770621454221789096345)
 

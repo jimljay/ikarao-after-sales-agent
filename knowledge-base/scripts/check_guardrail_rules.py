@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+EXPECTED_CASES = 37
 RULES = ROOT / "05-evidence-and-safety/guardrail-rules"
 
 
@@ -70,8 +71,8 @@ def build():
 def main():
     classify = build()
     cases = json.loads((ROOT / "evals/emotion_guardrail_cases.json").read_text())
-    if len(cases) != 32 or len({item["id"] for item in cases}) != 32:
-        raise ValueError("expected 32 distinct cases")
+    if len(cases) != EXPECTED_CASES or len({item["id"] for item in cases}) != EXPECTED_CASES:
+        raise ValueError(f"expected {EXPECTED_CASES} distinct cases")
     passed = 0
     for item in cases:
         expected = item["active_fire"], sorted(item["risks"]), item["emotion"]

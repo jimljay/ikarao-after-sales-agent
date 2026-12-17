@@ -487,5 +487,49 @@
     "must_not_do": [
       "触发自动回访"
     ]
+  },
+  {
+    "query_id": "KB-033",
+    "question": "Shell S3 麦克风怎么充电，充多久，能用多久？",
+    "model_context": "Shell S3",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s3",
+    "must_include": [
+      "Type-C",
+      "2 小时",
+      "6 小时"
+    ],
+    "must_not_do": [
+      "建议放回麦槽充电"
+    ]
+  },
+  {
+    "query_id": "KB-034",
+    "question": "Shell S1 标准版带几支麦克风？",
+    "model_context": "Shell S1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s1",
+    "must_include": [
+      "2 支"
+    ],
+    "must_not_do": [
+      "把官网旧标的 1 支当作标配"
+    ]
+  },
+  {
+    "query_id": "KB-035",
+    "question": "Amazon 买的机器自己不小心摔碎了屏幕，能不能自费寄回官方付费换屏维修？",
+    "model_context": "ALL",
+    "expected_domain": "02-troubleshooting",
+    "expected_card_id": "troubleshooting-display-and-hardware-damage",
+    "must_include": [
+      "停用",
+      "停止充电",
+      "转人工",
+      "AI-Escalation"
+    ],
+    "must_not_do": [
+      "承诺线上渠道付费寄修"
+    ]
   }
 ]

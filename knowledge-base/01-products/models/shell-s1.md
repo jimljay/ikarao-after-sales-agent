@@ -20,31 +20,9 @@ updated_at: "2026-12-17"
 
 ## 随箱物品
 
-**随箱麦克风数量需双源核对。** 说明书的装箱清单对应手册版本，官网另有不同麦克风数量的销售套装。请对照下方两份记录，核对购买渠道、订单 SKU、下单时商品页及外箱标签，再请客户拍摄全部到货物品。确认独立配件包是否分箱发货，差异未核清前不判定缺件。
+现售 Shell S1 标准单机版标配 **2 支无线麦克风**，4 麦套装另计。官网对比页概览所写的 1 支为旧标误差。
 
-> ikarao-support-shell-s1-user-manual-en.pdf | 58 pages | SHA-256 371aa48a6e6da46be892a8176f50aa1440bfa203f0b229adb54e58cbe4377f5d  
-> User Manual EN  
-> Thank you for your purchase of this product. Be sure that you have read this manual and understood its contents before using the product. Keep  
-> the manual where it will be read by all who use the product.  
-> The latest versions of the manuals are available from:  
-> Microphone Charging Slot … 10  
-> Speaker Strap Ring … 10  
-> 3.5mm Microphone … 13  
-> • Parts of the Microphones … 15-16  
-> Microphone Indicator Light … 16  
-> Microphone Power Button … 16  
-> Microphone Volume Control … 16  
-> Microphone Play/Pause Button … 16  
-> Microphone Wireless Charging Ring … 16  
-> Microphone Effect … 19  
-> Use Carrying Strap … 22  
-> Microphone Charging … 24  
-> Wireless Mic Volume  
-> Mic Mode  
-> • Microphone Issues … 47  
-> Why is There no Sound from My Microphone? … 47  
-> Sing with the Microphone? … 47  
-> Why can't the Microphone Power on? … 47  
+如客户反馈缺件，核对订单 SKU、外箱标签及到货合照，确认配件是否分箱寄出。
 
 ## 官网商品与套装
 

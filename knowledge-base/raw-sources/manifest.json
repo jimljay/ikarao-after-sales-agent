@@ -72,6 +72,18 @@
       "extracted_markdown": "raw-sources/extracted-manuals/sparkle-k1-qsg.md",
       "markdown_sha256": "a1e6be5b5aa264dee079c162b8e7b6d24f5e5b64c90930d7f0b267f8072931b9",
       "markdown_bytes": 2518
+    },
+    {
+      "path": "raw-sources/pdfs/1035_Shell_S3_-_-1024X600_-_2024.03.24.pdf",
+      "bytes": 1421196,
+      "sha256": "2e8c54e355c524385f137e2b1a35c2a2028bbb7670350c57f2b5ad8e546a8598",
+      "fetched_at": "2026-12-17",
+      "filename": "1035_Shell_S3_-_-1024X600_-_2024.03.24.pdf",
+      "url": "https://cdn.shopify.com/s/files/1/0797/9588/0247/files/1035_Shell_S3_-_-1024X600_-_2024.03.24.pdf?v=1787962489",
+      "pages": 18,
+      "extracted_markdown": "raw-sources/extracted-manuals/shell-s3.md",
+      "markdown_sha256": "5018bb6d2dfb29475a2e3560cc2241925f3d5fa262a6066f44e02dc0e1ca408e",
+      "markdown_bytes": 5119
     }
   ],
   "official_pages": [

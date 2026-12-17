@@ -4,15 +4,18 @@
   "_E3_PATTERNS": [
     "(?i)\\b(?:credit card disputes?|disputes? with (?:my |the )?(?:bank|credit card(?: company| issuer)?)|chargebacks?|(?:file (?:an? )?(?:official )?|official )complaints?|better business bureau|bbb|lawsuits?|lawyer|attorney(?!\\s+at\\s+law)|legal action|small claims|ftc|(?:(?:leave|post|write|give|submit|add|left|posted|wrote|gave|submitted|change|update|remove|delete)\\s+(?:(?:this|it|you)\\s+)?(?:(?:a|the|my|our)\\s+)?(?:(?:1|one)[- ]?star(?:\\s+(?:reviews?|ratings?))?|(?:negative|bad|worst)\\s+(?:reviews?|ratings?))|(?<!saw )(?<!read )(?<!noticed )(?<!heard )(?<!about )(?:my|our)\\s+(?:(?:1|one)[- ]?star|negative|bad|worst)\\s+(?:reviews?|ratings?)))\\b|(?m:^)[ \\t]*(?:(?:re|fwd):[ \\t]*)?(?:1|one)[- ]?star\\s+(?:reviews?|ratings?)\\b",
     "(?i)\\b(?:scam|rip[- ]?off|(?:you|this company) (?:are|is) (?:a )?fraud)\\b",
-    "(?i)\\b(?:shit show|what a joke|complete joke|totally (?:a )?shame|very unprofessional|lost (?:all )?trust|terrible|horrible|worst (?:product|experience|service))\\b"
+    "(?i)\\b(?:shit show|what a joke|complete joke|totally (?:a )?shame|very unprofessional|lost (?:all )?trust|terrible(?![.!]?\\s+we(?:['’]re| are) not pros\\b)|(?:garbage|trash) product|horrible|worst (?:product|experience|service))\\b"
   ],
   "FRUSTRATION": [
     "(?i)\\b(?:frustrat(?:ed|ing|ion)|disappoint(?:ed|ing|ment)|still waiting|embarrassed|discouraging|no (?:response|reply)|unacceptable|(?:following up|checking in|writing|contacting you) again)\\b",
-    "(?i)\\b(?:for the record\\b[\\s\\S]{0,200}?\\bsequence of events|timeline of my emails|take issue with the position)\\b"
+    "(?i)\\b(?:for the record\\b[\\s\\S]{0,200}?\\bsequence of events|timeline of my emails|take issue with the position)\\b",
+    "(?i)\\b(?:leave me on read|left (?:me )?on read|does anyone actually work at|even tried the email[\\s\\S]{0,200}?no reply)\\b",
+    "(?i)\\bruining (?:our|my) party\\b"
   ],
   "FOLLOW_UP": [
     "(?i)\\b(?:follow(?:ing)? up|checking in|any (?:news|updates?)|still waiting|no (?:response|reply)|haven['’]t heard back|replacement[^.!?\\n]{0,45}(?:not (?:arrived|received|shipped)|never arrived|still missing))\\b",
-    "(?i)\\b(?:for the record\\b[\\s\\S]{0,200}?\\bsequence of events|timeline of my emails|take issue with the position)\\b"
+    "(?i)\\b(?:for the record\\b[\\s\\S]{0,200}?\\bsequence of events|timeline of my emails|take issue with the position)\\b",
+    "(?i)\\b(?:leave me on read|left (?:me )?on read|does anyone actually work at|even tried the email[\\s\\S]{0,200}?no reply)\\b"
   ],
   "REPEATED_TROUBLE": [
     "(?i)\\b(?:(?:emailed|contacted|messaged|wrote|asked|called|tried|restarted|reset|chatted|submitted|followed up|waited)[^.!?\\n]{0,30}\\b(?:twice|(?:multiple|several|many|two|three|four|five|\\d+) times)|(?:second|third|fourth|fifth) (?:time|email|attempt) (?:i(?:['’]ve| am)? )?(?:reaching|contacting|writing|trying|asking|emailed|called)|multiple (?:emails|attempts)|tried (?:everything|all (?:the|your) steps)|(?:no|without) (?:response|reply) (?:for|after) (?:several|\\d+) (?:days?|weeks?))\\b"

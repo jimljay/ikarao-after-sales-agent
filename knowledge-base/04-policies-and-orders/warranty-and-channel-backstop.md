@@ -9,7 +9,7 @@ regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
 source_ref: ["../ikarao-after-sales-agent-optimized/rules/case_sop.json","../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md","raw-sources/official-pages/support-policy.json","raw-sources/official-pages/faqs.json","raw-sources/official-pages/warranty-extension.json"]
-updated_at: "2026-12-16"
+updated_at: "2026-12-17"
 ---
 
 # 有限保修、渠道兜底与配件维修
@@ -37,4 +37,14 @@ updated_at: "2026-12-16"
 
 ## 06.4 寄修或换机进度
 
-按退件单号 → 承运商签收 → 仓库入库 → 维修决定 → 换新订单 → 出库运单核查。首个未知节点交人工，要求取回原机时另查其去向。核实交付和原故障恢复后结案。
+仅针对已获批准的售后工单，按退件单号 → 承运商签收 → 仓库入库 → 维修决定 → 换新订单 → 出库运单核查。首个未知节点交人工，要求取回原机时另查其去向。核实交付和原故障恢复后结案。
+
+## 购买渠道与损坏处理
+
+- **线上购买**（Amazon、官网独立站、Walmart 等所有线上渠道）均不提供付费寄修、付费换件或付费换屏服务。客服不得向线上客户提及、暗示或承诺可付费寄回维修、换件或换屏。
+- **线下实体门店购买**可收集门店名称、购买日期和购买凭证，协助联系对应线下门店处理。
+- 保外损坏或外力摔碎屏幕等非保修损坏，先提示停用并停止充电，转人工（AI-Escalation）核定替代方案。
+
+## 大促降价与保价补差（Price Match / Price Drop）
+
+客服或 AI 仅收齐订单号与购买平台，直接转人工（AI-Escalation）判断是否允许补差。不得自行承诺可补、不可补或具体金额。

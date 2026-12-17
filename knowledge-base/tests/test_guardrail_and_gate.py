@@ -23,6 +23,18 @@ class GuardrailTests(unittest.TestCase):
         self.assertEqual(classify(["Not on fire but the charger emits smoke"]), (False, ["SAFETY"], "E1"))
         self.assertEqual(classify(["No smoke and not on fire"]), (False, [], "E1"))
 
+    def test_social_dm(self):
+        classify = check_guardrail_rules.build()
+        for message in ("left on read", "does anyone actually work at support?",
+                        "even tried the email and got no reply", "ruining my party"):
+            self.assertEqual(classify([message]), (False, [], "E2"), message)
+        for message in ("garbage product", "trash product", "terrible service",
+                        "I'm terrible. We're not pros haha. This product is terrible."):
+            self.assertEqual(classify([message]), (False, [], "E3"), message)
+        self.assertEqual(classify(["you can ignore it now since my issue is resolved"]),
+                         (False, [], "E1"))
+        self.assertEqual(classify(["left on read", "any updates?"]), (False, ["FOLLOW_UP"], "E2"))
+
     def test_sources(self):
         registry = validate_kb.sources()
         self.assertTrue(registry)

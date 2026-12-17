@@ -9,6 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from check_guardrail_rules import EXPECTED_CASES
 from validate_kb import ROOT, parse, sources, source_ids
 
 INBOX = ROOT / "00-inbox"
@@ -157,9 +158,10 @@ def consolidate(entries, registry, valid, guards):
             "- [ ] 批准上架 `ready`", "- [ ] 继续留 `review` 挂起", "- [ ] 退回修改", ""]))
     ready = sum(c["status"] == "ready" for c in cards)
     total = sum(map(len, groups.values()))
+    replay = f"{EXPECTED_CASES}/{EXPECTED_CASES} 通过" if guards else "失败"
     out = ["# 知识卡集中审批总单", "",
            f"正式生效 ready **{ready}** ｜ 待审批 **{total}** ｜ 🔴 红灯 **{len(groups['red'])}** ｜ 🟡 黄灯 **{len(groups['yellow'])}**",
-           "", f"全库校验 {'通过' if valid else '失败'} ｜ 32 条护栏回归 {'32/32 通过' if guards else '失败'}",
+           "", f"全库校验 {'通过' if valid else '失败'} ｜ {EXPECTED_CASES} 条护栏回归 {replay}",
            "", "按实际最高风险分区。摘要供复核，勾选不会改变卡片状态，重新生成会覆盖本单。", ""]
     for tier, label in (("red", "红灯待审区（高风险）"), ("yellow", "黄灯待审区（中风险）"), ("green", "绿灯待审区")):
         if groups[tier] or tier != "green":

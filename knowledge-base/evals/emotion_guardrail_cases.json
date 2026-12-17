@@ -337,5 +337,50 @@
     "risks": [],
     "emotion": "E1",
     "active_fire": false
+  },
+  {
+    "id": 33,
+    "turns": [
+      "Please don't leave me on read."
+    ],
+    "risks": [],
+    "emotion": "E2",
+    "active_fire": false
+  },
+  {
+    "id": 34,
+    "turns": [
+      "Does anyone actually work at the support centre... still no reply"
+    ],
+    "risks": [],
+    "emotion": "E2",
+    "active_fire": false
+  },
+  {
+    "id": 35,
+    "turns": [
+      "Karafun keeps crashing, ruining our party! incredibly frustrated!"
+    ],
+    "risks": [],
+    "emotion": "E2",
+    "active_fire": false
+  },
+  {
+    "id": 36,
+    "turns": [
+      "I do! But I'm terrible. We're not pros haha"
+    ],
+    "risks": [],
+    "emotion": "E1",
+    "active_fire": false
+  },
+  {
+    "id": 37,
+    "turns": [
+      "HI!! Have u seen all the videos... your products are a hit!!"
+    ],
+    "risks": [],
+    "emotion": "E1",
+    "active_fire": false
   }
 ]
