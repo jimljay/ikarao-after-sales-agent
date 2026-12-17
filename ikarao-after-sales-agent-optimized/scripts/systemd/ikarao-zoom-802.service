@@ -1,0 +1,16 @@
+[Unit]
+Description=Reconcile authorized Zoom Phone 802 inbound recording metadata
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+StandardInput=file:/opt/ikarao-zoom-802/sync_zoom_recordings.py
+ExecStart=/usr/bin/flock -s -n -E 75 /run/lock/ikarao-maintenance.lock /usr/bin/docker exec -i -w /app ikarao-agent /usr/bin/timeout -k 5s 185s python -B -
+SuccessExitStatus=75
+TimeoutStartSec=4min
+UMask=0077
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full
+PrivateTmp=true

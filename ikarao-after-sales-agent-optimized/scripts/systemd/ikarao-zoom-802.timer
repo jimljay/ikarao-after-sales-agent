@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Zoom Phone 802 inbound recordings every two minutes
+
+[Timer]
+OnCalendar=*-*-* *:0/2:00
+AccuracySec=5s
+Persistent=true
+Unit=ikarao-zoom-802.service
+
+[Install]
+WantedBy=timers.target
