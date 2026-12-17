@@ -7,9 +7,9 @@ hardware_rev: "ALL"
 channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
-status: "review"
-gate_tier: "yellow"
-approved_by: "pending"
+status: "ready"
+gate_tier: "red"
+approved_by: "human"
 source_id: ["internal-skills-production", "historical-sep-nov-return-audit-1377"]
 source_ref: ["../ikarao-after-sales-agent-optimized/docs/followup_5day_tiered_design.md"]
 updated_at: "2026-12-17"

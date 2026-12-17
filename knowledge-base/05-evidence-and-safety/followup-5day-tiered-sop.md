@@ -7,9 +7,9 @@ hardware_rev: "ALL"
 channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
-status: "review"
+status: "ready"
 gate_tier: "red"
-approved_by: "pending"
+approved_by: "human"
 source_id: ["internal-brand-guardrails", "internal-skills-production"]
 source_ref: ["../ikarao-after-sales-agent-optimized/docs/followup_5day_tiered_design.md"]
 updated_at: "2026-12-17"

@@ -7,9 +7,9 @@ hardware_rev: "ALL"
 channels: ["official_site"]
 regions: ["US", "CA"]
 turn_stage: "manual_escalation"
-status: "review"
+status: "ready"
 gate_tier: "red"
-approved_by: "pending"
+approved_by: "human"
 source_id: ["official-site-policies"]
 source_ref: ["raw-sources/official-pages/return-exchange-policy.json", "raw-sources/official-pages/shipping-policy.json", "raw-sources/official-pages/support-policy.json"]
 updated_at: "2026-12-17"

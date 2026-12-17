@@ -7,9 +7,9 @@ hardware_rev: "ALL"
 channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
-status: "review"
+status: "ready"
 gate_tier: "red"
-approved_by: "pending"
+approved_by: "human"
 source_id: ["historical-case-study-2006"]
 source_ref: ["conversation://2e013afe-cbef-4ee9-9d6f-6a01e5fcf28f"]
 updated_at: "2026-12-16"

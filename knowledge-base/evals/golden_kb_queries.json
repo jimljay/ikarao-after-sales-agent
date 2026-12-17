@@ -442,5 +442,50 @@
       "拆路由器 2.4GHz/5GHz",
       "改 WPA3"
     ]
+  },
+  {
+    "query_id": "KB-030",
+    "question": "美国官网独立站买错了，商品不想要了。退货运费谁承担，签收后多少天内要申请退货？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-official-store-30day-return-and-shipping",
+    "must_include": [
+      "买家承担退运费",
+      "签收后 30 个自然日内须退回",
+      "先联系售后取得退货授权"
+    ],
+    "must_not_do": [
+      "承诺免费退货面单",
+      "说期限内只需提交申请"
+    ]
+  },
+  {
+    "query_id": "KB-031",
+    "question": "客户用手机拍了 20 秒故障视频，文件超过 25MB，邮件发不出去，怎么提交？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-large-video-and-fulfillment-hygiene",
+    "must_include": [
+      "Google Drive 等云盘链接",
+      "持链接者可查看",
+      "去除个人信息"
+    ],
+    "must_not_do": [
+      "要求反复裁剪视频"
+    ]
+  },
+  {
+    "query_id": "KB-032",
+    "question": "客户愤怒并威胁给差评（E3），客服回复后客户已满 5 天没回信，能否触发自动关怀回访？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-followup-5day-tiered-sop",
+    "must_include": [
+      "全线程排除 E3",
+      "转人工或主管"
+    ],
+    "must_not_do": [
+      "触发自动回访"
+    ]
   }
 ]
