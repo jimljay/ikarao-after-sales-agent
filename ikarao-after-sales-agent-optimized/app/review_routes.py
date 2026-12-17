@@ -667,7 +667,7 @@ async def workbench_automation():
 
 class AutoDraftConsent(BaseModel):
     confirmed: Literal[True]
-    reply_language: Literal['auto','en','de','fr','es','it','pt','nl','zh','ja','ko'] = 'auto'
+    reply_language: Literal['auto','en','de','fr','es','it','pt','nl','zh','ja','ko', 'ru'] = 'auto'
 
 
 @api.post('/automation/initialize', dependencies=[Depends(administrator)])
@@ -789,7 +789,7 @@ async def edit(draft_id: str, payload: Edit, request: Request):
 
 class Rewrite(BaseModel):
     revision: str = Field(pattern=r'^[a-f0-9]{64}$')
-    reply_language: Literal['auto', 'de', 'en', 'fr', 'es', 'it', 'pt', 'nl', 'zh', 'ja', 'ko'] = 'auto'
+    reply_language: Literal['auto', 'de', 'en', 'fr', 'es', 'it', 'pt', 'nl', 'zh', 'ja', 'ko', 'ru'] = 'auto'
     confirmed: Literal[True]
 
 

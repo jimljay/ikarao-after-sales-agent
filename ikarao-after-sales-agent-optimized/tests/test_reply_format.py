@@ -52,7 +52,7 @@ class ReplyFormat(unittest.TestCase):
 
     def test_short_replies_in_all_supported_languages(self):
         greetings = dict(en='Hello,', zh='您好！', de='Guten Tag,', nl='Hallo,', fr='Bonjour,',
-                         es='Hola,', pt='Olá,', it='Buongiorno,', ja='こんにちは。', ko='안녕하세요.')
+                         es='Hola,', pt='Olá,', it='Buongiorno,', ja='こんにちは。', ko='안녕하세요.', ru='Здравствуйте!')
         for language, body in THANKS_REPLIES.items():
             with self.subTest(language=language):
                 formatted = format_reply(body,{},language)

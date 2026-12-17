@@ -1,5 +1,35 @@
 """Check that replies about unread files rely on available evidence."""
 import json
+import re
+from pathlib import Path
+
+
+def promised_video(context, turn, authored):
+    """A promised recording is separate from any files in earlier turns."""
+    if not re.search(r"\b(?:пришлю|отправлю|направлю|вышлю|запишу|will (?:also )?(?:send|share|record)|(?:i|we)[’']ll (?:also )?(?:send|share))\b[^.!?。！？\n]{0,90}\b(?:видео\w*|запись|video|recording)\b", authored, re.I):
+        return False
+    mid = turn.get('id')
+    files = list(turn.get('attachments') or [])
+    files.extend(item for key in ('attachments', 'attachment_readings') for item in context.get(key, [])
+                 if mid and item.get('message_id') == mid)
+    for item in files:
+        if not isinstance(item, dict):
+            continue
+        if ((item.get('mime_type') or item.get('mimeType') or '').startswith('video/')
+                or Path(item.get('filename') or '').suffix.lower() in {'.mov', '.mp4', '.avi', '.mkv', '.webm', '.m4v'}):
+            return False
+    return True
+
+
+def claims_video_received(reply):
+    # Do not turn "we haven't received the video" or "when we receive the video"
+    # into a positive assertion merely because the same verbs are present.
+    positive = re.sub(r"(?i)\b(?:not yet|not|never|haven't|haven’t|не|не были)\s+(?:yet\s+)?(?:received|reviewed|получили|посмотрели|просмотрели)\b", '', reply)
+    return bool(re.search(
+        r"\b(?:for (?:sending|sharing|attaching)|(?:received|reviewed|watched|saw))\s+(?:(?:us|the|your|a)\s+){0,3}(?:video|recording)\b"
+        r"|\b(?:спасибо|благодарим)\s+(?:вам\s+)?за\s+(?:присланн\w*\s+|отправленн\w*\s+)?(?:видео\w*|запись)\b"
+        r"|\b(?:получили|посмотрели|просмотрели|прислали|отправили)\s+(?:(?:нам|мы|ваш[уе]?|это)\s+){0,3}видео\w*", positive, re.I))
+
 
 ACKNOWLEDGEMENTS = {
     'en': 'Thank you for sending the attachment. Could you describe what happens when you use the device and what you expected instead?',
@@ -11,6 +41,7 @@ ACKNOWLEDGEMENTS = {
     'pt': 'Obrigado pelo anexo. Poderia descrever o que acontece ao usar o aparelho e o que esperava?',
     'nl': 'Bedankt voor de bijlage. Kunt u beschrijven wat er bij gebruik van het apparaat gebeurt en wat u verwachtte?',
     'ja': '添付ファイルをお送りいただきありがとうございます。機器を操作した際の状況と、期待されていた動作を教えていただけますか。',
+    'ru': 'Спасибо за вложение. Подскажите, пожалуйста, что происходит при использовании устройства и какого результата вы ожидали?',
     'ko': '첨부 파일을 보내 주셔서 감사합니다. 기기를 사용할 때 어떤 일이 발생하며 어떤 동작을 기대하셨는지 알려 주시겠어요?',
 }
 

@@ -71,7 +71,8 @@ class Routing(unittest.TestCase):
 
     def test_localized_templates_and_fixed_signature(self):
         for templates in (THANKS_REPLIES, SERIAL_PHOTO_ACK, HOLDING_REPLIES, SAFETY_HOLDING_REPLIES, ACKNOWLEDGEMENTS):
-            self.assertEqual(len(templates),10)
+            from app.reply_quality import LANGUAGES
+            self.assertEqual(set(templates), set(LANGUAGES) - {'auto'})
             for code,text in templates.items():
                 with self.subTest(code=code,text=text):
                     self.assertFalse(mismatched_generated_language(text+FOOTER,code))

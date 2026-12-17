@@ -447,5 +447,6 @@ RETURN_HOLD = {
  'pt':"Aguarde antes de embalar, mover ou entregar o aparelho. Devido ao problema de segurança relatado, precisamos verificar o método de devolução, a etiqueta pré-paga e a transportadora antes de confirmar o local de entrega.",
  'nl':"Wacht alstublieft met het inpakken, verplaatsen of afgeven van het apparaat. Vanwege het eerdere veiligheidsprobleem moeten we eerst de veilige retourmethode, het retourlabel en de vervoerder controleren voordat we het afgiftepunt kunnen bevestigen.",
  'ja':"梱包や移動、店舗への持ち込みはお待ちください。以前に安全上の問題が報告されているため、安全な返送方法と返送ラベル、指定の配送業者を確認してから持ち込み先をご案内します。",
+ 'ru':'Пожалуйста, пока не упаковывайте, не переносите и не отправляйте устройство. С учётом ранее описанной опасности нам нужно сначала уточнить безопасный порядок возврата и перевозчика.',
  'ko':"제품을 포장하거나 이동하거나 접수처에 가져가기 전에 기다려 주세요. 이전에 보고된 안전 문제로 인해 안전한 반송 방법과 반송 라벨 및 지정 운송업체를 먼저 확인해야 합니다.",
 }

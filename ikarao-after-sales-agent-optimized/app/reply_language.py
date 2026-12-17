@@ -1,4 +1,4 @@
-"""Offline language evidence for the ten workbench languages.
+"""Offline language evidence for the supported workbench languages.
 
 Only authored prose is scored. No network, training data, thread storage or
 writes. Individual shared words (e.g. "die", "de", "en") cannot win a vote.
@@ -35,7 +35,7 @@ _SHORT = {'thank you':'en','yes':'en','no':'en','hello':'en','cancel order':'en'
           'goedemorgen':'nl','graag gedaan':'nl','merci beaucoup':'fr','muchas gracias':'es',
           'sehr gerne':'de','avec plaisir':'fr','you re welcome':'en','ja danke':'de'}
 _NOISE = re.compile(r"(?i)https?://\S+|\S+@\S+|\b(?:ikarao|break|shell|micbox|karafun|youtube|spotify|google play|app store|android|bluetooth|wi-?fi|hdmi|usb|amazon|shopify|paypal|ios|iphone|ipad|karaoke|mic mode|echo tab|smart tv|[a-z]*\d[\w-]*)\b")
-_SIGNATURE = re.compile(r'(?im)^[ \t]*(?:met vriendelijke groet(?:en)?|vriendelijke groet(?:en)?|mit freundlichen grüßen|cordialement|saludos(?: cordiales)?|cordiali saluti|atenciosamente|best regards|kind regards|regards|sincerely|sent from my [^\n]*|verzonden vanaf [^\n]*|get outlook for [^\n]*)[!, .]*$')
+_SIGNATURE = re.compile(r'(?im)^[ \t]*(?:met vriendelijke groet(?:en)?|vriendelijke groet(?:en)?|mit freundlichen grüßen|cordialement|saludos(?: cordiales)?|cordiali saluti|atenciosamente|с уважением|отправлено с моего [^\n]*|best regards|kind regards|regards|sincerely|sent from my [^\n]*|verzonden vanaf [^\n]*|get outlook for [^\n]*)[!, .]*$')
 _HISTORY = re.compile(r'(?im)^[ \t]*(?:Op [^\n]{1,260}(?:\n[^\n]{0,200})?(?:schreef\b[^\n]{0,200}|het volgende geschreven)\s*:|Van:[^\n]+\n\s*(?:Verzonden|Datum):|[- ]{2,}(?:oorspronkelijk bericht|ursprüngliche nachricht|message d.origine|mensaje original|messaggio originale|mensagem original)[ -]{2,}|you received a new message from your online store.s contact form\s*$)')
 # Require a full date plus attribution. A date in a customer's account of a
 # fault or an undated label with a colon is not a history boundary.
@@ -48,8 +48,15 @@ _DATED_HISTORY = re.compile(
 )
 
 
+_RUSSIAN_HISTORY = re.compile(
+    r"(?im)^[ \t]*(?:[- ]{2,}(?:исходное|пересылаемое) сообщение[- ]*|"
+    r"от:[^\n]+\n[ \t]*(?:отправлено|дата):|"
+    r"(?=[^\n]{0,230}(?:@|\d{1,2}[./]\d{1,2}|\d{4}))[^\n]{1,250}(?:писал(?:а|и)?|написал(?:а|и)?)[ \t]*:)")
+
+
 def without_history(text):
     text = (text or '').replace('\r\n','\n')
+    text = _RUSSIAN_HISTORY.split(text, 1)[0]
     return _DATED_HISTORY.split(_HISTORY.split(text, 1)[0], 1)[0]
 
 
@@ -58,7 +65,8 @@ _SENTENCES = re.compile(r'[.!?。！？\n]+')
 
 
 def prose(value):
-    return _NOISE.sub(' ', unicodedata.normalize('NFKC', value or '')).strip()
+    value = re.sub(r'(?i)\b[^\s/<>]+\.(?:jpe?g|png|gif|webp|pdf|mp4|mov|heic)\b', ' ', value or '')
+    return _NOISE.sub(' ', unicodedata.normalize('NFKC', value)).strip()
 
 
 def latin_vote(text):
@@ -79,8 +87,30 @@ def latin_vote(text):
     return ''
 
 
+_RUSSIAN_WORDS = frozenset(
+    "я мы вы вам ваш вы мне моё мой это что как когда куда можно пожалуйста спасибо здравствуйте "
+    "привет добрый день вечер нет да ещё сейчас опять всегда иногда для если или уже при но "
+    "не на по во из от за с её и в у он она они проблема работает работаете включается "
+    "экран пустой пустая список страница исполнителя песни каталог перезагрузка серийный заказ номер видео звук приложение микрофон".split())
+_RUSSIAN_SHORT = {'да', 'нет', 'хорошо', 'спасибо', 'здравствуйте', 'пожалуйста', 'привет'}
+
+
+def russian_prose(text):
+    words = re.findall(r"[а-яё]+", text.casefold())
+    if not words or re.search("[іїєґўђјљњћџ]", text, re.I):
+        return False
+    if any(word in _RUSSIAN_SHORT for word in words):
+        return True
+    if re.search(r"\b(?:сломал(?:ся|ась|ось)|перезагру[жз]\w*|подскажите|включается|наушники|неисправ\w*|заряжается)\b", text, re.I):
+        return True
+    evidence = set(words) & _RUSSIAN_WORDS
+    return bool(evidence and (len(evidence) >= 2 or len(words) >= 3 or words[0] in _RUSSIAN_SHORT))
+
+
 def identify(text):
     text = prose(text)
+    if russian_prose(text) and len(re.findall(r'[а-яё]', text, re.I)) >= len(re.findall(r'[a-z]', text, re.I)):
+        return 'ru'
     if re.search('[ぁ-ヿ]', text):
         return 'ja'
     if re.search('[가-힣]', text):
@@ -99,7 +129,7 @@ _LANGUAGE_NAMES = {
     'english':'en','chinese':'zh','mandarin':'zh','中文':'zh','英文':'en','英语':'en',
     'dutch':'nl','nederlands':'nl','german':'de','deutsch':'de','french':'fr','français':'fr',
     'spanish':'es','español':'es','italian':'it','italiano':'it','portuguese':'pt','português':'pt',
-    'japanese':'ja','korean':'ko','日语':'ja','韩语':'ko','德语':'de','法语':'fr','西班牙语':'es','荷兰语':'nl',
+    'russian':'ru','русски':'ru','английски':'en','немецки':'de','испански':'es','русском':'ru','俄语':'ru','俄文':'ru','английском':'en','немецком':'de','французском':'fr','испанском':'es','итальянском':'it','japanese':'ja','korean':'ko','日语':'ja','韩语':'ko','德语':'de','法语':'fr','西班牙语':'es','荷兰语':'nl',
 }
 _REQUEST_LANGUAGE = re.compile(
     r"(?i)(?:^|[.!?。！？，,\n]\s*|\b(?:please|kindly|could you|can you|would you)\s+)"
@@ -146,6 +176,10 @@ def customer_language(turns):
         text = re.sub(r'["“«][^"”»\n]{1,100}["”»]', ' ', sample)
         if index == 0:
             requested = {_LANGUAGE_NAMES.get((m[1] or m[2]).casefold()) for m in _REQUEST_LANGUAGE.finditer(text)} - {None}
+            for match in re.finditer(r'(?i)\b(?:ответьте|отвечайте|пишите|напишите)\s+(?:мне\s+)?(?:пожалуйста[, ]+)?(?:на\s+|по-)([а-яё]+)', text):
+                code = _LANGUAGE_NAMES.get(match[1].casefold())
+                if code:
+                    requested.add(code)
             if len(requested)==1:
                 return requested.pop()
         # A greeting in another language is weaker evidence than the request.
@@ -167,7 +201,9 @@ def check_output(body, target):
     text = prose(without_footer(authored, DEFAULT_SIGNOFF))
     if not text:
         return 'uncertain'
-    if re.search(r'[\u0400-\u052f\u0590-\u05ff\u0600-\u06ff\u0900-\u097f]{3,}',text):
+    if target != 'ru' and re.search(r'[\u0400-\u052f]{3,}',text):
+        return 'mismatch' if russian_prose(text) else 'uncertain'
+    if re.search(r'[\u0590-\u05ff\u0600-\u06ff\u0900-\u097f]{3,}',text):
         return 'uncertain'
     if target not in ('ja','zh') and re.search('[一-鿿]',text):
         return 'mismatch'
@@ -175,6 +211,8 @@ def check_output(body, target):
         return 'mismatch'
     if target != 'ko' and re.search('[가-힣]',text):
         return 'mismatch'
+    if target == 'ru' and not russian_prose(text):
+        return 'mismatch' if identify(text) else 'uncertain'
     actual = identify(text)
     if actual and actual != target:
         return 'mismatch'
@@ -186,7 +224,7 @@ def check_output(body, target):
         other = identify(part)
         if other and other != target and not (target == 'ja' and other == 'zh'):
             return 'mismatch'
-        if target in ('ja','ko','zh'):
+        if target in ('ja','ko','zh','ru'):
             latin = re.findall(r'[A-Za-zÀ-ž]+',part)
             if len(latin) >= 3 and latin_vote(' '.join(latin)):
                 return 'mismatch'
