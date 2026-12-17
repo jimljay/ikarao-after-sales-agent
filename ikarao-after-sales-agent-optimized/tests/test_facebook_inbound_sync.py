@@ -64,6 +64,56 @@ class FacebookRecovery(unittest.TestCase):
             self.assertIsNone(sync.run_once())
         self.assertEqual(self.store.get('lease:'+key)['owner'],'')
 
+    def test_bounded_head_keeps_the_full_checkpoint_and_recovers_overflow(self):
+        key = 'facebook-conversations-sync:'+self.page
+        now = self.stamp//1000
+        env = dict(META_PAGE_ID=self.page, META_APP_ID='999', META_GRAPH_VERSION='v27.0')
+        row = self.graph('c/messages', {})['data'][0]
+        def respond(path, params):
+            if path.endswith('subscribed_apps'):
+                return {'data':[{'id':'999'}]}
+            if 'messages.limit' in params.get('fields',''):
+                return {'data':[{'id':'c','messages':{'data':[row]}}]}
+            if path.endswith('/messages'):
+                return {'data':[row,dict(row,id='overflow')]}
+            return self.graph(path, params)
+        self.store._atomic(key, lambda _:({'checkpoint':now-90,'completed_at':now-20},None))
+        with patch.dict(os.environ,env), patch.object(inbox,'db',return_value=self.store), patch.object(sync,'secret',return_value=b'x'), patch.object(sync.httpx,'Client') as client, patch.object(sync.time,'time',return_value=now) as clock:
+            client.return_value.__enter__.return_value.get.side_effect = lambda path,params: self._response(respond(path,params))
+            self.assertEqual(sync.run_once()['inbound_new'],1)
+            self.assertEqual(self.store.get(key)['checkpoint'],now-90)
+            self.assertIsNone(sync.run_once())
+            clock.return_value+=16
+            self.assertEqual(sync.run_once()['matched'],1)
+            self.assertEqual(self.store.get(key)['checkpoint'],now-90)
+            clock.return_value+=120
+            counts=sync.run_once()
+            self.assertEqual((counts['inbound_new'],counts['matched']),(1,1))
+            self.assertEqual(self.store.get(key)['checkpoint'],clock.return_value)
+
+    def test_head_rate_limit_defers_both_scans_without_advancing_checkpoint(self):
+        key='facebook-conversations-sync:'+self.page
+        now=self.stamp//1000
+        self.store._atomic(key,lambda _:({'checkpoint':now-90,'completed_at':now-20},None))
+        env=dict(META_PAGE_ID=self.page,META_APP_ID='999',META_GRAPH_VERSION='v27.0')
+        import httpx
+        response=httpx.Response(429,headers={'Retry-After':'300'},request=httpx.Request('GET','https://fixture.test'))
+        with patch.dict(os.environ,env), patch.object(inbox,'db',return_value=self.store), patch.object(sync,'secret',return_value=b'x'), patch.object(sync.httpx,'Client') as client, patch.object(sync.time,'time',return_value=now) as clock:
+            client.return_value.__enter__.return_value.get.return_value=response
+            with self.assertRaises(httpx.HTTPStatusError):
+                sync.run_once()
+            clock.return_value+=150
+            self.assertIsNone(sync.run_once())
+            self.assertEqual(self.store.get(key)['checkpoint'],now-90)
+            self.assertEqual(self.store.get(key)['retry_at'],now+300)
+
+    @staticmethod
+    def _response(data):
+        from unittest.mock import Mock
+        response = Mock()
+        response.json.return_value=data
+        return response
+
     def test_page_mixed_batches_validate_asset_and_preserve_primary(self):
         def event(mid, recipient):
             return dict(sender={'id':self.peer},recipient={'id':recipient},timestamp=self.stamp,message={'mid':mid})
