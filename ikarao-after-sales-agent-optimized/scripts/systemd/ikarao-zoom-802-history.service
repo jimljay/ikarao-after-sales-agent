@@ -1,0 +1,15 @@
+[Unit]
+Description=Reconcile Zoom Phone 802 personal inbound call history
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -s -n -E 75 /run/lock/ikarao-maintenance.lock /usr/bin/python3 /opt/ikarao-zoom-802/sync_history_host.py
+SuccessExitStatus=75
+TimeoutStartSec=115s
+UMask=0077
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full
+PrivateTmp=true

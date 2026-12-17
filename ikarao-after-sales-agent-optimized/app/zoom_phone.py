@@ -172,5 +172,6 @@ def channel_status(actor):
     require_reviewer(actor)
     records=base_operations().zoom_recordings(*target)
     fields=('key','date_time','caller_number','duration','call_id','audio_ready','transcript_ready')
-    items=[{k:r[k] for k in fields if k in r} for r in records if not r.get('restricted')]
+    from app.zoom_user_history import key, merge
+    items = merge(base_operations().get(key(target)), records, fields)
     return dict(configured=True,status='connected' if items else 'waiting',records=items,last_sync=None)
