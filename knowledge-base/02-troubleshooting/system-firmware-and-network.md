@@ -9,7 +9,7 @@ regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
 source_ref: ["../ikarao-after-sales-agent-optimized/rules/case_sop.json","../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md","raw-sources/official-pages/guided-help.json","raw-sources/official-pages/support-guided-help.json"]
-updated_at: "2026-12-16"
+updated_at: "2026-12-17"
 ---
 
 # 系统更新、联网与本地播放
@@ -23,6 +23,16 @@ updated_at: "2026-12-16"
 Shell S3 在 `Settings > Parental Controls` 限制 YouTube 等应用或设置屏幕时间。功能分批开放，入口缺失时收 SN 转技术核远程推送，保持联网。
 
 ## 02.2 Wi-Fi、下载循环与 Recovery
+
+**家庭 Wi-Fi 反复掉线或断连**
+
+先确认同一家庭网络上的其他设备能否正常上网，排除宽带断网。无需客户修改路由器频段或加密设置。
+
+1. 请客户让设备保持联网，可临时连接手机热点。
+2. 请客户提供机身 SN，可在 `Settings > About` 或机背贴纸查看。
+3. 客服将 SN 转交技术团队，直接为该设备定向推送固件（OTA Firmware Push）。
+
+**在线功能或下载失败**
 
 用另一项已安装的在线功能对照。全部失败先核 Wi-Fi 连接，再用稳定热点对照。仅更新失败记录版本、阶段和提示。
 

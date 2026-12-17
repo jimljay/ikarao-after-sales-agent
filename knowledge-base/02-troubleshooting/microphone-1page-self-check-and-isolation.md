@@ -3,8 +3,8 @@ id: "troubleshooting-microphone-1page-self-check"
 title: "麦克风首封排查与 60 秒自查图解"
 domain: "02-troubleshooting"
 gate_tier: "yellow"
-status: "review"
-approved_by: "pending"
+status: "ready"
+approved_by: "human"
 models: ["Break X1", "Break X2", "Shell S1", "Shell S2", "Shell S3", "MICBOX PRO"]
 hardware_rev: "ALL"
 channels: ["ALL"]

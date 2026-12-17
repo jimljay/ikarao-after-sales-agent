@@ -8,13 +8,15 @@ channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
-source_ref: ["raw-sources/extracted-manuals/break-x2.md", "raw-sources/official-pages/products.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md"]
-updated_at: "2026-12-16"
+source_ref: ["raw-sources/official-pages/ikarao-karaoke-machine-product-comparison-buying-guide.json", "raw-sources/extracted-manuals/break-x2.md", "raw-sources/official-pages/products.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md"]
+updated_at: "2026-12-17"
 ---
 
 # Break X2｜规格、装箱与接口
 
-说明书功率栏为 **70 W**。最高 65 W，65 W 快充时主机 ≤3 小时。新批次可能不含充电头，使用至少 45 W、推荐 65 W 的 USB-C PD 充电器。无线麦克风电池标称 1500 mAh。
+对客统一采用官网宣传的峰值功率（Peak Power）**300W**。仅在客户专门追问说明书时解释，手册功率栏的 **70 W** 属于分路或额定功率，与峰值功率是不同物理指标，并非参数冲突。
+
+充电与供电方面，最高 65 W，65 W 快充时主机 ≤3 小时。新批次可能不含充电头，使用至少 45 W、推荐 65 W 的 USB-C PD 充电器。无线麦克风电池标称 1500 mAh。
 
 ## 随箱物品
 

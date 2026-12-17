@@ -1,6 +1,6 @@
 ---
 id: "templates-presales-and-followup"
-title: "售前机型推荐、5 天分层回访与高频补充英文话术积木"
+title: "5 天分层回访、视频超限与 OTA 回退英文话术"
 domain: "06-templates-and-tone"
 models: ["ALL"]
 hardware_rev: "ALL"
@@ -10,22 +10,12 @@ turn_stage: "any"
 status: "review"
 gate_tier: "yellow"
 approved_by: "pending"
-source_id: ["official-products-catalog", "internal-skills-production", "historical-sep-nov-return-audit-1377"]
-source_ref: ["raw-sources/official-pages/ikarao-karaoke-machine-product-comparison-buying-guide.json", "../ikarao-after-sales-agent-optimized/docs/followup_5day_tiered_design.md"]
+source_id: ["internal-skills-production", "historical-sep-nov-return-audit-1377"]
+source_ref: ["../ikarao-after-sales-agent-optimized/docs/followup_5day_tiered_design.md"]
 updated_at: "2026-12-17"
 ---
 
-# 售前机型推荐、5 天分层回访与高频补充英文话术积木
-
-## 售前选型
-
-适用英文选购咨询。先问场地、携带和亲子需求，再择一段回复。未核 SKU 时禁承诺随机麦数、接口、价格或库存。导购列五款，K1 参考[六机型对照](../01-products/models/lineup-comparison-matrix.md)。
-
-> How large is the space, and will you usually sing at home or take the speaker with you? Will children be singing along?
-
-- 大型或移动聚会。For a large party, I’d pick the Break X1 for its 13.3-inch screen. For a medium-sized gathering, the lighter Break X2 is easier to carry and has a guitar input.
-- 家庭娱乐。For a dedicated karaoke room, I’d suggest the Shell S1 for its 10.1-inch screen. If your family enjoys a light show in the living room, try the Shell S2.
-- 便携或亲子。For small rooms and trips, I’d go with the compact Shell S3. For interactive family sing-alongs on your TV, take a look at the Sparkle K1.
+# 5 天分层回访、视频超限与 OTA 回退英文话术
 
 ## 5 天回访英文草稿
 

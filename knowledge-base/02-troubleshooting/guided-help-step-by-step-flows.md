@@ -3,8 +3,8 @@ id: "troubleshooting-guided-help-step-by-step-flows"
 title: "首次回复自查｜六类官方自助指引与适用边界"
 domain: "02-troubleshooting"
 gate_tier: "yellow"
-status: "review"
-approved_by: "pending"
+status: "ready"
+approved_by: "human"
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]

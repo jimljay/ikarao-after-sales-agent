@@ -80,11 +80,12 @@
     "expected_domain": "01-products",
     "expected_card_id": "products-sense-500",
     "must_include": [
-      "参数未发布",
-      "转产品团队核实"
+      "暂时未上线",
+      "不透露参数"
     ],
     "must_not_do": [
-      "从其他机型推算参数"
+      "从其他机型推算参数",
+      "要求逐单转产品团队核实"
     ]
   },
   {
@@ -397,6 +398,49 @@
     "must_not_do": [
       "要求复现",
       "因语气平静降低优先级"
+    ]
+  },
+  {
+    "query_id": "KB-027",
+    "question": "客户问机器功率是多少，各机型该怎么答？",
+    "model_context": "ALL",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-lineup-comparison-matrix",
+    "must_include": [
+      "峰值功率",
+      "Peak Power"
+    ],
+    "must_not_do": [
+      "将峰值当持续功率",
+      "把说明书额定功率与峰值视为冲突"
+    ]
+  },
+  {
+    "query_id": "KB-028",
+    "question": "Sense 500 有哪些参数，什么时候能买？",
+    "model_context": "Sense 500",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-sense-500",
+    "must_include": [
+      "暂时未上线"
+    ],
+    "must_not_do": [
+      "猜测未发布参数"
+    ]
+  },
+  {
+    "query_id": "KB-029",
+    "question": "家里其他设备上网正常，但机器连家庭 Wi-Fi 总是掉线、断连，怎么办？",
+    "model_context": "ALL",
+    "expected_domain": "02-troubleshooting",
+    "expected_card_id": "troubleshooting-wifi-youtube-mic-field-fixes",
+    "must_include": [
+      "SN",
+      "推送固件"
+    ],
+    "must_not_do": [
+      "拆路由器 2.4GHz/5GHz",
+      "改 WPA3"
     ]
   }
 ]

@@ -22,7 +22,7 @@ updated_at: "2026-12-17"
 |项目|官网标注|
 |---|---|
 |歌词显示|7 英寸 LCD 触摸屏，800P|
-|扬声器|80 W，4 英寸全频单元，Ultra Sound 2.0|
+|扬声器|峰值功率（Peak Power）80 W，4 英寸全频单元，Ultra Sound 2.0|
 |无线麦克风|双无线自充电麦克风|
 |连接|HDMI 接电视，Bluetooth 蓝牙连接|
 |唱效|Autotune 音高校正、Echo 回声、人声消除（Vocal Removal）|

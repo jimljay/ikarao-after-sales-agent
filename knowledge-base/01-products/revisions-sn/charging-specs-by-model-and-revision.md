@@ -7,9 +7,9 @@ hardware_rev: "ALL"
 channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
-status: "review"
-gate_tier: "yellow"
-approved_by: "pending"
+status: "ready"
+gate_tier: "red"
+approved_by: "human"
 source_id: ["historical-sep-nov-return-audit-1377", "official-manuals-pdf"]
 source_ref: ["conversation://145a13f9-dfd5-4b7a-996f-4ff77c079e2b", "raw-sources/extracted-manuals/"]
 updated_at: "2026-12-16"

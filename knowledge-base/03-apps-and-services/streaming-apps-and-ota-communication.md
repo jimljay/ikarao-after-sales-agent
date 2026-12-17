@@ -3,8 +3,8 @@ id: "apps-streaming-and-ota-communication"
 title: "第三方流媒体 App 使用与 OTA 更新沟通"
 domain: "03-apps-and-services"
 gate_tier: "yellow"
-status: "review"
-approved_by: "pending"
+status: "ready"
+approved_by: "human"
 models: ["Break X1", "Break X2", "Shell S1", "Shell S2", "Shell S3"]
 hardware_rev: "ALL"
 channels: ["ALL"]

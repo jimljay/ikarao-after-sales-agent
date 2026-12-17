@@ -9,12 +9,12 @@ regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
 source_ref: ["raw-sources/official-pages/products.json", "raw-sources/official-pages/support-manuals.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md"]
-updated_at: "2026-12-16"
+updated_at: "2026-12-17"
 ---
 
 # Shell S3｜家长控制与麦克风版本
 
-截至 2026-12-16，官网 Manuals Center 当前未上架 Shell S3 PDF 说明书。商品配置以对应 SKU 为准，不沿用 S1、S2 的功率、接口或充电规格。
+对客统一采用官网宣传的峰值功率（Peak Power）**80W**。官网 Manuals Center 当前未上架 Shell S3 PDF 说明书。商品配置以对应 SKU 为准，不沿用 S1、S2 的功率、接口或充电规格。
 
 ## 家长控制
 

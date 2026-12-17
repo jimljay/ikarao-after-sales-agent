@@ -8,13 +8,15 @@ channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
-source_ref: ["raw-sources/extracted-manuals/break-x1.md", "raw-sources/official-pages/products.json"]
-updated_at: "2026-12-16"
+source_ref: ["raw-sources/official-pages/ikarao-karaoke-machine-product-comparison-buying-guide.json", "raw-sources/extracted-manuals/break-x1.md", "raw-sources/official-pages/products.json"]
+updated_at: "2026-12-17"
 ---
 
 # Break X1｜规格、装箱与接口
 
-说明书功率栏为 **80 W + 15 W × 2**。按本机铭牌及原配电源规格供电，勿套用 X2 的 USB-C 规则。无线麦克风电池标称 1500 mAh。
+对客统一采用官网宣传的峰值功率（Peak Power）**460W**。仅在客户专门追问说明书时解释，手册功率栏的 **80 W + 15 W × 2** 属于分路或额定功率，与峰值功率是不同物理指标，并非参数冲突。
+
+充电与供电方面，按本机铭牌及原配电源规格供电，勿套用 X2 的 USB-C 规则。无线麦克风电池标称 1500 mAh。
 
 ## 随箱物品
 
