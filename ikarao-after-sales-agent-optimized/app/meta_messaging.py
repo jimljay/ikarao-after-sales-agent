@@ -47,8 +47,7 @@ async def verify_subscription(request: Request):
 
 
 def events(entry, channel):
-    fields = ('messaging', 'standby') if channel == 'instagram' else ('messaging',)
-    for field in fields:
+    for field in ('messaging', 'standby'):
         items = entry.get(field, [])
         if not isinstance(items, list):
             raise HTTPException(400)
@@ -120,8 +119,7 @@ def message_refs(payload):
                 continue
             record = dict(kind='meta_message_ref', channel=channel, asset_id=asset,
                           peer_id=peer_id, message_id=mid, direction='inbound' if inbound else 'outbound')
-            if channel == 'instagram':
-                record['delivery'] = 'standby' if field == 'standby' else 'primary'
+            record['delivery'] = 'standby' if field == 'standby' else 'primary'
             if type(event.get('timestamp')) is int:
                 record['timestamp_ms'] = event['timestamp']
             if withdrawn:

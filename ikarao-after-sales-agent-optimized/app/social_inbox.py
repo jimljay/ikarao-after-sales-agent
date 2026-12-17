@@ -59,7 +59,7 @@ def save_message(store, record):
     row = dict(id=mid, direction=record['direction'], text=record.get('text', ''),
                attachment_types=record.get('attachment_types', []), timestamp_ms=stamp,
                created_at=stamp, kind='social-messages:' + thread_id)
-    if record.get('delivery') in ('primary', 'standby'):
+    if record.get('delivery') in ('primary', 'standby', 'graph_sync'):
         row['delivery'] = record['delivery']
     # A webhook retry repairs a partially applied write, retaining the first copy.
     withdrawn = channel == 'instagram' and record.get('withdrawn') is True
@@ -67,20 +67,24 @@ def save_message(store, record):
     def merge_message(old):
         if withdrawn and (not old or old['kind'] == 'social-withdrawal'):
             # The original may arrive later via webhook replay or history sync.
-            return {'kind': 'social-withdrawal'}, None
+            return {'kind': 'social-withdrawal'}, (None, False)
         if old and old['kind'] != 'social-withdrawal':
             if withdrawn and not old.get('withdrawn'):
                 redacted = dict(old, withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[])
-                return redacted, redacted
-            if not withdrawn and row.get('delivery') == 'primary' and old.get('delivery') == 'standby':
-                updated = dict(old, delivery='primary')
-                return updated, updated
-            return None, old
+                return redacted, (redacted, False)
+            received = row.get('delivery')
+            if not withdrawn and received in ('primary', 'standby') and (
+                old.get('delivery') == 'graph_sync' or (channel == 'facebook' and not old.get('delivery'))
+                or (received == 'primary' and old.get('delivery') == 'standby')
+            ):
+                updated = dict(old, delivery=received)
+                return updated, (updated, False)
+            return None, (old, False)
         if old:
             row.update(withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[])
-        return row, row
+        return row, (row, True)
 
-    msg = store._atomic(key, merge_message)
+    msg, inserted = store._atomic(key, merge_message)
     if msg is None:
         return
     inbound = msg['direction'] == 'inbound'
@@ -89,12 +93,14 @@ def save_message(store, record):
     def merge(old):
         thread = old or dict(id=thread_id, kind=thread_kind(channel, asset), channel=channel,
                              asset_id=asset, peer_id=peer, last_inbound_ms=0)
-        if inbound and channel == 'instagram':
+        if inbound and (channel == 'instagram' or msg.get('delivery') in ('primary','standby','graph_sync')):
             last = (thread['last_inbound_ms'], thread.get('last_inbound_mid', ''))
             if (stamp, mid) > last:
-                thread.update(last_inbound_mid=mid, standby_only=msg.get('delivery') == 'standby')
-            elif (stamp, mid) == last and msg.get('delivery') == 'primary':
-                thread['standby_only'] = False
+                thread['last_inbound_mid'] = mid
+                if msg.get('delivery') != 'graph_sync':
+                    thread['standby_only'] = msg.get('delivery') == 'standby'
+            elif (stamp, mid) == last and msg.get('delivery') in ('primary', 'standby'):
+                thread['standby_only'] = msg['delivery'] == 'standby'
         if inbound:
             thread['last_inbound_ms'] = max(thread['last_inbound_ms'], stamp)
         if (stamp, mid) >= (thread.get('created_at', -1), thread.get('last_mid', '')):
@@ -107,8 +113,9 @@ def save_message(store, record):
         return thread, None
 
     store._atomic('social-thread:' + thread_id, merge)
-    if inbound and not withdrawn:
+    if inbound and not withdrawn and record.get('delivery') != 'graph_sync':
         mark_evidence(store, channel, asset, 'last_inbound_ms', stamp)
+    return inserted
 
 
 def mark_evidence(store, channel, asset, field, stamp):
