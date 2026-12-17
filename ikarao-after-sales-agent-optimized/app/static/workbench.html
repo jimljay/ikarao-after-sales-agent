@@ -1347,19 +1347,23 @@ function clearPhoneContent(){
 }
 async function showPhoneRecord(record){
   const version=++phoneDetailVersion;
-  phoneSelectedKey=record.key;showPhoneCase();
+  phoneSelectedKey=record.key;
+  ++phoneCaseVersion;
+  $('phone-case').hidden=Boolean(record.metadata_only);
+  if(!record.metadata_only)showPhoneCase();
   for(const button of $('phone-list').children)button.setAttribute('aria-pressed',String(button.dataset.key===record.key));
   $('phone-detail-title').textContent=record.caller_number||'号码未提供';
   $('phone-detail-date').textContent=record.date_time?new Date(record.date_time).toLocaleString():'';
   $('phone-transcript-scroll').scrollTop=0;
   const base='/review/phone-sync/'+encodeURIComponent(record.key);
-  loadRecognition($('phone-recognition'),base,()=>tab==='calls'&&version===phoneDetailVersion,record.caller_number||'');
+  clearRecognition($('phone-recognition'));
+  if(!record.metadata_only)loadRecognition($('phone-recognition'),base,()=>tab==='calls'&&version===phoneDetailVersion,record.caller_number||'');
   const audio=$('phone-audio');
   audio.pause();audio.removeAttribute('src');audio.load();audio.hidden=!record.audio_ready;
   if(record.audio_ready)audio.src=base+'/audio';
-  $('phone-recording-state').textContent=record.audio_ready?'':'等待 Zoom 提供录音';
+  $('phone-recording-state').textContent=record.media_state||(record.audio_ready?'':'等待 Zoom 提供录音');
   audio.onerror=()=>{if(version===phoneDetailVersion)$('phone-recording-state').textContent='录音暂时无法播放，请重新读取。'};
-  $('phone-transcript').textContent=record.transcript_ready?'正在读取文字稿…':'等待 Zoom 提供转写';
+  $('phone-transcript').textContent=record.metadata_only?'无可访问的文字稿':(record.transcript_ready?'正在读取文字稿…':'等待 Zoom 提供转写');
   if(!record.transcript_ready)return;
   try{
     const data=await api(base+'/transcript');
@@ -1371,7 +1375,12 @@ async function showPhoneRecord(record){
     if(tab==='calls'&&version===phoneDetailVersion)$('phone-transcript').textContent=error.message||'文字稿暂时无法读取。';
   }
 }
-function showPhoneList(records){
+let phoneListSnapshot=[];
+function showPhoneList(records,background=false){
+  const selected=records.find(r=>r.key===phoneSelectedKey);
+  const previous=phoneListSnapshot.find(r=>r.key===phoneSelectedKey);
+  const keep=background&&selected&&JSON.stringify(selected)===JSON.stringify(previous);
+  phoneListSnapshot=records;
   const list=$('phone-list');list.replaceChildren();
   $('phone-content').hidden=!records.length;
   $('phone-count').textContent=records.length+' 通';
@@ -1382,30 +1391,35 @@ function showPhoneList(records){
     caller.textContent=record.caller_number||'号码未提供';
     when.textContent=timestamp?timestamp.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'';
     const duration=record.duration;
-    meta.textContent=[timestamp?.toLocaleDateString(),Number.isInteger(duration)&&duration>=0?Math.floor(duration/60)+':'+String(duration%60).padStart(2,'0'):''].filter(Boolean).join('　·　');
+    meta.textContent=[timestamp?.toLocaleDateString(),record.result,Number.isInteger(duration)&&duration>=0?Math.floor(duration/60)+':'+String(duration%60).padStart(2,'0'):''].filter(Boolean).join('　·　');
+    button.setAttribute('aria-pressed',String(button.dataset.key===phoneSelectedKey));
     button.append(caller,when,meta);button.onclick=()=>{$('phone-content').dataset.pane='detail';void showPhoneRecord(record)};list.appendChild(button);
   }
-  if(records.length)void showPhoneRecord(records.find(row=>row.key===phoneSelectedKey)||records[0]);
+  if(records.length&&!keep)void showPhoneRecord(selected||records[0]);
+  if(!records.length)clearPhoneContent();
 }
-async function readPhoneStatus(){
-  const scroll=$('phone-list').scrollTop,read=++phoneRead;clearPhoneContent();
-  $('phone-state').textContent='正在读取来电状态…';$('phone-retry').hidden=true;
+let phoneBackgroundBusy=false;
+async function readPhoneStatus(background=false){
+  if(background&&phoneBackgroundBusy)return;
+  if(background)phoneBackgroundBusy=true;
+  const scroll=$('phone-list').scrollTop,read=++phoneRead;
+  if(!background){clearPhoneContent();$('phone-state').textContent='正在读取来电状态…';}$('phone-retry').hidden=true;
   try{
     const state=await api('/review/phone-sync');
     if(tab!=='calls'||read!==phoneRead)return;
     if(state.configured===false&&state.status==='unconfigured'){
-      $('phone-state').textContent='Zoom Phone 尚未配置。';
+      clearPhoneContent();$('phone-state').textContent='Zoom Phone 尚未配置。';
     }else if(state.configured&&Array.isArray(state.records)){
       $('phone-state').textContent=state.records.length?'':'尚未收到此分机的来电录音。';
-      $('phone-retry').hidden=state.records.length>0;showPhoneList(state.records);$('phone-list').scrollTop=scroll;
+      $('phone-retry').hidden=state.records.length>0;showPhoneList(state.records,background);$('phone-list').scrollTop=scroll;
     }else{
-      $('phone-state').textContent='当前版本无法显示此电话渠道的来电状态。';
+      clearPhoneContent();$('phone-state').textContent='当前版本无法显示此电话渠道的来电状态。';
       $('phone-retry').hidden=false;
     }
   }catch(error){
     if(tab!=='calls'||read!==phoneRead)return;
-    $('phone-state').textContent=error.message||'来电状态读取失败。';$('phone-retry').hidden=false;
-  }
+    clearPhoneContent();$('phone-state').textContent=error.message||'来电状态读取失败。';$('phone-retry').hidden=false;
+  }finally{if(background)phoneBackgroundBusy=false}
 }
 // Chrome may latch a wheel sequence to the previous pane after changing calls.
 $('phone-transcript-scroll').addEventListener('wheel',event=>{
@@ -1416,8 +1430,8 @@ $('phone-transcript-scroll').addEventListener('wheel',event=>{
   if(event.cancelable){event.preventDefault();pane.scrollTop+=event.deltaY*unit;return}
   requestAnimationFrame(()=>{if(key===phoneSelectedKey&&pane.scrollTop===before)pane.scrollTop+=event.deltaY*unit});
 },{passive:false});
-$('phone-retry').onclick=readPhoneStatus;
-$('phone-refresh').onclick=readPhoneStatus;
+$('phone-retry').onclick=()=>readPhoneStatus();
+$('phone-refresh').onclick=()=>readPhoneStatus();
 $('phone-back').onclick=()=>{$('phone-content').dataset.pane='list'};
 function expandPhoneCase(expanded){
   $('phone-case-body').hidden=!expanded;$('phone-case-toggle').setAttribute('aria-expanded',String(expanded));
@@ -1944,6 +1958,7 @@ async function readAutomation(box,version){
 function startPolling(){clearInterval(pollTimer);pollTimer=setInterval(refreshBackground,20000)}
 let syncVisibleRows;
 async function refreshBackground(){
+  if(tab==='calls'&&!document.hidden){await readPhoneStatus(true);return}
   if(tab==='calls'||socialTab(tab))return;
   if(!currentBox()&&!isUnified()||demo||polling||busy||navigating||savePromise||document.hidden||$('login').open)return;
   const deep=$('draft-list').scrollTop>0||rows.length>100&&selected&&rows.findIndex(row=>row.thread_id===selected.thread_id)>=100;

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Zoom Phone 802 personal inbound history
+
+[Timer]
+OnCalendar=*-*-* *:0/2:30
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

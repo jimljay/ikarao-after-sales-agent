@@ -160,3 +160,26 @@ with ExitStack() as stack:
     rows.last.click();expect(facts.locator('.rec-fields')).to_contain_text('Shell S3')
     assert sum(m=='PUT' and '/phone-case/' in p for m,p,s in traffic)==1
     print('PASS: real phone permissions, call and mailbox isolation, media playback, transcript scrolling, list refresh, draft restoration, search and one explicit save at 1440x670, 1280x440 and 390x640.')
+
+    # A new missed call arrives through the same status route as the recordings.
+    from app import zoom_user_history as uh
+    from app.zoom_phone import channel_target
+    import time
+    now=time.time()
+    stamp=uh.utc(uh.datetime.fromtimestamp(now-60,uh.timezone.utc))
+    missed=dict(direction='inbound',callee_ext_number=802,callee_ext_type='user',callee_email='cs@ikarao.com',
+                call_element_id='unique-missed',call_id='incoming-missed',result='no_answer',
+                start_time=stamp,caller_did_number='5550199')
+    assert uh.reconcile(lambda *args:{'call_elements':[missed]},zoom.store,channel_target(),now)==1
+    before=len(traffic)
+    page.evaluate('readPhoneStatus(true)')
+    expect(rows).to_have_count(29)
+    expect(loc('#phone-case-note')).to_have_value('本窗口合成记录')
+    rows.first.click()
+    expect(rows.first).to_contain_text('未接')
+    expect(loc('#phone-recording-state')).to_have_text('无可用录音')
+    expect(loc('#phone-audio')).to_be_hidden()
+    expect(loc('#phone-case')).to_be_hidden()
+    expect(loc('#phone-transcript')).to_have_text('无可访问的文字稿')
+    assert not any('zoom_history_' in path for _,path,_ in traffic[before:])
+    print('PASS: metadata-only call automatically joins existing list; selection and follow-up retained, zero media requests.')
