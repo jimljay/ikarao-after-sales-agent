@@ -1,10 +1,12 @@
 """Human-reviewed Messenger and Instagram inbox, for Page-linked accounts."""
+import asyncio
 import hashlib
 import json
 import os
 import re
 import secrets
 import time
+from threading import Lock
 from typing import Literal
 
 import httpx
@@ -23,6 +25,24 @@ THREAD_FIELDS = ('id', 'channel', 'peer_id', 'last_message', 'last_timestamp_ms'
 MESSAGE_FIELDS = ('id', 'direction', 'text', 'timestamp_ms', 'attachment_types')
 
 
+# A wake-up contains no message or contact data. Normal authenticated reads supply both.
+_facebook_lock = Lock()
+_facebook_revision = secrets.token_hex(12)
+_facebook_waiters = set()
+
+
+def facebook_changed():
+    global _facebook_revision
+    with _facebook_lock:
+        _facebook_revision = secrets.token_hex(12)
+        waiters = tuple(_facebook_waiters)
+    for loop, event in waiters:
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            pass  # The connection's event loop already closed.
+
+
 def db():
     from app.main import base_operations
     return base_operations()
@@ -36,6 +56,24 @@ def reviewer(request: Request):
 
 
 router = APIRouter(prefix='/review/social', dependencies=[Depends(access), Depends(reviewer)])
+
+
+@router.get('/facebook/changes')
+async def facebook_changes(after: str = Query('', max_length=24)):
+    event = asyncio.Event()
+    waiter = (asyncio.get_running_loop(), event)
+    with _facebook_lock:
+        if after != _facebook_revision:
+            return {'revision':_facebook_revision}
+        _facebook_waiters.add(waiter)
+    try:
+        await asyncio.wait_for(event.wait(), timeout=20)
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        with _facebook_lock:
+            _facebook_waiters.discard(waiter)
+    return {'revision':_facebook_revision}
 
 
 def digest(*parts):
@@ -115,6 +153,8 @@ def save_message(store, record):
     store._atomic('social-thread:' + thread_id, merge)
     if inbound and not withdrawn and record.get('delivery') != 'graph_sync':
         mark_evidence(store, channel, asset, 'last_inbound_ms', stamp)
+    if inserted and channel == 'facebook':
+        facebook_changed()
     return inserted
 
 

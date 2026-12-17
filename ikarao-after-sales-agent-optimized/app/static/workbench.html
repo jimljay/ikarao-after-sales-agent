@@ -407,7 +407,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 .phone-bar{min-height:49px;flex:none;display:flex;align-items:center;gap:8px;padding:6px 16px;border-bottom:1px solid var(--line)}.phone-bar h2,.phone-bar h3,#phone-detail h4{font-size:16px;margin:0}.phone-bar small,#phone-detail-date{color:var(--sub);font-size:12px}.phone-bar button{margin-left:auto}
 #phone-list,#phone-transcript-scroll,.phone-case-scroll{overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin}
 #phone-list{flex:1;padding:5px 7px}.phone-row{width:100%;text-align:left;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 5px;background:#fff;color:var(--ink);border:1px solid transparent;border-bottom:1px solid var(--line);padding:10px;border-radius:6px;cursor:pointer;font:inherit}
-.phone-row:hover{background:#f5f8f5}.phone-row[aria-pressed=true]{background:var(--soft);border-color:#d9e8dd;box-shadow:inset 3px 0 var(--green)}.phone-row strong{overflow-wrap:anywhere}.phone-row time,.phone-row small{color:var(--sub);font-size:12px}.phone-row small{grid-column:1/-1}
+.phone-row:hover,.social-row:not(.active):hover{background:#f5f8f5}.phone-row[aria-pressed=true]{background:var(--soft);border-color:#d9e8dd;box-shadow:inset 3px 0 var(--green)}.phone-row strong{overflow-wrap:anywhere}.phone-row time,.phone-row small{color:var(--sub);font-size:12px}.phone-row small{grid-column:1/-1}
 #phone-detail-title{margin:0;font-size:18px;line-height:1.35;overflow-wrap:anywhere}.phone-record{padding:7px 20px 5px;flex:none}.phone-record-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 14px}#phone-detail-date{margin:0}#phone-audio{display:block;width:100%;height:38px;margin-top:3px}#phone-recording-state{font-size:12px;color:var(--sub);margin:5px 0 0}
 #phone-detail h4{padding:5px 20px;border-block:1px solid var(--line)}#phone-transcript-scroll{flex:1}#phone-transcript{margin:0;padding:8px 20px;line-height:1.66;white-space:pre-wrap;overflow-wrap:anywhere}
 #phone-case-toggle{width:100%;border:0;background:transparent;text-align:left;cursor:pointer;font:inherit;color:inherit;display:flex;align-items:center;justify-content:space-between}#phone-case-toggle span{font-size:16px;font-weight:650}#phone-case-toggle svg{width:16px;height:16px;transform:rotate(90deg)}#phone-case-toggle[aria-expanded=false] svg{transform:none}
@@ -2259,6 +2259,7 @@ async function loadEarlierSocial(){
 }
 async function openSocialThread(row,mobile=true){
   clearSocialThread();const version=socialThreadVersion;
+  socialOpening=version;
   if(mobile)$('social-view').dataset.pane='thread';
   $('social-messages').textContent='正在读取对话…';
   try{
@@ -2272,10 +2273,12 @@ async function openSocialThread(row,mobile=true){
     const draft=socialReadDraft(row);
     $('social-editor').value=draft.text||'';updateSocialControls();
   }catch(e){if(socialLive(version)){clearSocialThread();$('social-messages').textContent=e.message;paintSocialRows()}}
+  finally{if(socialOpening===version)socialOpening=null}
 }
 async function openSocialFolder(value,more=false){
   if(!socialTab(value))return;
   const [channel,view]=value.split('-');
+  facebookListLoading=true;
   const version=++socialListVersion,owner=status.user?.id,wasSelected=socialThread?.id;
   if(!more){
     socialAccount=owner;socialOffset=0;socialRows=[];socialChannels={};clearSocialThread();paintSocialRows();
@@ -2298,7 +2301,70 @@ async function openSocialFolder(value,more=false){
       '暂无已收录的'+socialFolders[view]+(view==='history'?'':'私信')+'。'+socialStatusText(channel,s.channels[channel]);
     if(!more&&socialRows.length)await openSocialThread(socialRows.find(t=>t.id===wasSelected)||socialRows[0],false);
   }catch(e){if(live()){$('social-status').textContent=e.message;$('social-more').classList.toggle('hidden',!more)}}
+  finally{if(version===socialListVersion){facebookListLoading=false;void watchFacebookInbox()}}
 }
+let facebookListLoading=false,facebookRefreshing=false,socialOpening=null;
+async function refreshFacebookPending(){
+  const version=socialListVersion, threadVersion=socialThreadVersion;
+  const active=()=>tab==='facebook-pending'&&status.user?.id&&socialAccount===status.user.id&&
+    !demo&&!document.hidden&&!$('login').open&&version===socialListVersion&&threadVersion===socialThreadVersion&&socialOpening!==threadVersion&&!socialInFlight.size;
+  if(!active()||facebookListLoading||facebookRefreshing||!socialChannels.facebook)return;
+  facebookRefreshing=true;
+  try{
+    const wanted=Math.max(50,socialOffset), items=[];
+    let hasMore;
+    do{
+      const data=await socialApi('/review/social/threads?channel=facebook&view=pending&limit='+Math.min(100,wanted-items.length)+'&offset='+items.length);
+      if(!active()||!Array.isArray(data.items)||data.items.some(t=>!t.id||!t.peer_id||t.channel!=='facebook'))return;
+      items.push(...data.items);
+      hasMore=data.has_more&&data.items.length>0;
+    }while(items.length<wanted&&hasMore);
+    const unique=[...new Map(items.map(t=>[t.id,t])).values()];
+    if(JSON.stringify(unique)!==JSON.stringify(socialRows)){
+      socialRows=unique;paintSocialRows();
+      $('social-status').textContent=unique.length?'':'暂无已收录的待回复私信。'+socialStatusText('facebook',socialChannels.facebook);
+    }
+    socialOffset=items.length;
+    $('social-more').classList.toggle('hidden',!hasMore);
+    const t=socialThread;
+    if(!t){
+      if(unique.length)await openSocialThread(unique[0],false);
+      return;
+    }
+    const data=await socialApi(socialPath(t.id)+'?limit=100&offset=0');
+    if(!active()||data.thread?.id!==t.id||data.thread.channel!=='facebook'||data.thread.peer_id!==t.peer_id||!Array.isArray(data.messages))return;
+    const newest=data.messages;
+    const overlap=newest.length?socialMessages.findIndex(m=>m.id===newest[0].id):-1;
+    const older=data.has_more&&overlap>0?socialMessages.slice(0,overlap):[];
+    const merged=[...new Map([...older,...newest].map(m=>[m.id,m])).values()];
+    const canPage=!!data.has_more&&(overlap<0||socialCanPage);
+    if(JSON.stringify(merged)!==JSON.stringify(socialMessages)||canPage!==socialCanPage){
+      const node=$('social-messages'),atBottom=node.scrollHeight-node.scrollTop-node.clientHeight<4;
+      socialMessages=merged;socialCanPage=canPage;paintSocialMessages();
+      if(atBottom)node.scrollTop=node.scrollHeight;
+    }
+  }catch{/* Keep the displayed conversation and draft available until the next poll. */}
+  finally{facebookRefreshing=false}
+}
+let facebookWatching=false;
+async function watchFacebookInbox(){
+  const owner=status.user?.id;
+  const active=()=>owner&&owner===socialAccount&&owner===status.user?.id&&tab==='facebook-pending'&&
+    !document.hidden&&!demo&&!$('login').open&&socialChannels.facebook;
+  if(facebookWatching||!active())return;
+  facebookWatching=true;
+  let after='';
+  try{
+    while(active()){
+      const data=await socialApi('/review/social/facebook/changes?after='+after);
+      if(!active()||!/^[a-f0-9]{24}$/.test(data.revision))return;
+      if(after!==data.revision)await refreshFacebookPending();
+      after=data.revision;
+    }
+  }catch{/* The periodic read also covers reconnects and other server processes. */}
+  finally{facebookWatching=false}
+}
+setInterval(()=>{void refreshFacebookPending();void watchFacebookInbox()},5000);
 $('social-rows').onclick=e=>{const button=e.target.closest('[data-social-id]'),row=button&&socialRows.find(t=>t.id===button.dataset.socialId);if(row)void openSocialThread(row)};
 $('social-refresh').onclick=()=>openSocialFolder(tab);$('social-more').onclick=()=>openSocialFolder(tab,true);
 for(const b of document.querySelectorAll('[data-social-pane]'))b.onclick=()=>{$('social-view').dataset.pane=b.dataset.socialPane};

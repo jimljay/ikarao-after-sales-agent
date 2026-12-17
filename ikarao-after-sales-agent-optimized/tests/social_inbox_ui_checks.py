@@ -2,6 +2,9 @@
 import argparse
 import os
 import time
+import socket
+import threading
+import uvicorn
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
@@ -41,17 +44,36 @@ with ExitStack() as stack:
     stack.enter_context(patch.dict(os.environ, META_PAGE_TOKEN_FILE=os.environ['META_VERIFY_TOKEN_FILE'],
                                   META_GRAPH_VERSION='v27.0', META_FACEBOOK_TEST_PEERS='fixture-contact',
                                   META_INSTAGRAM_TEST_PEERS='fixture-contact'))
-    pool = stack.enter_context(ThreadPoolExecutor(1))
+    pool = stack.enter_context(ThreadPoolExecutor(4))
     page = stack.enter_context(synthetic_page(out, viewport={'width': 1440, 'height': 900}, locale='zh-CN'))
     errors, traffic, held = [], [], []
     delay = None
+    # A real localhost connection can wait for a committed write without blocking
+    # Playwright's synchronous request router. Only this read route is exposed.
+    async def changes_only(scope,receive,send):
+        if scope.get('path')=='/review/social/facebook/changes' and scope.get('method')=='GET':
+            return await fx.client.app(scope,receive,send)
+        from starlette.responses import Response
+        await Response(status_code=404)(scope,receive,send)
+    sock=stack.enter_context(socket.socket())
+    sock.bind(('127.0.0.1',0))
+    host='127.0.0.1:'+str(sock.getsockname()[1])
+    server=uvicorn.Server(uvicorn.Config(changes_only,lifespan='off',access_log=False,log_level='error',timeout_graceful_shutdown=1))
+    server_thread=threading.Thread(target=server.run,kwargs={'sockets':[sock]},daemon=True)
+    server_thread.start()
+    def stop_server():
+        from app.social_inbox import facebook_changed
+        server.should_exit=True
+        facebook_changed()
+        server_thread.join(3)
+    stack.callback(stop_server)
     page.on('pageerror', lambda e: errors.append(str(e)))
     def serve(route):
         req = route.request
         url = urlsplit(req.url)
-        if url.netloc == 'fixture.test' and url.path == '/workbench':
+        if url.netloc == host and url.path == '/workbench':
             return route.fulfill(content_type='text/html', body=html)
-        if url.netloc != 'fixture.test' or not url.path.startswith('/review/social/'):
+        if url.netloc != host or not url.path.startswith('/review/social/'):
             errors.append('Unexpected request ' + url.path)
             return route.abort()
         assert req.headers.get('x-workbench-actor') == fx.user['id']
@@ -60,13 +82,15 @@ with ExitStack() as stack:
         opts = {'headers': {'x-workbench-actor': fx.user['id']}}
         if req.post_data:
             opts['json'] = req.post_data_json
+        if url.path=='/review/social/facebook/changes':
+            return route.continue_()
         response = pool.submit(fx.client.request, req.method, url.path + '?' + url.query, **opts).result(timeout=10)
         if delay and url.path.endswith(delay) and not held:
             held.append((route, response))
             return
         return route.fulfill(status=response.status_code, json=response.json())
     page.route('**/*', serve)
-    page.goto('https://fixture.test/workbench')
+    page.goto('http://'+host+'/workbench')
     page.wait_for_function("status.user?.id==='demo-user'")
     loc = page.locator
     def check_navigation():
@@ -139,19 +163,6 @@ with ExitStack() as stack:
     loc('#instagram-entry').click()
     expect(editor).to_have_value('Instagram only')
     loc('#instagram-entry').click()
-    nav('facebook-pending').click()
-    expect(loc('#social-sender')).to_contain_text('Facebook')
-    delay = cards.first.get_attribute('data-social-id')
-    cards.first.click()
-    page.wait_for_function("document.querySelector('#social-editor').disabled")
-    nav('instagram-pending').click()
-    expect(editor).to_have_value('Instagram only')
-    assert held
-    route, response = held.pop()
-    delay = None
-    route.fulfill(status=response.status_code, json=response.json())
-    expect(loc('#social-sender')).to_contain_text('IG')
-    expect(editor).to_have_value('Instagram only')
     expect(loc('#social-send')).to_have_text('发送')
     expect(loc('#social-confirm')).to_have_count(0)
     # A late preflight may never authorize another conversation.
@@ -191,6 +202,65 @@ with ExitStack() as stack:
     editor.fill('Facebook only')
     expect(loc('#social-sender')).to_contain_text('收件人 · Facebook 用户')
     fb_id=page.evaluate('socialThread.id')
+    # Drive the real two-speed worker, using only a fixture Graph transport.
+    # Insert just after an empty check so the next automatic tick is required.
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from datetime import datetime,timezone
+    from app import facebook_inbound_sync as fb
+    pending_batch=[]
+    first_check=threading.Event()
+    loop=asyncio.new_event_loop()
+    endpoint_calls=[]
+    def graph_query(req):
+        endpoint_calls.append(req.url.path)
+        if req.url.path.endswith('/subscribed_apps'):
+            return httpx.Response(200,json={'data':[{'id':'fixture-app'}]})
+        assert req.method=='GET' and req.url.params['folder']=='inbox'
+        snapshot=list(pending_batch)
+        first_check.set()
+        return httpx.Response(200,json={'data':[{'messages':{'data':snapshot}}]})
+    def fixture_client(**kwargs):
+        return httpx.Client(**kwargs,transport=httpx.MockTransport(graph_query))
+    fb_key='facebook-conversations-sync:page1'
+    now=int(time.time())
+    fx.db._atomic(fb_key,lambda _:({'checkpoint':now-60,'completed_at':now},None))
+    with patch.object(fb,'httpx',SimpleNamespace(Client=fixture_client)), patch.dict(os.environ,META_APP_ID='fixture-app'):
+        task=loop.create_task(fb.loop())
+        def worker():
+            try:
+                loop.run_until_complete(task)
+            except asyncio.CancelledError:
+                pass
+        thread=threading.Thread(target=worker)
+        thread.start()
+        try:
+            assert first_check.wait(timeout=5)
+            before=time.monotonic()
+            arrival={'id':'fb-poll-sample','created_time':datetime.now(timezone.utc).isoformat(),
+                     'from':{'id':'fixture-contact'},'to':{'data':[{'id':'page1'}]},'message':'Synthetic Facebook arrival'}
+            pending_batch.extend([arrival,arrival])
+            expect(cards.first.locator('.excerpt')).to_have_text(arrival['message'],timeout=26000)
+            expect(loc('.social-message p').filter(has_text=arrival['message'])).to_have_count(1)
+            expect(editor).to_have_value('Facebook only')
+            assert page.evaluate('socialThread.id')==fb_id
+            print('synthetic Graph arrival through scheduled worker to visible list and detail',
+                  round(time.monotonic()-before,3),'seconds, requests',len(endpoint_calls),flush=True)
+        finally:
+            loop.call_soon_threadsafe(task.cancel)
+            thread.join(5)
+            loop.close()
+    # Prove signed ingress wakes the same open browser, independent of its 5s fallback.
+    from app.social_inbox import _facebook_waiters
+    page.wait_for_timeout(150)
+    assert _facebook_waiters
+    prior_count=loc('.social-message p').filter(has_text='fixture-inbox').count()
+    before=time.monotonic()
+    assert fx.deliver(mid='fast-signed',peer='fixture-contact',stamp=int(time.time()*1000)).status_code==200
+    expect(loc('.social-message p').filter(has_text='fixture-inbox')).to_have_count(prior_count+1,timeout=2500)
+    print('synthetic signed Page callback to visible detail',round(time.monotonic()-before,3),'seconds',flush=True)
+    expect(editor).to_have_value('Facebook only')
     # Synthetic profile metadata enriched after the first read, on this thread's existing row.
     fx.db._atomic('social-thread:'+fb_id,lambda row:({**row,'peer_name':'Alex Example','peer_name_verified':True},None))
     loc('#social-refresh').click()
@@ -287,6 +357,26 @@ with ExitStack() as stack:
     nav('facebook-replied').click()
     expect(cards.locator('small')).to_have_text(['Facebook'])
     expect(loc('#social-recipient')).to_contain_text('Facebook')
+    nav('facebook-pending').click()
+    expect(loc('#social-sender')).to_contain_text('Facebook')
+    # The refresh loop reads the selected row. Hold a different conversation
+    # so only the user's selection can occupy the delayed-response slot.
+    target = loc('.social-row:not(.active)').first
+    delay = target.get_attribute('data-social-id')
+    assert delay and delay != page.evaluate('socialThread.id')
+    loc(f'[data-social-id="{delay}"]').click()
+    page.wait_for_function("document.querySelector('#social-editor').disabled")
+    nav('instagram-pending').click()
+    expect(editor).to_have_value('Instagram only')
+    assert held
+    route, response = held.pop()
+    assert response.json()['thread']['id'] == delay
+    delay = None
+    with page.expect_event('requestfinished', predicate=lambda req: req == route.request):
+        route.fulfill(status=response.status_code, json=response.json())
+    expect(loc('#social-sender')).to_contain_text('IG')
+    expect(editor).to_have_value('Instagram only')
+    assert sender.call_count == 2
     assert not errors, errors
     print('PASS: independent navigation, separate Facebook/IG folders and real channel pagination, empty state, actor binding, delayed detail, isolated drafts, '
           'single-click original-channel delivery, duplicate click, stale preflight, delayed receipt, policy rejection, unknown delivery, replied/history, mobile layout.')
