@@ -47,3 +47,18 @@ umask 077
 ~~~
 
 默认选择最新一份，可加 --archive 指定绝对路径。恢复目录须为同一文件系统上不存在的新目录，禁止直接指定线上卷。先隔离网络、禁用 worker 和真实邮箱，再核实账号、工作台、队列、附件与未知发送记录，确认恢复点后另行切换。恢复演练不发信，不自动重放待发任务。备份和演练失败通过 systemctl status、journalctl 检查，未接外部通知。
+
+### Zoom Phone 802 自动核对
+
+配套的 `sync_zoom_recordings.py` 通过工作台正在使用的 Zoom 只读凭据读取录音列表。主机的 `ikarao-zoom-802.timer` 每两分钟启动一次，独占服务实例，并在升级或备份持有维护锁时跳过本轮。每次扫描最近 24 小时，每 15 分钟轮查一个不超过三天的历史窗口，检查晚到的录音、转写和逐条访问证据。查询范围早于渠道启用时间时只更新已经导入的记录。生产核对每条记录的账号、所有者、802 分机、呼入方向、自动录音类型和稳定录音 ID。账户列表或下载链接本身不授予客服播放权限。上游省略权限时保留既有访问控制，新发现且无权限证据的 ID 先作私有登记。作业只读取元数据。未获通话日志权限时，无法从录音接口取得未接或未产生录音的来电。
+
+在已部署工作台且授权目标为 802 的 Docker 主机安装：
+
+```sh
+install -D -m 0644 scripts/sync_zoom_recordings.py /opt/ikarao-zoom-802/sync_zoom_recordings.py
+install -m 0644 scripts/systemd/ikarao-zoom-802.{service,timer} /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now ikarao-zoom-802.timer
+```
+
+运行结果用 `journalctl -u ikarao-zoom-802.service` 查看。日志仅含计数或错误类型。停用本项使用 `systemctl disable --now ikarao-zoom-802.timer`，保留已接收的来电和已授权的访问设置。
