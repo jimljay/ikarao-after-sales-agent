@@ -10,7 +10,7 @@ from app import ticket_triage as triage
 from app.mail_priority import scoped_input
 from app.turn_priority import VERSION
 
-def claim(store,now):
+def claim(store,now,*,after_gate=False):
     # Summary JSON survives service restarts. Only the current mailbox and pending
     # inbound may enter analysis. The lease token also fences a late provider.
     with store.connection() as db:
@@ -19,11 +19,14 @@ def claim(store,now):
             WHERE mailbox=? AND recent=1 AND state='pending'
               AND json_extract(summary,'$.priority_version')=?
               AND length(json_extract(summary,'$.triage_input_hash'))>0
+              AND (?=0 OR json_extract(summary,'$.ad_input')='' OR
+                (coalesce(json_extract(summary,'$.ad_decision.status'),'') IN ('retry','ready','exhausted')
+                 AND coalesce(json_extract(summary,'$.ad_decision.kind'),'') != 'pure_promotion'))
               AND json_extract(summary,'$.priority_code') NOT IN ('promotion','test_notice','danger')
               AND json_extract(summary,'$.priority_override.priority') IS NULL
               AND coalesce(json_extract(summary,'$.ticket_triage.status'),'') NOT IN ('ready','exhausted')
               AND coalesce(json_extract(summary,'$.ticket_triage.next'),0)<=?
-            ORDER BY latest_ms DESC, id LIMIT 1""",(store.mailbox,VERSION,now)).fetchone()
+            ORDER BY latest_ms DESC, id LIMIT 1""",(store.mailbox,VERSION,after_gate,now)).fetchone()
         if not row:return None
         tid,raw,snapshot=row
         s=json.loads(raw)
@@ -47,10 +50,10 @@ def finish(store,tid,mark,result):
         return bool(changed.rowcount)
 
 
-async def process(store,settings,provider=None,guard=None):
+async def process(store,settings,provider=None,guard=None,*,after_gate=False):
     if provider is None and not settings.llm_api_key:return False
     if guard:await asyncio.to_thread(guard)
-    item=await asyncio.to_thread(claim,store,time.time())
+    item=await asyncio.to_thread(claim,store,time.time(),after_gate=after_gate)
     if not item:return False
     tid,packed,mark=item
     result={k:v for k,v in mark.items() if k not in ('lease','next')}
@@ -90,7 +93,9 @@ async def loop():
         store=await asyncio.to_thread(mail_sync.store)
         background=stability.background.set(True)
         try:
-            return await process(store,settings,guard=mailboxes.recheck)
+            from app.mail_ad_gate import enabled,next_pending
+            await next_pending(store,settings,guard=mailboxes.recheck)
+            return await process(store,settings,guard=mailboxes.recheck,after_gate=enabled())
         finally:
             stability.background.reset(background)
     while True:

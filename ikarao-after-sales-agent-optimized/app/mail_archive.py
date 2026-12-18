@@ -43,6 +43,11 @@ def _listed_summary(raw, *, rating_at=None):
         from app.mail_priority import fields
         row.update(fields(row,*(rating_at or (row.get('latest_customer_message_id'),None))))
     # Evidence pointers, extraction status and cache keys are server-internal.
+    row.pop('ad_decision',None)
+    row.pop('ad_input',None)
+    row.pop('ad_pending_until',None)
+    row.pop('ad_can_suppress',None)
+    row.pop('ad_prior_key',None)
     row.pop('ticket_triage',None)
     row.pop('triage_input_hash',None)
     row['customer_received_ms']=row.get('latest_customer_ms') or None
@@ -199,6 +204,8 @@ class MailArchive:
         if mid:
             summary.setdefault('latest_customer_message_id',mid)
         summary.update(projection(view,summary,self.mailbox))
+        from app.mail_ad_gate import queue_deadline
+        deadline = queue_deadline() if summary.get('ad_can_suppress') and summary.get('reply_state')=='pending' else 0
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             self._guard(db)
@@ -212,6 +219,12 @@ class MailArchive:
             # historyId also orders equal-timestamp changes (labels, deletions).
             version=int((raw or {}).get('historyId') or 0)
             old_summary=json.loads(old['summary']) if old else {}
+            same_gate = summary.get('ad_input') and summary['ad_input']==old_summary.get('ad_input')
+            summary['ad_pending_until'] = old_summary.get('ad_pending_until',0) if same_gate else deadline
+            summary.pop('ad_decision',None)
+            gate = old_summary.get('ad_decision') or {}
+            if isinstance(gate,dict) and mid and gate.get('mid') == mid and gate.get('key') and gate['key'] == summary.get('ad_input'):
+                summary['ad_decision'] = gate
             summary.pop('ticket_triage',None)
             previous_triage=old_summary.get('ticket_triage') or {}
             if (mid and previous_triage.get('mid')==mid and previous_triage.get('input_hash')

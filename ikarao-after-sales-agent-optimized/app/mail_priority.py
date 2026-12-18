@@ -49,17 +49,23 @@ def scoped_input(view, mid, mailbox):
 def projection(view, summary, mailbox):
     mid = summary.get('latest_customer_message_id')
     result = {'priority_version':VERSION, 'priority_message_id':mid, 'business_priority':None,
+              'ad_input':'','ad_can_suppress':False,'ad_prior_key':'',
               'priority_waiting_ms':None,'priority_code':None,'priority_deadline_ms':None,
               'priority_day_end_ms':None,'priority_deadlines':[],'priority_deadline_kind':'','priority_safety':'none'}
     if not mid or summary.get('reply_state') not in ('pending','replied','no_reply'):
         return result
     context = scoped_input(view,mid,mailbox)
-    if not context:return result
+    from app.mail_ad_gate import inputs, score_context
+    ad_context = context or score_context(view,mid,mailbox)
+    source = inputs(ad_context, mailbox) if ad_context else None
+    result['ad_input'] = source[0] if source else ''
+    result['ad_can_suppress'] = bool(source and source[2])
+    result['ad_prior_key'] = source[0] if source and source[1][-1].get('_prior_rule') else ''
+    if not context:
+        return result
     turns = context['turns']
     body = turns[-1].get('body') or ''
-    from app.mail_outreach import campaign_only
-    campaign = campaign_only(context, mailbox)
-    _, procedure, plan = assess_turn(turns, body, context['subject'], mailbox, campaign=campaign)
+    _, procedure, plan = assess_turn(turns, body, context['subject'], mailbox)
     if procedure['disposition'] != 'no_reply' or plan.get('priority_code') in ('promotion','test_notice'):
         result.update({k:v for k,v in plan.items() if k.startswith('priority_')})
         result['business_priority'] = plan.get('priority')
@@ -83,6 +89,14 @@ def fields(summary, parent, now_ms=None):
     due=summary.get('priority_deadline_ms') if valid else None
     day_end=summary.get('priority_day_end_ms') if valid else None
     safety=summary.get('priority_safety','none') if valid else 'none'
+    from app.mail_ad_gate import effective_result, enabled
+    migration_campaign = code == 'promotion' and 'ad_input' not in summary
+    campaign = valid and safety == 'none' and (migration_campaign or effective_result(summary,parent) == 'pure_promotion')
+    legacy_ad = code == 'promotion' and not campaign
+    if legacy_ad:
+        code, due, day_end = 'routine', None, None
+    if campaign:
+        code, due, day_end = 'promotion', None, None
     if code in POLICY:
         rated=effective(code,due,summary.get('priority_irreversible'),now_ms,day_end)
         rank,reason,action=POLICY[rated]
@@ -92,6 +106,8 @@ def fields(summary, parent, now_ms=None):
     else:
         rank,reason,action=None,'当前来信资料不足，待评分。','请核对当前来信。'
     start=summary.get('priority_waiting_ms') if valid and summary.get('reply_state','pending')=='pending' else None
+    if legacy_ad and summary.get('reply_state') == 'pending':
+        start=summary.get('latest_customer_ms')
     from app.ticket_triage import combine
     semantic_rank,semantic_closed=combine(summary,parent,code,rank)
     if semantic_rank!=rank:
@@ -100,6 +116,8 @@ def fields(summary, parent, now_ms=None):
         # A partial resolution can require another action even if local wording suggests closure.
         start=summary.get('latest_customer_ms') or start
     rank=semantic_rank
+    if campaign:
+        start=None
     if semantic_closed:
         start=None
         action=POLICY['closed'][2]
@@ -108,11 +126,19 @@ def fields(summary, parent, now_ms=None):
     if not parent or override.get('message_id')!=parent:
         override={}
     manual=override.get('priority') is not None
+    verdict=summary.get('ad_decision')
+    if not isinstance(verdict,dict):
+        verdict={}
+    now_s=time.time() if now_ms is None else now_ms/1000
+    if (not campaign and enabled() and valid and summary.get('ad_input') and summary.get('reply_state')=='pending'
+            and verdict.get('status') not in ('ready','retry','exhausted')
+            and now_s < (summary.get('ad_pending_until') or 0)):
+        rank=None
     return dict(business_priority=override['priority'] if manual else rank,
                 priority_reason=override['reason'] if manual else reason,priority_action=action,
                 priority_safety=safety,priority_source='manual' if manual else 'automatic',
                 priority_revision=override.get('revision',''),priority_deadline_ms=due,priority_day_end_ms=day_end,
-                priority_deadline_kind=summary.get('priority_deadline_kind','') if valid else '',
+                priority_deadline_kind=summary.get('priority_deadline_kind','') if valid and not campaign else '',
                 priority_wait_hours=hours,priority_severe_overdue=severe,priority_automatic=rank)
 
 

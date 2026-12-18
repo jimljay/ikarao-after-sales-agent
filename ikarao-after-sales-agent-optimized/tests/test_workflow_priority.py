@@ -74,7 +74,8 @@ class WorkflowPriority(unittest.TestCase):
     def test_no_aging_for_verified_sales_pitch(self):
         turn=msg('Siamo produttori, proponiamo servizi pubblicitari e vi inviamo le nostre tariffe.')
         out,s=self.rate([turn],('sell_to_company','seller_offer','no_customer_request'))
-        self.assertEqual(out['business_priority'],1)
+        self.assertGreater(out['business_priority'],1)
+        s['ad_decision']=dict(mid=turn['id'],key=s['ad_input'],kind='pure_promotion',status='ready')
         self.assertEqual(fields(s,turn['id'],START+241*HOUR)['business_priority'],1)
 
     def test_previous_schema_ready_mark_reopens_for_same_message(self):
