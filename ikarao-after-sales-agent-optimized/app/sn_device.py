@@ -8,6 +8,20 @@ TOKEN = re.compile(r'(?<![A-Za-z0-9_-])(' + PREFIX + r')([A-Z0-9-]{0,46})(?![A-Z
 BARE_SERIAL = re.compile(r'(?<![A-Za-z0-9_-])(' + PREFIX + r'(?=[A-Z0-9-]*\d)[A-Z0-9-]{4,46})(?![A-Za-z0-9_-])', re.I | re.ASCII)
 
 
+# Only isolated, explicitly labelled image readings can use the positional rule.
+_IMAGE_LABEL = re.compile(r'^[ \t]*(?:serial[ \t]+(?:number|no\.?)|s[ \t]*/?[ \t]*n|序列[号號])[ \t]*[:：#]?[ \t]*(?:\n[ \t]*)?'
+                          r'((?:BK|GD|SL)[XS][a-z0-9-]{4,47})[ \t]*$', re.I | re.M | re.ASCII)
+
+
+def image_serial_readings(text):
+    for match in _IMAGE_LABEL.finditer(text):
+        raw = match[1]
+        if not any(c.isdigit() for c in raw[4:]):
+            continue
+        value = raw[:3] + '1' + raw[4:] if raw[3] == 'I' else raw
+        yield raw, value if BARE_SERIAL.fullmatch(value) else None
+
+
 _OTHER_ID = re.compile(
     r'(?:\b(?:sku|asin|order|tracking|invoice|receipt|ticket|reference|shipment|part|model|mac(?: address)?|version|firmware)'
     r'(?:\s*(?:number|id|no\.?|code))?|版本|物理地址|订单(?:号|编号)?|物流单号|运单号|快递单号|商品编码|订单号码)'

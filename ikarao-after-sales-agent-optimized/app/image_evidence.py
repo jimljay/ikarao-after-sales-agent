@@ -124,6 +124,22 @@ def local(row):
     """Return persistable data only. Per-line confidence cannot promote neighbouring fields."""
     from app.sn_device import reading_parts, reliability
     raw=row.get('text','')
+    transcriptions = []
+    corrected = set()
+    for original, value in sn_device.image_serial_readings(raw):
+        if original != value:
+            if original not in transcriptions:
+                transcriptions.append(original)
+            if value:
+                corrected.add(value)
+    if corrected:
+        values = corrected | {m[0] for m in sn_device.matches(raw, complete=True)}
+        for key in ('verified_code128', 'unverified_code128'):
+            if row.get(key):
+                values.add(row[key])
+        raw += ''.join('\nSN: ' + v for v in sorted(corrected))
+        row = {**row, 'text': raw, 'serial_conflict': bool(row.get('serial_conflict') or len(values) > 1)}
+
     blocked=bool(row.get('vision_blocked')) or _private(raw)
     # Preserve the original line indices when removing instructions. Never let a
     # high-confidence adjacent field promote a weak label or value.
@@ -149,6 +165,8 @@ def local(row):
             if INSTRUCTION.search(next((line for line in raw.splitlines() if token in line),'')):continue
             method='barcode' if part.get('code128_match') else 'ocr'
             _add(item,'serial_number',token,method,not row.get('barcode_conflict') and not row.get('serial_conflict') and reliability(part)!='needs_review')
+    for original in transcriptions[:12]:
+        item['candidates'].append(dict(field='serial_transcription', value=original, method='ocr'))
     if row.get('unverified_code128'):
         _add(item,'serial_number',row['unverified_code128'],'barcode',False)
     clear=_score(row.get('confidence'))

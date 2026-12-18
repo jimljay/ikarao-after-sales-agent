@@ -17,14 +17,14 @@ import threading
 from time import time
 import zipfile
 from pathlib import Path
-from app import document_worker as worker, paddle_evidence
+from app import document_worker as worker, paddle_evidence, sn_device
 from xml.etree import ElementTree as ET
 
 MAX_PAGES=80
 MAX_CHARS=160000
 MAX_IMAGE_PIXELS=30_000_000
 ENGINE='document-ocr-v1'
-IMAGE_ENGINE='image-observations-v4' + ('-dual-local' if paddle_evidence.enabled() else '')
+IMAGE_ENGINE='image-observations-v5' + ('-dual-local' if paddle_evidence.enabled() else '')
 IMAGE_UPGRADE_RETRY_SECONDS=300
 _compile_lock=threading.Lock()
 
@@ -411,7 +411,8 @@ def _read_local(data,filename,mime):
                     reading=_with_barcode(frame,reading)
                 frames.append(reading)
         if any(f.get('confidence') is not None and f['confidence']<0.35 and not f.get('sn_scores')
-               and not f.get('unverified_code128') and not f.get('barcode_conflict') for f in frames):
+               and not f.get('unverified_code128') and not f.get('barcode_conflict')
+               and not any(sn_device.image_serial_readings(f.get('text',''))) for f in frames):
             raise DocumentError('图片文字识别可信度过低，请人工核对。')
         result={'text':_bounded('\n\n'.join(f['text'] for f in frames)),
                 'engine':frames[0]['engine'],'confidence':min((f['confidence'] for f in frames if f.get('confidence') is not None),default=None)}
