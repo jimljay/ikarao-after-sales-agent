@@ -152,7 +152,7 @@ def run(out,reading='high'):
                 assert serial.inner_text()==FIRST
             calls.clear();recheck('found')
         summary('2026-11-18 14:32:06');assert calls==[FIRST]
-        if not format_reading:channel('亚马逊')
+        if not format_reading:channel('Amazon')
         if format_reading:
             assert serial.inner_text()==FIRST and '客户附件 · 完整 SN 读数' in loc('#customer-candidates').text_content()
             loc('#customer-edit').click();assert loc('#customer-serial_number').input_value()==FIRST
@@ -185,12 +185,12 @@ def run(out,reading='high'):
         select('case20');select(TID);summary('2026-11-18 14:32:06');assert calls==[FIRST]
         print('PASS no-SN, late OCR, automatic company lookup, scoped reopen, single read per confirmed serial, untouched draft',flush=True)
         loc('#editor').fill('Manual reply before correction.')
-        edit_sn(SECOND);summary('2026-12-01T19:08:01+08:00');channel('沃尔玛');assert calls==[FIRST,SECOND]
+        edit_sn(SECOND);summary('2026-12-01T19:08:01+08:00');channel('Walmart');assert calls==[FIRST,SECOND]
         assert loc('#editor').input_value()=='Manual reply before correction.'
         assert field.inner_text()=='2026-12-01T19:08:01+08:00'
         for i,(mode,label) in enumerate([('no_date','没有激活时间'),('missing','未匹配到'),('conflict','匹配到不同记录'),('denied','没有获得'),('error','未取得结果')]):
             edit_sn('BKX1a251201%05d'%i);reason(label)
-            channel({'missing':'独立站','error':'线下','conflict':'亚马逊、独立站'}.get(mode,'—'))
+            channel({'missing':'Shopify','error':'线下','conflict':'Amazon、Shopify'}.get(mode,'—'))
             assert field.inner_text()=='—' and 'CN-SH' not in note.text_content()
         mode='found';edit_sn('');reason('请先核对')
         assert len(calls)==7 and loc('#editor').input_value()=='Manual reply before correction.'
@@ -240,12 +240,12 @@ def run(out,reading='high'):
         assert loc('#editor').input_value()=='Typed while the first lookup returned late.'
         wrong_report=False
         page.evaluate("document.querySelector('#customer-retry').onclick()")
-        summary('2026-11-18 14:32:06');channel('亚马逊')
+        summary('2026-11-18 14:32:06');channel('Amazon')
         loc('#customer-edit').click()
-        assert loc('#customer-channel').input_value()=='亚马逊'
-        loc('#customer-channel').fill('客服已核实的渠道');loc('#customer-profile-save').click()
-        channel('客服已核实的渠道、亚马逊');select('case03');channel('—');select(TID)
-        channel('客服已核实的渠道、亚马逊');summary('2026-11-18 14:32:06')
+        assert loc('#customer-channel').input_value()=='Amazon'
+        loc('#purchase-channel-options input[value=Amazon]').uncheck();loc('#purchase-channel-options input[value=Shopify]').check();loc('#customer-profile-save').click()
+        channel('Shopify、Amazon');select('case03');channel('—');select(TID)
+        channel('Shopify、Amazon');summary('2026-11-18 14:32:06')
         print('PASS same purchase channel in view and edit, four exact report values, independent service failure, blank skip, distinct report channels retained, manual save/reopen',flush=True)
         assert not errors,errors
         print('PASS verified production contract on mock transport; full original time shown inline; missing environment cannot display a device time',flush=True)

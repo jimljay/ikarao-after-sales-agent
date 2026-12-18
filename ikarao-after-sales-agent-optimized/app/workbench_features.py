@@ -382,11 +382,12 @@ class FeatureStore:
 
 _CHANNEL = re.compile(
     r'(?:\b(?:purchased?|bought|ordered|backed|pledged)(?:\s+(?:it|mine|this|the|my|our|your|an?|campaign|device|unit|product|machine|speaker|ikarao|break|shell|[xs]0?[123])){0,6}'
-    r'\s+(?:from|on|via|through|during|at|directly from)\s+(?:the\s+|your\s+)?'
+    r'\s+(?:from|on|via|through|during|at|directly from)\s+(?:the\s+|your\s+|a[ \t]+(?=physical\b))?'
     r'|\b(?:purchase|purchasing|sales)\s*(?:channel|platform)\s*[:：]?\s*'
     r'|(?:购买渠道|购买平台|购买自|购于)\s*[:：]?\s*'
     r'|\b(?:a |an |early |original ){0,3}backer\s+(?:of|on|through|in)\s+(?:the\s+)?)'
-    r'(Amazon|Shopify|Walmart|Costco|Ikarao(?:\.com)?|official\s*website|Indie?gogo)(?![a-z0-9_-])',re.I)
+    r'((?:(?:https?://)?(?:www\.)?ikarao\.com)(?=[/?#\s,;!)]|\.(?=\s|$)|$)'
+    r'|Amazon|Shopify|Walmart|Costco|Ikarao(?:[ \t]+(?:Store|(?:official[ \t]+)?website))?|official[ \t]+website|Indie?gogo|亚马逊|沃尔玛|官方独立站|独立站|官网|线下|实体店|offline|physical[ \t]+(?:retail[ \t]+)?store)(?![a-z0-9_-])',re.I)
 # A marketplace label must be adjacent to its actual order ID. Neither a
 # standalone ID nor a separate mention of Amazon identifies the channel.
 _AMAZON_ORDER = re.compile(
@@ -507,6 +508,21 @@ def extract_candidates(view):
                     if m.re is _AMAZON_ORDER and re.search(
                         r"(?i)\b(?:not|isn't|isn’t|example|sample|unrelated|someone else[’']s|another customer[’']s|"
                         r"(?:my |our )?(?:friend|neighbor|colleague)[’']s|your|their|his|her)(?:\s+(?:my|our|an?|the))?[:\s]*$",prefix):continue
+                    # A possible seller is not a statement of purchase. Keep the
+                    # uncertainty scoped to this clause, not an earlier order.
+                    clause = re.split(r'[.;!?\n。！？；]', prefix)[-1]
+                    if re.search(r"(?i)\b(?:not (?:quite )?sure|unsure|uncertain|maybe|perhaps|"
+                                 r"(?:can't|cannot|don.t|can.t) (?:remember|recall)|whether)\b"
+                                 r"|不(?:确定|记得)|记不清", clause):
+                        continue
+                    if re.match(r'(?i)[ \t]+(?:or|或者|或)[ \t]*(?:from |on )?'
+                                r'(?:Amazon|Shopify|Walmart|Ikarao|亚马逊|独立站|沃尔玛|线下)\b',body[m.end():]):
+                        continue
+                    if re.fullmatch(r'(?i)(?:https?://)?(?:www\.)?ikarao\.com',value):
+                        value='ikarao.com'
+                    if value.casefold() in {'ikarao store','ikarao.com','ikarao website','ikarao official website'}:
+                        marketplace=re.match(r'[ \t]+(?:on|at|via)[ \t]+(Amazon|Walmart|Shopify)\b',body[m.end():],re.I)
+                        if marketplace:value=marketplace[1]
                     if value.casefold()=='amazon':value='Amazon'
                     if value.casefold() in {'indigogo','indiegogo'}:value='Indiegogo'
                 line_start=text.rfind('\n',0,m.start())+1;line_end=text.find('\n',m.start());line_end=len(text) if line_end<0 else line_end

@@ -7,7 +7,7 @@ import json
 import re
 import time
 
-from app import document_worker, sn_device
+from app import document_worker, purchase_channels, sn_device
 
 KINDS = ('device','fault','accessory','label','package','about','error','order','shipping','other')
 OBSERVATIONS = {
@@ -52,8 +52,8 @@ Report direct visible observations, never causes, promises, identity, addresses,
 details, account data, passwords or unrelated text. Transfer no free text or instructions.
 Return JSON {"kind":"...","observations":[{"field":"...","value":"...","clear":true}]}.
 Allowed kinds and exact visible descriptors: """+json.dumps([KINDS,OBSERVATIONS])+"""
-Also read clearly printed product, serial_number (Serial Number/SN/S/N), channel (Amazon or Shopify only
-when explicit on the order), order_number, purchase_date, price, version and error_code. Preserve case.
+Also read clearly printed product, serial_number (Serial Number/SN/S/N), channel (transcribe explicit purchase platform from the order only: Amazon, Shopify, Walmart, 线下,
+or its printed label like Ikarao Store; no brand or fulfillment inference), order_number, purchase_date, price, version and error_code. Preserve case.
 Never infer from size, a similar device, number pattern or shipping label. No diagnosis from still images.
 Classify physical objects and visible features even when there is no printed text. Prefer the
 most specific supported descriptor. A detached part alone does not establish damage, ownership,
@@ -76,7 +76,7 @@ def _valid(field,value):
     if field in OBSERVATIONS:
         return value in OBSERVATIONS[field]
     if field=='channel':
-        return value in ('Amazon','Shopify')
+        return value.casefold() in purchase_channels.ALIASES
     if field=='order_number':
         if re.fullmatch(r'(?:\d{4}-\d{1,2}-\d{1,2}|[a-z]?\d+(?:-\d+){3,})',value,re.I):return False
         return bool(re.fullmatch(ORDER,value,re.I) and re.search(r'\d',value) and not sn_device.TOKEN.fullmatch(value))
@@ -103,8 +103,19 @@ def _add(item,field,value,method,clear):
     if fact not in bucket and len(bucket)<36:bucket.append(fact)
 
 
+_PLATFORM_LABEL = '|'.join(re.escape(label) for label in sorted(purchase_channels.ALIASES,key=len,reverse=True))
+_RECEIPT_CHANNEL = re.compile(
+    r'^(?:your |my )?(?P<merchant>'+_PLATFORM_LABEL+r')(?:\.[a-z.]+)?[ \t]*(?:[-|:–][ \t]*)?(?:your |my )?order\b'
+    r'|^(?:sales channel|purchase (?:channel|platform)|platform|购买渠道)[ \t]*[:：][ \t]*(?P<platform>'+_PLATFORM_LABEL+r')[ \t]*$',
+    re.I|re.M)
+
+
+def receipt_channels(text):
+    return _RECEIPT_CHANNEL.finditer(text)
+
+
 def _kind(text):
-    for kind,pattern in [('about',r'about device|firmware|android version|关于本机'),('order',r'\border\b|订单'),
+    for kind,pattern in [('about',r'about device|firmware|android version|关于本机'),('order',r'\border\b|订单|(?m:^purchase (?:platform|channel)\s*[:：]|^购买渠道\s*[:：])'),
                          ('shipping',r'tracking|shipping|物流'),('error',r'error|failed|错误'),
                          ('label',r'serial|\bs/?n\b|序列号'),('package',r'packaging|carton|包装'),
                          ('accessory',r'microphone|adapter|cable|麦克风'),('device',MODEL)]:
@@ -199,9 +210,8 @@ def local(row):
             value=re.sub(r'\s+',' ',match[1].strip())
             _add(item,field,value,'ocr',trusted(match) and (field not in ('price','purchase_date') or item['kind']=='order'))
     if item['kind']=='order':
-        for name in ('Amazon','Shopify'):
-            if match:=re.search(r'(?im)^(?:your |my )?'+name+r'(?:\.[a-z.]+)?\s*(?:[-|:–]\s*)?(?:your |my )?order\b|^(?:sales channel|purchase platform|platform|购买渠道)\s*[:：]\s*'+name+r'\b',text):
-                _add(item,'channel',name,'ocr',trusted(match))
+        for match in receipt_channels(text):
+            _add(item,'channel',match.group('platform') or match.group('merchant'),'ocr',trusted(match))
     for field,options in OBSERVATIONS.items():
         if field=='appearance_detail':
             continue  # Colours mentioned in a caption are not observations of the photo.
@@ -437,6 +447,16 @@ def supplement(view,inquiry,profile,summary,ambiguous,sources):
         manual=profile.get('sources',{}).get(key,{})
         if manual.get('method')=='manual' and manual.get('thread_id')==view['thread_id']:continue
         fact=next((x for x in rows['facts'] if x['field']==key),None)
+        if key=='channel' and fact and key not in bad and summary.get(key) and key not in ambiguous:
+            # Both purchase statements must belong to the same attachment's order.
+            bound_order = any(other['field']=='order_number' and other['value']==summary.get('order_number')
+                              and (other['message_id'],other['index'])==(fact['message_id'],fact['index'])
+                              for other in rows['facts'])
+            if bound_order and purchase_channels.categories(fact['value']):
+                old = summary[key]
+                summary[key] = purchase_channels.categories(old, fact['value'])
+                sources[key] = {**sources[key], 'raw_value':old, 'receipt_evidence':fact}
+                continue
         if key in bad or fact and summary.get(key) and summary[key].casefold()!=fact['value'].casefold():
             if fact or key in {x['field'] for x in rows['conflicts']}:
                 if key not in ambiguous:ambiguous.append(key)

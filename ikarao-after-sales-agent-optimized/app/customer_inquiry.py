@@ -498,4 +498,6 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
             elif photo and not prior:
                 summary['serial_number'] = photo['value']
                 sources['serial_number'] = photo
+    from app import purchase_channels
+    purchase_channels.project(summary,sources,ambiguous,[] if presales else candidates,inquiry,view)
     return (summary,ambiguous,{k:v for k,v in sources.items() if k in summary}) if with_sources else (summary,ambiguous)

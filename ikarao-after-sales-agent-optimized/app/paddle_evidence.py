@@ -33,7 +33,7 @@ def infer(data, branch):
 
 
 def identifiers(rows):
-    from app.image_evidence import INSTRUCTION, PATTERNS, _private, _valid
+    from app.image_evidence import INSTRUCTION, PATTERNS, _kind, _private, _valid, receipt_channels
     lines = []
     scores = []
     blocked = False
@@ -57,6 +57,10 @@ def identifiers(rows):
             end = body.count('\n', 0, hit.end())
             grade = min((v or 0 for v in scores[start:end+1]), default=0)
             output[(field, value)] = grade
+    if _kind(body)=='order':
+        for hit in receipt_channels(body):
+            grade = scores[body.count('\n',0,hit.start())]
+            output[('channel',hit.group('platform') or hit.group('merchant'))] = grade or 0
     return output, blocked
 
 
@@ -64,6 +68,8 @@ def combine(data, reading):
     from app import image_evidence
     passes = {}
     original_tokens = []
+    printed_models = {}
+    catalog_label = re.compile(r'(?:model(?: name)?\s*[:：]\s*)?(' + image_evidence.MODEL + ')', re.I)
     statuses = {}
     blocked = False
     pair = None
@@ -78,6 +84,17 @@ def combine(data, reading):
         try:
             rows = infer(data, branch) if pair is None else pair[branch]
             passes[branch], sensitive = identifiers(rows)
+            if branch == 'text':
+                previous_label = ''
+                for label, grade in rows:
+                    # A single catalog label printed on a package can stand on its own.
+                    # Descriptions, compatibility captions and partial names do not qualify.
+                    match = catalog_label.fullmatch(label.strip())
+                    accessory_caption = re.search(r'(?:compatible with|accessor(?:y|ies) for|fits|适配|适用)\s*[:：]?$', previous_label, re.I)
+                    previous_label = label.strip()
+                    if match and not accessory_caption and image_evidence._score(grade):
+                        name = match[1].casefold()
+                        printed_models[name] = max(printed_models.get(name, 0), grade)
             original_tokens.extend(raw for raw, value in sn_device.image_serial_readings(
                 '\n'.join(text for text, _ in rows)) if raw != value)
             blocked |= sensitive
@@ -93,9 +110,15 @@ def combine(data, reading):
     barcode=reading.get('unverified_code128')
     serials = set(native)
     if barcode:serials.add(barcode)
-    for field, value in sorted(set(passes['text']) | set(passes['layout'])):
+    fields = set(passes['text']) | set(passes['layout'])
+    model_names = {value.casefold() for field, value in fields if field == 'product'}
+    for field, value in sorted(fields):
         score = passes['text'].get((field,value), 0)
         agreed = (field,value) in passes['layout'] and .90 <= score <= 1
+        if field == 'product' and len(model_names) == 1 and value.casefold() in printed_models:
+            # Layout extraction can omit the short rotated text even when text OCR reads it.
+            score = printed_models[value.casefold()]
+            agreed = True
         if field == 'serial_number':
             serials.add(value)
             if barcode==value and .90<=score<=1 and not reading.get('barcode_conflict'):

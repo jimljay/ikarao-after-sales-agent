@@ -6,12 +6,11 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from app import lookup_service_auth
+from app import lookup_service_auth, purchase_channels
 from app.company_device_lookup import queryable_serial, scoped_lookup
 
 
-CHANNELS = {'线下', '亚马逊', '独立站', '沃尔玛'}
-CHANNEL_ALIASES = {'amazon': '亚马逊', 'walmart': '沃尔玛'}
+CHANNELS = {'亚马逊', '独立站', '沃尔玛', *purchase_channels.OPTIONS}
 MAX_ROWS = 200
 MAX_BYTES = 65536
 _DEFAULT_HTTP_TRANSPORT = httpx.HTTPTransport
@@ -159,18 +158,14 @@ def supplement(profile, inquiry, thread_id, shipment):
     # This is a projection over local evidence. Never save report values as a manual edit.
     base = source.get('base_value', summary.get('channel', ''))
     base_source = source.get('base_source', source)
-    if not base and manual.get('method') == 'manual' and manual.get('thread_id') in (None, '', thread_id):
+    if not base and not profile.get('fields',{}).get('channel') and manual.get('method') == 'manual' and manual.get('thread_id') in (None, '', thread_id):
         return  # An explicit clear is a decision, too.
     if 'channel' in profile['ambiguous_fields'] and base_source.get('method') != 'manual':
         base, base_source = '', {}
     reported = [v for v in shipment.get('channels', [shipment.get('channel')]) if v in CHANNELS]
     if not reported:
         return
-    projection = {}
-    for value in [*filter(None, base.split('、')), *reported]:
-        key = value.strip().casefold()
-        projection.setdefault(CHANNEL_ALIASES.get(key, key), value)
-    summary['channel'] = '、'.join(projection.values())
+    summary['channel'] = purchase_channels.categories(base, *reported)
     sources['channel'] = {
         'method': 'metabase_shipment', 'question_id': 210, 'thread_id': thread_id,
         'message_id': shipment['message_id'], 'serial_number': shipment['serial_number'],

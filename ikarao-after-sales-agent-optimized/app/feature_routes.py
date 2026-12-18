@@ -671,6 +671,17 @@ async def put_customer(thread_id:str,payload:CustomerEdit,request:Request):
     if set(payload.fields)-{'name','phone','address','note','language','channel','product','serial_number','order_number'}:raise HTTPException(422,detail='客户字段无效。')
     if any(len(v)>2000 for v in payload.fields.values()) or any(set(p)-{'id','channel','order_number','serial_number','product','address'} or any(len(v)>500 for v in p.values()) for p in payload.purchases):
         raise HTTPException(422,detail='资料字段过长或无效。')
+    from app import purchase_channels
+    if 'channel' in payload.fields or any('channel' in row for row in payload.purchases):
+        current = store().customer(email)
+        prior_rows = {r['id']:r for r in current.get('purchases',[])}
+        edits = [(payload.fields,current.get('fields',{})),
+                 *((row,prior_rows.get(row.get('id'),{})) for row in payload.purchases)]
+        for row,prior in edits:
+            if 'channel' in row and row['channel']!=prior.get('channel',''):
+                if not purchase_channels.valid_edit(row['channel']):
+                    raise HTTPException(422,detail='购买渠道可选择 Amazon、Shopify、Walmart、线下，或留空。')
+                row['channel'] = purchase_channels.categories(row['channel'])
     from app.customer_profiles import manual_save
     s=store();result=conflict(manual_save,s,email,payload.fields,payload.purchases,payload.revision,request.state.actor['name'],thread_id,payload.inquiry.model_dump() if payload.inquiry else None,payload.inquiry_revision);s.audit(actor(request),'customer_confirmed',email)
     from app.company_device_lookup import lookup

@@ -2009,7 +2009,16 @@ function serialState(){
     (!profile.product_summary?.serial_number&&currentPhotoClues(customerData).length>0));
   return {conflict,uncertain};
 }
-const shipmentChannels=new Set(['线下','亚马逊','独立站','沃尔玛']);
+const shipmentChannels=new Set(['线下','亚马逊','独立站','沃尔玛','Amazon','Shopify','Walmart']);
+const purchaseChannelLabels={amazon:'Amazon','亚马逊':'Amazon',shopify:'Shopify','独立站':'Shopify','官网':'Shopify','官方独立站':'Shopify','official website':'Shopify','ikarao store':'Shopify','ikarao.com':'Shopify','ikarao website':'Shopify','ikarao official website':'Shopify',walmart:'Walmart','沃尔玛':'Walmart','线下':'线下',offline:'线下','physical store':'线下','physical retail store':'线下','实体店':'线下'};
+function purchaseChannels(raw){
+  return [...new Set(textField(raw).split('、').map(v=>purchaseChannelLabels[v.trim().toLowerCase()]).filter(v=>typeof v==='string'))].join('、');
+}
+const channelInputs=()=>[...document.querySelectorAll('#purchase-channel-options input')];
+$('purchase-channel-options').onchange=()=>{
+  $('customer-channel').value=channelInputs().filter(input=>input.checked).map(input=>input.value).join('、');
+  $('customer-channel').dispatchEvent(new Event('input',{bubbles:true}));
+};
 function conversationValues(includeShipment=true){
   const profile=customerData.profile, inquiry=currentInquiry();
   const summary=inquiry&&profile.summary_scope==='current_inquiry'?profile.product_summary:{};
@@ -2040,14 +2049,7 @@ function conversationValues(includeShipment=true){
        ['customer_mail','forwarded_receipt','manual'].includes(source.method)||
        (source.method==='attachment_ocr'&&source.reading_status==='read'&&['text','high_confidence_ocr'].includes(source.reading_reliability)))values[key]=value;
   }
-  if(reportValues.length){
-    const unique=new Map();
-    for(const value of [...(values.channel||'').split('、'),...reportValues].filter(Boolean)){
-      const raw=value.trim().toLowerCase(), key=raw==='amazon'?'亚马逊':raw==='walmart'?'沃尔玛':raw;
-      if(!unique.has(key))unique.set(key,value);
-    }
-    values.channel=[...unique.values()].join('、');
-  }
+  values.channel=purchaseChannels([values.channel,...reportValues].filter(Boolean).join('、'));
   return values;
 }
 // Placeholders belong only to the read view. Never seed the form or API with them.
@@ -2120,6 +2122,7 @@ function customerEditMode(enabled){
     input.disabled=!enabled||customerSaving&&!customerStaleMessage;
     input.readOnly=customerSaving;
   }
+  for(const input of channelInputs())input.disabled=!enabled||customerSaving||!!customerStaleMessage;
   for(const id of ['customer-profile-save','customer-edit-cancel'])$(id).classList.toggle('hidden',!enabled);
   $('customer-edit').classList.toggle('hidden',enabled||!customerData);$('customer-edit').disabled=customerSaving||!!customerStaleMessage;
   $('customer-profile-save').disabled=customerSaving||!!customerStaleMessage;$('customer-edit-cancel').disabled=customerSaving;
@@ -2146,9 +2149,10 @@ function startProductEdit(id=''){
   $('customer-phone').closest('label').classList.toggle('hidden',!!record);
   productEditBase={target:id,inquiryRevision:currentInquiry()?.revision,values:{}};
   for(const key of customerKeys){
-    productEditBase.values[key]=textField(value[key]);
+    productEditBase.values[key]=key==='channel'?purchaseChannels(value[key]):textField(value[key]);
     $('customer-'+key).value=productEditBase.values[key];
   }
+  for(const input of channelInputs())input.checked=productEditBase.values.channel.split('、').includes(input.value);
   customerEditMode(true);$('customer-error').textContent='';$('customer-product').focus();
 }
 function fillCustomer(){
@@ -2156,9 +2160,9 @@ function fillCustomer(){
   const p=customerData.profile;$('profile-email').textContent=customerData.email||'';
   const records=p.purchases||[];
   $('customer-background-fields').innerHTML=factRows(p.fields,['language','address','note'],p.sources);
-  $('customer-purchase-view').innerHTML=records.map(r=>'<article class="customer-order"><h4>'+esc(recordKindNames[r.record_kind]||'资料线索')+' · '+esc(r.order_number||r.serial_number||'待核对')+'</h4><p>'+esc(ownershipNames[r.ownership_status]||'归属待核对')+'；资料记录不表示购买次数或设备数量。</p>'+factRows(r,purchaseKeys,r.sources)+'<button type="button" class="button subtle" data-edit-product-record="'+esc(r.id)+'">编辑这条资料</button></article>').join('');
+  $('customer-purchase-view').innerHTML=records.map(r=>'<article class="customer-order"><h4>'+esc(recordKindNames[r.record_kind]||'资料线索')+' · '+esc(r.order_number||r.serial_number||'待核对')+'</h4><p>'+esc(ownershipNames[r.ownership_status]||'归属待核对')+'；资料记录不表示购买次数或设备数量。</p>'+factRows({...r,channel:purchaseChannels(r.channel)},purchaseKeys,r.sources)+'<button type="button" class="button subtle" data-edit-product-record="'+esc(r.id)+'">编辑这条资料</button></article>').join('');
   const clues=p.product_clues||[];
-  if(clues.length)$('customer-purchase-view').innerHTML+='<div id="customer-product-clues"><h4>资料线索 · 尚不代表已购产品</h4>'+clues.map(r=>'<article class="customer-order customer-clue"><h4>资料线索</h4>'+factRows(r,purchaseKeys,r.sources)+(r.evidence?.length?'<details><summary>原始证据</summary>'+r.evidence.map(e=>'<p>'+esc(fieldNames[e.field]||e.field||'线索')+'：'+esc(e.value||'')+'<br>'+esc(sourceText(e))+'</p>').join('')+'</details>':'')+'</article>').join('')+'</div>';
+  if(clues.length)$('customer-purchase-view').innerHTML+='<div id="customer-product-clues"><h4>资料线索 · 尚不代表已购产品</h4>'+clues.map(r=>'<article class="customer-order customer-clue"><h4>资料线索</h4>'+factRows({...r,channel:purchaseChannels(r.channel)},purchaseKeys,r.sources)+(r.evidence?.length?'<details><summary>原始证据</summary>'+r.evidence.map(e=>'<p>'+esc(fieldNames[e.field]||e.field||'线索')+'：'+esc(e.value||'')+'<br>'+esc(sourceText(e))+'</p>').join('')+'</details>':'')+'</article>').join('')+'</div>';
   document.querySelectorAll('[data-edit-product-record]').forEach(b=>b.onclick=()=>{startProductEdit(b.dataset.editProductRecord);$('details-panel').classList.add('hidden');$('board').classList.remove('details-open');$('show-details').setAttribute('aria-expanded','false')});
   $('customer-auto-status').textContent=(p.updated_at?'资料更新时间：'+date(p.updated_at):'暂无资料更新时间');
   const {conflict,uncertain}=serialState();
