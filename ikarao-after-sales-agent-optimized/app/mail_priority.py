@@ -57,7 +57,9 @@ def projection(view, summary, mailbox):
     if not context:return result
     turns = context['turns']
     body = turns[-1].get('body') or ''
-    _, procedure, plan = assess_turn(turns,body,context['subject'],mailbox)
+    from app.mail_outreach import campaign_only
+    campaign = campaign_only(context, mailbox)
+    _, procedure, plan = assess_turn(turns, body, context['subject'], mailbox, campaign=campaign)
     if procedure['disposition'] != 'no_reply' or plan.get('priority_code') in ('promotion','test_notice'):
         result.update({k:v for k,v in plan.items() if k.startswith('priority_')})
         result['business_priority'] = plan.get('priority')

@@ -196,20 +196,22 @@ def confirms_resolution(text):
     return closed and not _still_open(remaining) and not _matches(remaining)
 
 
-def assess_turn(turns, latest, subject, mailbox):
+def assess_turn(turns, latest, subject, mailbox, *, campaign=False):
     """The pre-draft assessment shared by the writer and the mirrored inbox."""
     from dataclasses import replace
     triage = analyze_customer_emotion_and_risk(turns, latest, subject)
-    plan = plan_reply(turns, subject, triage)
+    plan = plan_reply(turns, subject, triage, campaign=campaign)
     active = plan.get('priority_safety') == 'active'
     procedure = case_procedure(turns, subject, mailbox, current_safety=active)
+    if campaign and plan.get('priority_code') == 'promotion':
+        procedure = {**procedure, 'disposition': 'no_reply', 'ids': [], 'guidance': ''}
     risks = [r for r in triage.business_risks if r != SAFETY_RISK]
     if active:
         risks.append(SAFETY_RISK)
     return replace(triage,business_risks=risks), procedure, plan
 
 
-def plan_reply(turns, subject="", triage=None):
+def plan_reply(turns, subject="", triage=None, *, campaign=False):
     """Compute before any business lookup. Only return controlled values."""
     triage = triage or analyze_customer_emotion_and_risk(turns, subject=subject)
     bodies = [clean_customer_text(b).lower().replace("’", "'") for b in customer_turn_bodies(turns)]
@@ -249,7 +251,7 @@ def plan_reply(turns, subject="", triage=None):
     original_text = latest + "\n" + current_title
     priority_text = timing_evidence(original_text)
     score_deadline = deadline if priority_text == original_text or intent == "resolved" else _deadline(priority_text)
-    rating = evaluate(turns, customer_turn_bodies(turns)[-1] if bodies else "", subject, intent, score_deadline)
+    rating = evaluate(turns, customer_turn_bodies(turns)[-1] if bodies else "", subject, intent, score_deadline, campaign=campaign)
     if rating.get("priority_transport"):
         next_step = "Address the return-label and drop-off question. Carrier, label issuance, and safe transport must be checked by a human before packing or moving the device."
         intent = "return_status"
