@@ -87,6 +87,22 @@ def _merge_customer_once(s,email,candidates,thread_id):
             if evidence not in target['evidence']:target['evidence'].append(evidence)
         old=target.get(key,'')
         if old==incoming or (key=='phone' and old and re.sub(r'\D','',old)==re.sub(r'\D','',incoming)):return
+        original=sources.get(key,{})
+        if (key=='channel' and old.casefold()=='ikarao' and incoming.casefold()=='ikarao store'
+                and key not in locks and original.get('method')=='customer_mail'
+                and candidate.get('method') in {'customer_mail','website_form'}
+                and candidate.get('message_id') and original.get('message_id')==candidate['message_id']
+                and candidate.get('thread_id')==original.get('thread_id')==thread_id):
+            # An older parser stopped in the middle of the same source's store name.
+            target[key]=incoming
+            sources[key]=candidate
+            value['conflicts'] = [
+                entry for entry in value['conflicts']
+                if not (entry.get('field')==path and entry.get('current')==old
+                        and entry.get('suggested','').casefold()==incoming.casefold()
+                        and entry.get('source',{}).get('message_id')==candidate['message_id']
+                        and entry.get('source',{}).get('thread_id')==thread_id)]
+            return
         if old or key in locks:
             entry={'field':path,'current':old,'suggested':incoming,'source':candidate}
             if not any(c['field']==path and c['suggested']==incoming for c in value['conflicts']):value['conflicts'].append(entry)

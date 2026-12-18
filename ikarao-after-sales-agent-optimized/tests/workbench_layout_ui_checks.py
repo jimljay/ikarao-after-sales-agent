@@ -98,7 +98,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     assert panel.bounding_box()['height']<=84
     shot('empty-inquiry.png')
     page.locator('#customer-edit').click()
-    assert page.locator('#customer-edit-form input').evaluate_all('els=>els.map(e=>e.value)')==['']*5
+    assert page.locator('#customer-edit-form input:not([type=checkbox])').evaluate_all('els=>els.map(e=>e.value)')==['']*5
     page.locator('#customer-product').fill('Break X2、Shell S3')
     page.locator('#customer-profile-save').click()
     page.wait_for_function("document.querySelectorAll('.consultation-chip').length===2")
@@ -178,7 +178,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     # Hidden legacy data is retained; compact fields alone are editable.
     inquiry_revision=page.evaluate('fixture.profiles.alpha.inquiry.revision')
     page.locator('#customer-edit').click()
-    assert page.locator('#customer-edit-form input').count()==5
+    assert page.locator('#customer-edit-form input:not([type=checkbox])').count()==5
     page.locator('#customer-phone').fill('+1 202 555 0188')
     page.locator('#customer-profile-save').click()
     page.wait_for_function("document.getElementById('customer-profile-view').textContent.includes('0188')")
@@ -214,13 +214,14 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     details()
     page.locator('[data-edit-product-record="second-device"]').click()
     assert page.locator('#customer-serial_number').input_value()=='SECOND-EXPLICIT-SN'
-    page.locator('#customer-channel').fill('Corrected channel')
+    page.locator('#purchase-channel-options input:checked').uncheck()
+    page.locator('#purchase-channel-options input[value=Walmart]').check()
     page.locator('#customer-profile-save').click()
     page.wait_for_function("document.querySelector('#customer-edit-form').classList.contains('hidden') && document.querySelectorAll('.consultation-chip').length===2")
     call=page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body")
     assert 'inquiry' not in call and call['fields']=={}
-    assert call['purchases']==[{'id':'purchase-0'},{'id':'purchase-1'},{'id':'second-device','channel':'Corrected channel'}]
-    assert 'Corrected channel' not in panel.inner_text()
+    assert call['purchases']==[{'id':'purchase-0'},{'id':'purchase-1'},{'id':'second-device','channel':'Walmart'}]
+    assert 'Walmart' not in panel.inner_text()
     details()
     assert page.locator('.customer-clue').count()==10
     assert '资料线索' in page.locator('#customer-purchase-view').inner_text()
@@ -668,7 +669,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     shot('five-fields.png')
     page.locator('#customer-edit').click()
     assert panel.locator('#customer-edit-form label').all_text_contents()==['咨询设备','SN','渠道','订单号','电话']
-    assert panel.locator('#customer-edit-form input').evaluate_all("items=>items.map(e=>e.value)")==['Ikarao Break X1','BKX01-DEMO01234','Amazon','DEMO-ORDER-101','+1 202 555 0100']
+    assert panel.locator('#customer-edit-form input:not([type=checkbox])').evaluate_all("items=>items.map(e=>e.value)")==['Ikarao Break X1','BKX01-DEMO01234','Amazon','DEMO-ORDER-101','+1 202 555 0100']
     check_clean_fields()
     assert panel.locator('#customer-edit-form label').evaluate_all("rows=>rows.every(e=>e.offsetHeight<=30 && e.scrollWidth<=e.clientWidth+1)")
     shot('five-fields-edit.png')
@@ -685,16 +686,16 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     }""")
     for width in (1440,1280,900,390):
         page.set_viewport_size({'width':width,'height':900})
-        check_boxes(['Break X1','BKX019876543000007','Indiegogo','—','—'])
+        check_boxes(['Break X1','BKX019876543000007','—','—','—'])
         if width>=1280:check_two_rows()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         assert panel.bounding_box()['height']<=155
         shot('campaign-%d.png'%width)
     page.set_viewport_size({'width':1440,'height':980})
     page.locator('#customer-edit').click()
-    assert page.locator('#customer-edit-form input').evaluate_all('els=>els.map(e=>e.value)')==['Break X1','BKX019876543000007','Indiegogo','','']
+    assert page.locator('#customer-edit-form input:not([type=checkbox])').evaluate_all('els=>els.map(e=>e.value)')==['Break X1','BKX019876543000007','','','']
     page.locator('#customer-edit-cancel').click()
-    passed('Five identical boxes preserve campaign channel and full serial at four widths with no order, phone or backer rank inferred')
+    passed('Five identical boxes keep unknown campaign channel empty and preserve full serial at four widths with no order, phone or backer rank inferred')
     # Use the trusted channel and order independently. Do not infer a channel
     # in the browser from an order-shaped string or an unrelated form field.
     page.evaluate("""()=>{
@@ -716,7 +717,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
         shot('amazon-two-rows-%d.png'%width)
     page.set_viewport_size({'width':1440,'height':980})
     page.locator('#customer-edit').click()
-    assert page.locator('#customer-edit-form input').evaluate_all('els=>els.map(e=>e.value)')==['Break X2','','Amazon','123-4567890-1234567','']
+    assert page.locator('#customer-edit-form input:not([type=checkbox])').evaluate_all('els=>els.map(e=>e.value)')==['Break X2','','Amazon','123-4567890-1234567','']
     page.locator('#customer-edit-cancel').click()
     check_two_rows()
     passed('Desktop places model, SN, channel and edit on the first row, order and phone on the second, with the same five edit fields')

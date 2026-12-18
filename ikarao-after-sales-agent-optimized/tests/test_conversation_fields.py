@@ -33,7 +33,7 @@ class ConversationFields(unittest.IsolatedAsyncioTestCase):
                 filename='label.jpg',text='SN: BKX019876543210002')]
         customer_profiles.ingest_enriched(self.view,self.store)
         # A cached selection can omit the channel even when a recognized SN is present.
-        self.assertEqual(self.summary()[0],dict(product='Break X1',serial_number='BKX019876543210002',channel='Indiegogo'))
+        self.assertEqual(self.summary()[0],dict(product='Break X1',serial_number='BKX019876543210002'))
         p=types.SimpleNamespace(generate_with_tools=AsyncMock(return_value=types.SimpleNamespace(raw_text=json.dumps(
             dict(models=[dict(message_id='0',name='Break X1')],reason='same device',issue='power',fact_ids=[])))))
         settings=types.SimpleNamespace(llm_api_key='mock',llm_model='offline',llm_provider='test')
@@ -42,8 +42,8 @@ class ConversationFields(unittest.IsolatedAsyncioTestCase):
             inquiry=await inquiry_resolution.resolve(self.store,self.view,self.buyer,settings,p)
             summary,amb,sources=customer_inquiry.product_summary(self.view,self.buyer,inquiry,
                 self.store.customer(self.buyer),self.store.mailbox,True)
-            self.assertEqual(summary['channel'],'Indiegogo')
-            self.assertEqual(sources['channel']['message_id'],'1')
+            self.assertNotIn('channel',summary)
+            self.assertNotIn('channel',sources)
             self.assertFalse(amb)
             self.assertNotIn('order_number',summary)
             self.assertNotIn('phone',summary)
@@ -67,7 +67,7 @@ class ConversationFields(unittest.IsolatedAsyncioTestCase):
         self.add('My Shell S2 purchased on Amazon. Order IKA11111','other@example.test')
         self.add('My Break X1 purchased on Indiegogo. Order IKA22222\nMy phone number is +1 555 101 0101')
         self.add('It still shuts down.')
-        self.assertEqual(self.summary(source_ids=['1'])[0],dict(product='Break X1',channel='Indiegogo',order_number='IKA22222',phone='+1 555 101 0101'))
+        self.assertEqual(self.summary(source_ids=['1'])[0],dict(product='Break X1',order_number='IKA22222',phone='+1 555 101 0101'))
         self.assertNotIn('channel',self.summary(models=['Shell S2'],source_ids=['1'])[0])
         current=customer_inquiry.ensure(self.store,self.view,self.buyer)
         customer_profiles.manual_save(self.store,self.buyer,{'channel':'','order_number':'CUSTOM','phone':''},[],
@@ -131,10 +131,10 @@ class ConversationFields(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('channel',customer_inquiry.product_summary(self.view,self.buyer,
             {**cached,'models':['Shell S2']},self.store.customer(self.buyer),self.store.mailbox)[0])
         current=customer_inquiry.ensure(self.store,self.view,self.buyer)
-        for value in ('Costco',''):
+        for value in ('Walmart',''):
             profile=self.store.customer(self.buyer)
             customer_profiles.manual_save(self.store,self.buyer,{'channel':value},profile['purchases'],
                 profile['revision'],'test','current',inquiry_revision=current['revision'])
             customer_profiles.ingest(self.view,s=self.store)
             summary=customer_inquiry.product_summary(self.view,self.buyer,cached,self.store.customer(self.buyer),self.store.mailbox)[0]
-            self.assertEqual(summary.get('channel',''),value)
+            self.assertEqual(summary.get('channel',''),'Walmart、Amazon' if value else '')

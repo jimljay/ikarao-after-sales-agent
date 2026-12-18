@@ -62,7 +62,7 @@ class Shipment(unittest.TestCase):
         self.fixture(text='My Break X1 is not working. Serial Number: '+SERIAL)
         with patch.object(devices,'fetch',side_effect=AssertionError('activation service was called')):
             first=self.profile()
-            self.assertEqual(first['profile']['product_summary']['channel'],'亚马逊')
+            self.assertEqual(first['profile']['product_summary']['channel'],'Amazon')
             self.assertEqual(first['profile']['product_summary_sources']['channel']['method'],'metabase_shipment')
             self.assertEqual(first['activation']['status'],'unconfigured')
             self.profile()
@@ -70,10 +70,11 @@ class Shipment(unittest.TestCase):
             edited=self.save(first,{'serial_number':SECOND})
             self.assertEqual(edited.json()['shipment_channel']['channel'],'沃尔玛')
             changed=self.profile()
-            self.assertEqual(changed['profile']['product_summary']['channel'],'沃尔玛')
-            self.assertEqual(self.save(changed,{'channel':'经销商核实'}).status_code,200)
+            self.assertEqual(changed['profile']['product_summary']['channel'],'Walmart')
+            self.assertEqual(self.save(changed,{'channel':'经销商核实'}).status_code,422)
+            self.assertEqual(self.save(changed,{'channel':'线下'}).status_code,200)
             manual=self.profile()
-            self.assertEqual(manual['profile']['product_summary']['channel'],'经销商核实、沃尔玛')
+            self.assertEqual(manual['profile']['product_summary']['channel'],'线下、Walmart')
             self.assertEqual(manual['profile']['product_summary_sources']['channel']['base_source']['method'],'manual')
             self.assertEqual(self.save(manual,{'channel':''}).status_code,200)
             self.assertNotIn('channel',self.profile()['profile']['product_summary'])
@@ -104,7 +105,7 @@ class Shipment(unittest.TestCase):
                    'product_summary_sources':{'channel':source}}
         for _ in range(2):
             shipment.supplement(profile,{'latest_message_id':'m'},'t',report)
-            self.assertEqual(profile['product_summary']['channel'],'沃尔玛、线下')
+            self.assertEqual(profile['product_summary']['channel'],'Walmart、线下')
             self.assertEqual(profile['product_summary_sources']['channel']['base_source'],source)
 
     def test_equivalent_customer_and_report_names_keep_both_origins(self):
@@ -114,7 +115,7 @@ class Shipment(unittest.TestCase):
                        'product_summary_sources':{'channel':src},'ambiguous_fields':[]}
             shipment.supplement(profile,{'latest_message_id':'m'},'t',
                 dict(status='found',message_id='m',serial_number=SERIAL,channels=[reported]))
-            self.assertEqual(profile['product_summary']['channel'],customer)
+            self.assertEqual(profile['product_summary']['channel'],customer.title())
             evidence = profile['product_summary_sources']['channel']
             self.assertEqual((evidence['base_source'],evidence['reported_values']),(src,[reported]))
 
@@ -123,7 +124,7 @@ class Shipment(unittest.TestCase):
         self.transport(lambda req: httpx.Response(200,json=data(rows)))
         self.fixture(text='Serial Number: '+SERIAL)
         first = self.profile()
-        self.assertEqual(first['profile']['product_summary']['channel'],'亚马逊')
+        self.assertEqual(first['profile']['product_summary']['channel'],'Amazon')
         from app.feature_routes import store
         with store().db() as db:
             db.execute('UPDATE company_serial_cache SET until=0')
@@ -131,7 +132,7 @@ class Shipment(unittest.TestCase):
         retained = self.profile()
         self.assertEqual(retained['shipment_channel']['status'],'not_found')
         self.assertTrue(retained['shipment_channel']['retained'])
-        self.assertEqual(retained['profile']['product_summary']['channel'],'亚马逊')
+        self.assertEqual(retained['profile']['product_summary']['channel'],'Amazon')
         other = self.save(retained,{'serial_number':SECOND}).json()
         self.assertNotIn('retained',other['shipment_channel'])
         self.assertFalse(self.profile()['profile']['product_summary'].get('channel'))
