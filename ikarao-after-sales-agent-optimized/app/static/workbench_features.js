@@ -2158,7 +2158,7 @@ function fillCustomer(){
 }
 // Only server-classified, scoped evidence belongs here. Do not search OCR
 // text, infer a purchase, or copy image values into the reply or profile.
-const imageFields={product:'设备',serial_number:'SN',channel:'渠道',order_number:'订单号',phone:'电话',
+const imageFields={serial_transcription:'SN 识别原文',product:'设备',serial_number:'SN',channel:'渠道',order_number:'订单号',phone:'电话',
   purchase_date:'购买日期',price:'价格',version:'版本',error_code:'错误代码',symptom:'故障现象',
   accessory:'配件',appearance:'外观',shipping:'物流'};
 const imageMethods={ocr:'文字识别',barcode:'条码',vision:'图像识别'};
@@ -2224,6 +2224,8 @@ function photoStatus(){
 }
 function imageDisplayValue(row){
   const value=textField(row.value).trim();
+  if(row.field==='serial_transcription')
+    return /^(?:BK|GD|SL)[XS][a-z0-9-]{4,47}$/i.test(value)&&/\d/.test(value.slice(4))?value:null;
   // Do not print free-form readings, file names, low-confidence identifiers or sensitive text.
   if(['phone','order_number','serial_number'].includes(row.field))return '';
   if(!value||value.length>180||/[\r\n@<>]|https?:|password|passcode|cvv|cvc|密码|银行卡|卡号|验证码|(?:\d[ -]?){13,19}(?!\d)/i.test(value))return null;

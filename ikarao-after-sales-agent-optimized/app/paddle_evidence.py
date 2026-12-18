@@ -63,6 +63,7 @@ def identifiers(rows):
 def combine(data, reading):
     from app import image_evidence
     passes = {}
+    original_tokens = []
     statuses = {}
     blocked = False
     pair = None
@@ -77,6 +78,8 @@ def combine(data, reading):
         try:
             rows = infer(data, branch) if pair is None else pair[branch]
             passes[branch], sensitive = identifiers(rows)
+            original_tokens.extend(raw for raw, value in sn_device.image_serial_readings(
+                '\n'.join(text for text, _ in rows)) if raw != value)
             blocked |= sensitive
             statuses[branch] = 'read' if rows else 'empty'
         except (OSError, ValueError, KeyError, TypeError, AttributeError, TimeoutError):
@@ -97,7 +100,7 @@ def combine(data, reading):
             serials.add(value)
             if barcode==value and .90<=score<=1 and not reading.get('barcode_conflict'):
                 agreed=True
-        elif field not in ('order_number',) and not agreed:
+        elif field not in ('order_number', 'product') and not agreed:
             continue
         if not agreed and value in native:
             continue
@@ -113,6 +116,8 @@ def combine(data, reading):
     if len(serials)>1:
         reading['serial_conflict'] = True
         reading.pop('verified_code128',None)
+    for raw in list(dict.fromkeys(original_tokens))[:12]:
+        text += ('\n' if text else '') + 'SN: ' + raw
     if text and not reading.get('text'):
         reading.update(kind='image',engine='paddle-local',status='read',confidence=None)
         reading.pop('error', None)
