@@ -239,8 +239,10 @@ async def gmail_call(method: str, *args, **kwargs):
                 if gmail_quota.record(exc, method):
                     raise
                 if getattr(getattr(exc,'resp',None),'status',None)==401 or (type(exc).__name__=='RefreshError' and 'invalid_grant' in str(exc)):
-                    mailboxes.invalidate('revoked' if type(exc).__name__=='RefreshError' else 'temporary')
-                    raise HTTPException(503,detail='邮箱授权已失效，请管理员重新授权。',headers={'X-Mailbox-State':'unavailable'}) from None
+                    revoked = type(exc).__name__=='RefreshError'
+                    mailboxes.invalidate('revoked' if revoked else 'temporary')
+                    detail = '邮箱授权已失效，请管理员重新授权。' if revoked else '暂时无法核实邮箱授权，请管理员重新检测原邮箱。'
+                    raise HTTPException(503,detail=detail,headers={'X-Mailbox-State':'unavailable'}) from None
                 raise
         call = asyncio.create_task(asyncio.to_thread(invoke))
         try:

@@ -57,9 +57,7 @@ class CoolingDown(TimeoutError):
         self.seconds = seconds
 
 
-def retry_after(exc):
-    if isinstance(exc, CoolingDown):
-        return exc.seconds
+def _header_delay(exc):
     headers = getattr(exc, 'resp', {})
     value = (headers.get('retry-after') or headers.get('Retry-After')) if hasattr(headers,'get') else None
     try:
@@ -68,7 +66,15 @@ def retry_after(exc):
         try:
             return max(0, math.ceil(parsedate_to_datetime(str(value)).timestamp() - time.time()))
         except (ValueError, TypeError, OverflowError):
-            pass
+            return None
+
+
+def retry_after(exc):
+    if isinstance(exc, CoolingDown):
+        return exc.seconds
+    delay = _header_delay(exc)
+    if delay is not None:
+        return delay
     # Gmail can give a precise UTC retry time in the JSON error message.
     try:
         message = json.loads(exc.content)['error']['message']
@@ -89,7 +95,7 @@ def error_details(exc):
         return set(), ''
 
 
-def scope(exc):
+def _scope_hint(exc):
     status = getattr(getattr(exc, 'resp', None), 'status', None)
     if status not in (403, 429):
         return ''
@@ -102,7 +108,12 @@ def scope(exc):
         return 'user'
     if re.search(r'per[ _-]?project|project[ _-]?(quota|limit)',detail):
         return 'project'
-    return 'user'
+    return 'unspecified'
+
+
+def scope(exc):
+    hint = _scope_hint(exc)
+    return 'user' if hint == 'unspecified' else hint
 
 
 def _keys(settings):
@@ -132,7 +143,8 @@ def record(exc, operation):
     from app import main, mailboxes
     if isinstance(exc, CoolingDown):
         return exc.seconds
-    target = scope(exc)
+    hint = _scope_hint(exc)
+    target = 'user' if hint == 'unspecified' else hint
     if not target:
         return 0
     key = _keys(main.get_settings())[target]
@@ -155,6 +167,6 @@ def record(exc, operation):
     box = binding.box['id'] if binding else 'default'
     reasons,_ = error_details(exc)
     reason = ','.join(sorted(reasons & {'rateLimitExceeded','userRateLimitExceeded','quotaExceeded'})) or 'unspecified'
-    logging.getLogger(__name__).warning('Gmail quota mailbox=%s operation=%s resource=%s status=%s cooldown_scope=%s retry_s=%s reason=%s',
-        box, operation, resource, exc.resp.status, target, delay, reason)
+    logging.getLogger(__name__).warning('Gmail quota mailbox=%s operation=%s resource=%s status=%s cooldown_scope=%s retry_s=%s reason=%s provider_scope_hint=%s provider_retry_after_header_s=%s',
+        box, operation, resource, exc.resp.status, target, delay, reason, hint, _header_delay(exc))
     return delay

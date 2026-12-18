@@ -157,7 +157,7 @@ class InstagramConnection(unittest.TestCase):
         post([event('a')], [event('a'), event('b'), event('x','wrong-brand')])
         path = '/review/social/threads/' + self.client.get('/review/social/threads').json()['items'][0]['id']
         self.assertEqual({m['id'] for m in self.client.get(path).json()['messages']}, {'a', 'b'})
-        self.assertEqual(self.client.post(path+'/preview', json={'text':'fixture reply'}).status_code, 409)
+        self.assertEqual(self.client.post(path+'/preview', json={'text':'fixture reply','view_version':self.client.get(path).json()['view_version']}).status_code, 409)
         post([event('b')], [event('b')])
         self.assertEqual(len(self.client.get(path).json()['messages']), 2)
-        self.assertEqual(self.client.post(path+'/preview', json={'text':'fixture reply'}).status_code, 200)
+        self.assertEqual(self.client.post(path+'/preview', json={'text':'fixture reply','view_version':self.client.get(path).json()['view_version']}).status_code, 200)

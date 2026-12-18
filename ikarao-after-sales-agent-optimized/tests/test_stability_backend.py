@@ -371,7 +371,10 @@ class Identity(unittest.TestCase):
         box=self.add()
         api=self.fake.service.users().getProfile().execute
         api.side_effect=error(401)
-        self.assertEqual(self.admin.get('/review/drafts/r1',headers=self.h()).status_code,503)
+        denied=self.admin.get('/review/drafts/r1',headers=self.h())
+        self.assertEqual(denied.status_code,503)
+        self.assertIn('重新检测',denied.json()['detail'])
+        self.assertNotIn('已失效',denied.json()['detail'])
         current=self.admin.get(mbtest.ROOT).json()['mailboxes'][1]
         self.assertEqual(current['auth_state'],'temporary')
         url=mbtest.ROOT+'/'+box['id']+'/recheck'
