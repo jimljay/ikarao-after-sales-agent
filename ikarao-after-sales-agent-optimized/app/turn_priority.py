@@ -251,7 +251,7 @@ def effective(code, due_ms, irreversible, now_ms=None, day_end=None):
     return code
 
 
-def evaluate(turns,latest,subject,intent,legacy_deadline,*,now_ms=None):
+def evaluate(turns,latest,subject,intent,legacy_deadline,*,now_ms=None,campaign=False):
     safety,fire,text,title=incident(turns,latest,subject)
     current=(text+' '+title).strip()
     last=turns[-1] if turns else {}
@@ -268,6 +268,8 @@ def evaluate(turns,latest,subject,intent,legacy_deadline,*,now_ms=None):
         r"following up|still waiting|on this|about this|is there (?:any )?(?:news|an? update)|"
         r"请问|有进展吗|有消息吗|催一下|谢谢|[,.!?，。！？\s])+)",text,re.I))
     nature=low_priority(text,title) if safety!='active' else ''
+    if campaign and safety == 'none':
+        nature = 'promotion'
     action_request=shipping_action(current)
     if reminder and not action_request:
         for earlier in reversed(prior):

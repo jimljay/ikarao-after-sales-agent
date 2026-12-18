@@ -526,7 +526,9 @@ class AfterSalesAgentRunner:
         from app.reply_focus import context as focus_context,review as review_focus
         focus=focus_context(turns)
         subject = thread_ctx.get("subject") or ""
-        triage, sop, plan = assess_turn(turns, latest_customer_text, subject, self.settings.support_email)
+        from app.mail_outreach import campaign_only
+        campaign = campaign_only(thread_ctx, self.settings.support_email)
+        triage, sop, plan = assess_turn(turns, latest_customer_text, subject, self.settings.support_email, campaign=campaign)
         sop_audit = {k:sop[k] for k in ('version','ids','disposition')}
         if sop['disposition'] == 'no_reply' and SAFETY_RISK not in triage.business_risks:
             reason = '建议不回复，请人工确认是否仍有待办。原邮件和草稿保持不变。'
