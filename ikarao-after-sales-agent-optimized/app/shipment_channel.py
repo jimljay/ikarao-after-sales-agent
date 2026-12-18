@@ -11,6 +11,7 @@ from app.company_device_lookup import queryable_serial, scoped_lookup
 
 
 CHANNELS = {'线下', '亚马逊', '独立站', '沃尔玛'}
+CHANNEL_ALIASES = {'amazon': '亚马逊', 'walmart': '沃尔玛'}
 MAX_ROWS = 200
 MAX_BYTES = 65536
 _DEFAULT_HTTP_TRANSPORT = httpx.HTTPTransport
@@ -44,12 +45,10 @@ def extract(payload, serial):
             values.add(value)
     if not values:
         return result('not_found', 'no_nonblank_channel')
-    if len(values) > 1:
-        return result('conflict', 'multiple_channels')
-    value = values.pop()
-    if value not in CHANNELS:
+    channels = sorted(values & CHANNELS)
+    if not channels:
         return result('unrecognized', 'unmapped_channel')
-    return result('found', channel=value, question_id=210)
+    return result('found', channels=channels, channel='、'.join(channels), question_id=210)
 
 
 def fetch(cfg, serial, *, deadline=None):
@@ -106,6 +105,25 @@ def fetch(cfg, serial, *, deadline=None):
         return result('error', 'unexpected_response')
 
 
+def remember_channels(db, key, response):
+    """Keep report evidence on the ticket after an empty result; preserve current query status."""
+    db.execute('CREATE TABLE IF NOT EXISTS shipment_channel_evidence '
+               '(scope TEXT PRIMARY KEY, channels TEXT NOT NULL, observed_at REAL NOT NULL)')
+    if response.get('status') == 'found':
+        observed = time.time()
+        db.execute('INSERT OR REPLACE INTO shipment_channel_evidence VALUES (?,?,?)',
+                   (key, json.dumps(response['channels']), observed))
+        return {**response, 'observed_at': observed}
+    if response.get('status') == 'not_found' or response.get('reason') in {
+            'timeout', 'rate_limited', 'connection_failed', 'upstream_error'}:
+        prior = db.execute('SELECT channels,observed_at FROM shipment_channel_evidence WHERE scope=?',(key,)).fetchone()
+        if prior:
+            channels = json.loads(prior[0])
+            return {**response, 'channels':channels, 'channel':'、'.join(channels), 'retained':True,
+                    'observed_at':prior[1], 'question_id':210}
+    return response
+
+
 def lookup(store, view, email, require_archived=None):
     raw = os.getenv('METABASE_SHIPMENT_CONFIG')
     if not raw:
@@ -126,21 +144,35 @@ def lookup(store, view, email, require_archived=None):
     key = lookup_service_auth.cache_identity(os.getenv('METABASE_API_KEY'), 'METABASE')
     if not key:
         return result('unconfigured','missing_service_authorization')
-    return scoped_lookup(store,view,email,cfg,key,'metabase-210-channel-v1',fetch,result,
-                         require_archived=require_archived)
+    return scoped_lookup(store,view,email,cfg,key,'metabase-210-channel-v2',fetch,result, require_archived=require_archived, project_result=remember_channels)
 
 
 def supplement(profile, inquiry, thread_id, shipment):
     summary = profile['product_summary']
-    if (shipment.get('status') != 'found' or shipment.get('serial_number') != summary.get('serial_number')
+    if ((shipment.get('status') != 'found' and not shipment.get('retained'))
+            or shipment.get('serial_number') != summary.get('serial_number')
             or shipment.get('message_id') != inquiry.get('latest_message_id')):
         return
     manual = profile.get('sources', {}).get('channel', {})
-    if manual.get('method') == 'manual' and manual.get('thread_id') in (None, '', thread_id):
+    sources = profile['product_summary_sources']
+    source = sources.get('channel', {})
+    # This is a projection over local evidence. Never save report values as a manual edit.
+    base = source.get('base_value', summary.get('channel', ''))
+    base_source = source.get('base_source', source)
+    if not base and manual.get('method') == 'manual' and manual.get('thread_id') in (None, '', thread_id):
+        return  # An explicit clear is a decision, too.
+    if 'channel' in profile['ambiguous_fields'] and base_source.get('method') != 'manual':
+        base, base_source = '', {}
+    reported = [v for v in shipment.get('channels', [shipment.get('channel')]) if v in CHANNELS]
+    if not reported:
         return
-    if summary.get('channel') or 'channel' in profile['ambiguous_fields']:
-        return
-    summary['channel'] = shipment['channel']
-    profile['product_summary_sources']['channel'] = {
+    projection = {}
+    for value in [*filter(None, base.split('、')), *reported]:
+        key = value.strip().casefold()
+        projection.setdefault(CHANNEL_ALIASES.get(key, key), value)
+    summary['channel'] = '、'.join(projection.values())
+    sources['channel'] = {
         'method': 'metabase_shipment', 'question_id': 210, 'thread_id': thread_id,
-        'message_id': shipment['message_id'], 'serial_number': shipment['serial_number']}
+        'message_id': shipment['message_id'], 'serial_number': shipment['serial_number'],
+        'retained': bool(shipment.get('retained')), 'observed_at': shipment.get('observed_at'),
+        'base_value': base, 'base_source': base_source, 'reported_values': list(dict.fromkeys(reported))}

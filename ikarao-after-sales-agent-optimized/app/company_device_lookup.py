@@ -256,7 +256,7 @@ def lookup(store,view,email,require_archived=None):
                          require_archived=require_archived)
 
 
-def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result,require_archived=None):
+def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result,require_archived=None, *, project_result=None):
     """Cache a narrow projection only for the current authorized device and message."""
     from app.mail_sync import store as mail_store
     bound=mailboxes.current.get()
@@ -288,6 +288,11 @@ def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_r
             ttl={'found':900,'not_found':120,'conflict':120}.get(value['status'],30)
             expires=time.time()+ttl
             with store.db() as db:
+                if project_result:
+                    db.execute('BEGIN IMMEDIATE')
+                    if not db.execute('SELECT 1 FROM company_serial_cache WHERE key=? AND token=?',(key,owner)).fetchone():
+                        return status_result('pending','superseded')
+                    value=project_result(db,key,value)
                 change=db.execute("UPDATE company_serial_cache SET token='',until=?,payload=? WHERE key=? AND token=?",
                                   (expires,json.dumps(value),key,owner))
                 if not change.rowcount:return status_result('pending','superseded')

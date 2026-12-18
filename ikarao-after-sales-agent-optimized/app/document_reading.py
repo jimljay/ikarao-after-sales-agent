@@ -24,7 +24,7 @@ MAX_PAGES=80
 MAX_CHARS=160000
 MAX_IMAGE_PIXELS=30_000_000
 ENGINE='document-ocr-v1'
-IMAGE_ENGINE='image-observations-v5' + ('-dual-local' if paddle_evidence.enabled() else '')
+IMAGE_ENGINE='image-observations-v6' + ('-dual-local' if paddle_evidence.enabled() else '')
 IMAGE_UPGRADE_RETRY_SECONDS=300
 _compile_lock=threading.Lock()
 
@@ -193,7 +193,20 @@ def _tesseract_result(data, png=None, executable=None):
                 confirmed=_confirm_serial(png,box,token,executable)
                 if confirmed is not None:row['serial_confidence']=confirmed
         rows.append(row)
-    return _ocr_result(rows,'tesseract')
+    result = _ocr_result(rows,'tesseract')
+    if png:
+        from PIL import Image
+        boxes = {}
+        with Image.open(io.BytesIO(png)) as frame:
+            width, height = frame.size
+        for words in lines.values():
+            for word, _, (x,y,w,h) in words:
+                for match in matches(word, complete=True):
+                    if w > 0 and h > 0:
+                        boxes.setdefault(match[0], []).append(((x+w/2)/width, (y+h/2)/height))
+        if boxes:
+            result['_serial_centres'] = boxes
+    return result
 
 
 def _deskew_label(data):
@@ -228,6 +241,8 @@ def ocr_image(data):
                               input=png,capture_output=True,timeout=90)
         if result.returncode:raise DocumentError('OCR 引擎读取失败，请核查语言包和图片。')
         first = _tesseract_result(result.stdout,png,tesseract)
+        if png is not data:
+            first.pop('_serial_centres', None)  # Deskewed pixel positions refer to a rotated canvas.
         if first['sn_scores'] or (first['text'].strip() and not any(
                 _SERIAL_LABEL.search(line) for line in first['text'].splitlines())):
             return first
@@ -245,6 +260,8 @@ def ocr_image(data):
                                  input=buf.getvalue(),capture_output=True,timeout=6)
             if not extra.returncode:
                 second=_tesseract_result(extra.stdout,buf.getvalue(),tesseract)
+                if png is not data:
+                    second.pop('_serial_centres', None)
                 if second['sn_scores'] or not first['text'].strip():return second
         except (subprocess.TimeoutExpired, OSError):
             pass
@@ -336,6 +353,31 @@ def _barcode_label(image, *, decoded=None):
     return None
 
 
+def _same_printed_line(image, token, centres):
+    """Locate one native OCR token on the printed strip of the corroborated checksum barcode."""
+    import zxingcpp as zx
+    from PIL import Image, ImageOps
+    if len(centres) != 1:
+        return False
+    frame = ImageOps.grayscale(image)
+    frame.thumbnail((2000, 2000), Image.Resampling.LANCZOS)
+    codes = [b for b in zx.read_barcodes(frame, formats=zx.BarcodeFormat.Code128)
+             if b.valid and b.text == token]
+    if len(codes) != 1:
+        return False
+    pos = codes[0].position
+    start, end = pos.bottom_left, pos.bottom_right
+    dx, dy = end.x-start.x, end.y-start.y
+    squared = dx*dx + dy*dy
+    if squared < 100**2:
+        return False
+    x = centres[0][0]*frame.width - start.x
+    y = centres[0][1]*frame.height - start.y
+    along = (x*dx + y*dy)/squared
+    below = (y*dx - x*dy)/squared
+    return 0 <= along <= 1 and -.01 <= below <= .135
+
+
 def _with_barcode(image,reading):
     from app.sn_device import matches
     decoded=set()
@@ -345,6 +387,16 @@ def _with_barcode(image,reading):
         token=None
     if not decoded:return reading
     existing={m[0] for m in matches(reading['text'],complete=True)}
+    # Repair only an OCR truncation physically located at this same printed line. The
+    # independent label crop AND the checksum have already agreed, including case.
+    extras = existing - decoded
+    if token and decoded == {token} and len(extras) == 1:
+        short = next(iter(extras))
+        if (token.startswith(short) and reading['text'].count(short) == 1 and
+                _same_printed_line(image, token, reading.get('_serial_centres', {}).get(short, []))):
+            reading = {**reading, 'text':reading['text'].replace(short,token,1),
+                       'barcode_short_read':short}
+            existing = {token}
     if len(decoded)>1 or existing-decoded:
         # A conflicting code must not become the single selected device.
         return {**reading,'barcode_conflict':True,'sn_scores':{}}
@@ -425,7 +477,7 @@ def _read_local(data,filename,mime):
             offset+=frame['text'].count('\n')+2
         if frames[0].get('verified_code128'):
             result['barcode_line']=frames[0]['text'].count('\n')
-        for key in ('verified_code128','unverified_code128','barcode_conflict'):
+        for key in ('verified_code128','unverified_code128','barcode_conflict','barcode_short_read'):
             if frames[0].get(key):result[key]=frames[0][key]
         result['image_engine']=IMAGE_ENGINE
         return {**result,'kind':'image','unit':'frame','pages':count,'pages_read':count,'status':'read',

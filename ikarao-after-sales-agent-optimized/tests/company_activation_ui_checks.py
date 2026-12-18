@@ -190,7 +190,7 @@ def run(out,reading='high'):
         assert field.inner_text()=='2026-12-01T19:08:01+08:00'
         for i,(mode,label) in enumerate([('no_date','没有激活时间'),('missing','未匹配到'),('conflict','匹配到不同记录'),('denied','没有获得'),('error','未取得结果')]):
             edit_sn('BKX1a251201%05d'%i);reason(label)
-            channel({'missing':'独立站','error':'线下'}.get(mode,'—'))
+            channel({'missing':'独立站','error':'线下','conflict':'亚马逊、独立站'}.get(mode,'—'))
             assert field.inner_text()=='—' and 'CN-SH' not in note.text_content()
         mode='found';edit_sn('');reason('请先核对')
         assert len(calls)==7 and loc('#editor').input_value()=='Manual reply before correction.'
@@ -244,9 +244,9 @@ def run(out,reading='high'):
         loc('#customer-edit').click()
         assert loc('#customer-channel').input_value()=='亚马逊'
         loc('#customer-channel').fill('客服已核实的渠道');loc('#customer-profile-save').click()
-        channel('客服已核实的渠道');select('case03');channel('—');select(TID)
-        channel('客服已核实的渠道');summary('2026-11-18 14:32:06')
-        print('PASS same purchase channel in view and edit, four exact report values, independent service failure, blank/conflict skip, manual save/reopen',flush=True)
+        channel('客服已核实的渠道、亚马逊');select('case03');channel('—');select(TID)
+        channel('客服已核实的渠道、亚马逊');summary('2026-11-18 14:32:06')
+        print('PASS same purchase channel in view and edit, four exact report values, independent service failure, blank skip, distinct report channels retained, manual save/reopen',flush=True)
         assert not errors,errors
         print('PASS verified production contract on mock transport; full original time shown inline; missing environment cannot display a device time',flush=True)
         print('PASS same-message late result and wrong case-sensitive binding discarded after a manual change',flush=True)
