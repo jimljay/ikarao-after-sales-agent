@@ -424,8 +424,10 @@ class AfterSalesAgentRunner:
         mcp_service: Optional[LingxingMCPService] = None,
         provider: Optional[BaseLLMProvider] = None,
         escalation_provider: Optional[BaseLLMProvider] = None,
+        mail_intake=None,
     ) -> None:
         self.settings = settings
+        self.mail_intake = mail_intake
         self.lingxing = lingxing or LingxingClient(
             app_id=settings.lingxing_app_id,
             app_secret=settings.lingxing_app_secret,
@@ -526,8 +528,13 @@ class AfterSalesAgentRunner:
         from app.reply_focus import context as focus_context,review as review_focus
         focus=focus_context(turns)
         subject = thread_ctx.get("subject") or ""
-        from app.mail_outreach import campaign_only
-        campaign = campaign_only(thread_ctx, self.settings.support_email)
+        ad_decision = 'uncertain'
+        if self.mail_intake and not thread_ctx.get('followup_instruction'):
+            ad_decision = await self.mail_intake(thread_ctx, self.settings, self.provider)
+        if ad_decision == 'in_progress':
+            return dict(processing_error=True, status_label='AI-Escalation', draft_reply='',
+                        reason='广告分类仍在处理，请稍后重试。')
+        campaign = ad_decision == 'pure_promotion'
         triage, sop, plan = assess_turn(turns, latest_customer_text, subject, self.settings.support_email, campaign=campaign)
         sop_audit = {k:sop[k] for k in ('version','ids','disposition')}
         if sop['disposition'] == 'no_reply' and SAFETY_RISK not in triage.business_risks:

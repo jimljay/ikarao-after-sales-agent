@@ -65,12 +65,15 @@ class WorkflowPriority(unittest.TestCase):
         stale = fields(dict(s, triage_input_hash='changed'), mid, START)
         self.assertNotEqual(stale['priority_safety'], 'active')
         self.assertLess(stale['business_priority'], 5)
-        for code in ('promotion', 'test_notice'):
-            with self.subTest(code=code):
-                skipped = fields(dict(s, priority_code=code), mid, START)
-                self.assertEqual(skipped['priority_safety'], 'none')
-                self.assertEqual((skipped['business_priority'], skipped['priority_reason'], skipped['priority_action']),
-                                 POLICY[code])
+        notice = fields(dict(s, priority_code='test_notice'), mid, START)
+        self.assertEqual(notice['priority_safety'], 'none')
+        self.assertEqual((notice['business_priority'], notice['priority_reason'], notice['priority_action']),
+                         POLICY['test_notice'])
+        # A verified current hazard takes precedence over a marketing classification.
+        for decision in ({}, dict(status='ready', key='k', mid=mid, kind='pure_promotion')):
+            with self.subTest(decision=decision):
+                out = fields(dict(s, priority_code='promotion', ad_input='k', ad_decision=decision), mid, START)
+                self.assertEqual((out['business_priority'],out['priority_safety']), (5,'active'))
         override = dict(message_id=mid, priority=3, reason='人工核对')
         manual = fields(dict(s, priority_override=override), mid, START)
         self.assertEqual((manual['priority_source'], manual['business_priority'], manual['priority_reason']),
@@ -145,7 +148,8 @@ class WorkflowPriority(unittest.TestCase):
     def test_no_aging_for_verified_sales_pitch(self):
         turn=msg('Siamo produttori, proponiamo servizi pubblicitari e vi inviamo le nostre tariffe.')
         out,s=self.rate([turn],('sell_to_company','seller_offer','no_customer_request'))
-        self.assertEqual(out['business_priority'],1)
+        self.assertGreater(out['business_priority'],1)
+        s['ad_decision']=dict(mid=turn['id'],key=s['ad_input'],kind='pure_promotion',status='ready')
         self.assertEqual(fields(s,turn['id'],START+241*HOUR)['business_priority'],1)
 
     def test_previous_schema_ready_mark_reopens_for_same_message(self):

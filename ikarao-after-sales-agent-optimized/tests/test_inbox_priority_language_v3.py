@@ -44,8 +44,12 @@ class PriorityEvidence(unittest.TestCase):
     def test_solicitation_and_service_are_distinct(self):
         for text in (AD,'Test message. Please ignore.','Shop now! Limited-time offer. Unsubscribe'):
             s=snapshot(msg(text))
+            if text not in (AD,'Test message. Please ignore.'):
+                self.assertGreater(at(s,0)['business_priority'],1)
+                s['ad_decision']=dict(mid=s['latest_customer_message_id'],key=s['ad_input'],
+                                      status='ready',kind='pure_promotion')
             self.assertEqual([at(s,h)['business_priority'] for h in (0,241)],[1,1])
-            self.assertIsNone(s['priority_waiting_ms'])
+            self.assertIsNone(at(s,241)['priority_wait_hours'])
         for text in ('I want to buy 100 speakers. Can you quote us a price with our logo?',
                      'Is this an authorized dealer?\n----- Forwarded message -----\n'+AD,
                      'My speaker has no sound. '+AD,'My package has not arrived. Can you help?'):

@@ -27,7 +27,10 @@ class Waiting(unittest.TestCase):
                      priority_waiting_ms=HOUR,reply_state="pending",priority_safety="none")
             self.assertEqual(fields(row,"one",now)["business_priority"],4)
             for code in ("promotion","test_notice","closed"):
-                self.assertEqual(fields(dict(row,priority_code=code),"one",now)["business_priority"],1)
+                item=dict(row,priority_code=code)
+                if code=="promotion":
+                    item.update(ad_input="hash",ad_decision=dict(mid="one",key="hash",kind="pure_promotion",status="ready"))
+                self.assertEqual(fields(item,"one",now)["business_priority"],1)
             self.assertEqual(fields(dict(row,priority_code="danger"),"one",now)["business_priority"],5)
             self.assertEqual(fields(dict(row,priority_irreversible=True,priority_deadline_ms=now+1000),"one",now)["business_priority"],5)
             manual=dict(priority=2,message_id="one",reason="人工核实",revision="1")

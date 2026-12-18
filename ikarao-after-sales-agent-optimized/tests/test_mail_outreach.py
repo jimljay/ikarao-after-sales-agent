@@ -42,8 +42,8 @@ class CampaignPolicy(unittest.TestCase):
             summary = dict(reply_state='pending', latest_customer_message_id='m')
             summary.update(projection(view(current), summary, BOX))
             with self.subTest(sender=current['sender']):
-                self.assertEqual(summary['priority_code'], 'promotion')
-                self.assertIsNone(summary['priority_waiting_ms'])
+                self.assertEqual(fields(summary,'m',TIME)['business_priority'],1)
+                summary['ad_decision']=dict(mid='m',key=summary['ad_input'],status='ready',kind='pure_promotion')
                 self.assertEqual(fields(summary, 'm', TIME+30*86400000)['business_priority'], 1)
         self.assertFalse(campaign_only(view(turn('other@example.test')), BOX))
         self.assertFalse(campaign_only(view(turn(BRAND, 'Could you approve a refund?')), BOX))
@@ -66,7 +66,7 @@ class CampaignPolicy(unittest.TestCase):
     def test_recalculation_preserves_manual_drafts_and_other_mailboxes(self):
         db = sqlite3.connect(':memory:')
         self.addCleanup(db.close)
-        db.execute('create table mail_threads(mailbox,id,state,recent,summary,snapshot,updated)')
+        db.execute('create table mail_threads(mailbox,id,state,recent,summary,snapshot,updated,latest_ms)')
         for box, state, recent, manual, current in (
             (BOX, 'pending', 1, False, turn()),
             ('manual@example.test', 'pending', 1, True, turn()),
@@ -78,21 +78,23 @@ class CampaignPolicy(unittest.TestCase):
                            has_agent_draft=True, draft_id='saved', custom_field='keep')
             if manual:
                 summary['priority_override'] = dict(message_id='m',priority=5,reason='human')
-            db.execute('insert into mail_threads values(?,?,?,?,?,?,?)',
+            db.execute('insert into mail_threads values(?,?,?,?,?,?,?,?)',
                        (box,'same-thread-id',state,recent,json.dumps(summary),
-                        zlib.compress(json.dumps(view(current)).encode()),1))
+                        zlib.compress(json.dumps(view(current)).encode()),1,TIME))
         db.commit()
         def rows():
             return dict(db.execute('select mailbox,summary from mail_threads'))
         before = rows()
-        self.assertEqual(reconcile(db)['eligible'], 1)
+        self.assertEqual(reconcile(db)['eligible'], 3)
         self.assertEqual(before, rows())
-        self.assertEqual(reconcile(db, apply=True)['updated'], 1)
+        self.assertEqual(reconcile(db, apply=True)['prepared'], 3)
         after = rows()
-        self.assertEqual([k for k in after if before[k]!=after[k]], [BOX])
+        for box in before:
+            old,new=json.loads(before[box]),json.loads(after[box])
+            self.assertEqual(old,{k:v for k,v in new.items() if k not in ('ad_input','ad_prior_key')})
         fixed = json.loads(after[BOX])
-        self.assertEqual((fixed['business_priority'],fixed['draft_id'],fixed['custom_field']), (1,'saved','keep'))
-        self.assertEqual(reconcile(db, apply=True)['already_current'], 1)
+        self.assertEqual((fixed['business_priority'],fixed['draft_id'],fixed['custom_field']), (4,'saved','keep'))
+        self.assertFalse(reconcile(db, apply=True))
         self.assertEqual(after, rows())
 
 
@@ -103,7 +105,9 @@ class CampaignDraft(unittest.TestCase):
     ready = runner_fixture.SelectedProcedure.ready
 
     def test_platform_campaign_new_draft_and_rewrite_are_advisory(self):
+        from unittest.mock import AsyncMock
         self.setup_ticket(NEWS, SUBJECT)
+        self.agent.mail_intake=AsyncMock(return_value='pure_promotion')
         result = asyncio.run(main.handle_thread('t1'))
         self.assertTrue(result.get('suggested_no_reply'), result)
         self.assertEqual(result['action'], 'needs_manual')
@@ -123,6 +127,7 @@ class CampaignDraft(unittest.TestCase):
         saved = {'thread_id':'campaign', 'parent_rfc_id':'<campaign@example.test>', 'reply_body':'Existing hand-written reply'}
         async def check():
             with (patch('app.mail_sync.store', return_value=SimpleNamespace(get=lambda tid:thread)),
+                  patch('app.mail_ad_gate.already_confirmed',return_value=True),
                   patch.object(review_routes, 'start_selected_job') as start,
                   patch.object(review_routes, 'draft_details', AsyncMock(return_value=saved))):
                 for existing, status in ((None, 'paused'), (None, 'paused'), (saved, 'ready')):

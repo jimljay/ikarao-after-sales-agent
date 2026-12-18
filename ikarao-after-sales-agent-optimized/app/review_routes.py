@@ -1521,8 +1521,8 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
         raise lookup.exception()
     if blocked:=await asyncio.to_thread(current_disposition):
         return blocked
-    from app.mail_outreach import campaign_only
-    if done and campaign_only(view, main.get_settings().support_email):
+    from app.mail_ad_gate import already_confirmed
+    if done and await asyncio.to_thread(already_confirmed, view, main.get_settings().support_email, thread_id):
         return {'status':'paused','reason':'promotion','thread':view,'job_id':None}
     if manual_generate:
         main.require_llm()

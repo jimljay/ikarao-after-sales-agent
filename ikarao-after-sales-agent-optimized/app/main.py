@@ -100,11 +100,12 @@ def get_state_store():
 
 
 def get_agent_runner():
+    from app.mail_ad_gate import before_draft
     if get_settings() is not base_settings():
-        return AfterSalesAgentRunner(get_settings())
+        return AfterSalesAgentRunner(get_settings(), mail_intake=before_draft)
     global _agent_runner
     if _agent_runner is None:
-        _agent_runner = AfterSalesAgentRunner(get_settings())
+        _agent_runner = AfterSalesAgentRunner(get_settings(), mail_intake=before_draft)
     return _agent_runner
 
 

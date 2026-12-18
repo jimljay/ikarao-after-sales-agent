@@ -82,7 +82,8 @@ def waiting_start(turns, clean, closed):
             continue
         if closed.search(text) and not re.search(r"\?|？|\b(?:but|still|however|except)\b|但是|仍然", text, re.I):
             break
-        if low_priority(text, turn.get('subject') or '') or thanks_only(text) or _ACK.search(text):
+        nature = low_priority(text, turn.get('subject') or '')
+        if nature == 'test_notice' or (nature == 'promotion' and turn is not turns[-1]) or thanks_only(text) or _ACK.search(text):
             continue
         if not text and not turn.get('attachments') and not turn.get('subject'):
             continue

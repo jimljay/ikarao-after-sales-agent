@@ -291,8 +291,8 @@ def combine(summary,parent,code,rank):
     # Exact policy signals, manual decisions (applied by the caller), and verified clocks win.
     if code in ('promotion','test_notice','danger') or not rank:
         return rank,False
-    if kind=='outbound_pitch' and code in ('routine','company') and summary.get('priority_safety') in ('none',None):
-        return 1,True
+    if kind=='outbound_pitch':
+        kind=''  # Only the explicit campaign gate may suppress a customer action.
     if code=='closed' and kind not in ('active_danger','failed_action','delivery_dispute','claim_window','company_action','blocked_use','missed_commitment','return_decision','dispatch_decision'):
         return rank,False
     if kind=='resolved' and code in ('routine','company','impact') and rank<=3 and summary.get('priority_safety') in ('none',None):
