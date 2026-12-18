@@ -1,6 +1,7 @@
 """Local evidence for inbox ranking. Does not send, change dispositions or use an LLM."""
 from __future__ import annotations
 
+import os
 import re
 
 HOUR = 3600000
@@ -97,6 +98,8 @@ def aging(rank, reason, action, start, now):
     elapsed = max(0, now - start)
     hours = int(elapsed // HOUR)
     floor = 5 if elapsed > 72*HOUR else 4 if elapsed > 48*HOUR else 3 if elapsed > 24*HOUR else 2
+    if os.getenv('MAIL_PRIORITY_WAIT_CAP_4', '').lower() == 'true':
+        floor = min(floor, 4)
     severe = elapsed >= 240*HOUR
     if floor > rank or severe:
         delay = '严重超时，' if severe else ''

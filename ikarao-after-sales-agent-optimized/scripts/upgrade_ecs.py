@@ -223,6 +223,8 @@ def upgrade():
     parser.add_argument('--repair-customer-records',action='store_true')
     parser.add_argument('--expected-auto-drafting',choices=('paused','enabled'),default='paused',
                         help='Validate the operator-confirmed existing setting without changing it.')
+    parser.add_argument('--mail-priority-wait-cap-4', choices=('true','false'),
+                        help='Set the waiting-only priority cap on the new container; otherwise retain its previous setting.')
     parser.add_argument('--recover',action='store_true')
     args=parser.parse_args()
     args.backup_dir=args.backup_dir.resolve()
@@ -244,6 +246,8 @@ def upgrade():
     writers(root,old['Id'])
     verify_idle(root)
     env=dict(x.split('=',1) for x in old['Config']['Env'] if '=' in x)
+    if args.mail_priority_wait_cap_4 is not None:
+        env['MAIL_PRIORITY_WAIT_CAP_4'] = args.mail_priority_wait_cap_4
     if not env.get('CRON_SHARED_SECRET'):raise RuntimeError('Existing private API credential is missing')
     candidate_id=verify_recognition(args.image,args.version)
     writers(root,old['Id'])
