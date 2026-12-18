@@ -14,6 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import instagram_connection as ig
+from app.instagram_content import label as content_label
 from app.instagram_contacts import valid_username
 from app.meta_messaging import ASSETS, secret
 from app.review_routes import access, require_send
@@ -99,30 +100,39 @@ def save_message(store, record):
                created_at=stamp, kind='social-messages:' + thread_id)
     if record.get('delivery') in ('primary', 'standby', 'graph_sync'):
         row['delivery'] = record['delivery']
+    if channel == 'instagram':
+        types = record.get('content_types') or []
+        if types or (not row['text'] and not row['attachment_types']):
+            row['content_types'] = types or ['unknown']
     # A webhook retry repairs a partially applied write, retaining the first copy.
     withdrawn = channel == 'instagram' and record.get('withdrawn') is True
 
     def merge_message(old):
         if withdrawn and (not old or old['kind'] == 'social-withdrawal'):
             # The original may arrive later via webhook replay or history sync.
-            return {'kind': 'social-withdrawal'}, (None, False)
+            return {'kind': 'social-withdrawal'}, (None, False, False)
         if old and old['kind'] != 'social-withdrawal':
             if withdrawn and not old.get('withdrawn'):
-                redacted = dict(old, withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[])
-                return redacted, (redacted, False)
+                redacted = dict(old, withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[], content_types=[])
+                return redacted, (redacted, False, True)
+            enriched = (not old.get('withdrawn') and not old.get('text') and not old.get('attachment_types')
+                        and old.get('content_types') in (None, [], ['unknown'])
+                        and row.get('content_types') not in (None, [], ['unknown']))
+            if enriched:
+                old = dict(old, content_types=row['content_types'])
             received = row.get('delivery')
             if not withdrawn and received in ('primary', 'standby') and (
                 old.get('delivery') == 'graph_sync' or (channel == 'facebook' and not old.get('delivery'))
                 or (received == 'primary' and old.get('delivery') == 'standby')
             ):
                 updated = dict(old, delivery=received)
-                return updated, (updated, False)
-            return None, (old, False)
+                return updated, (updated, False, enriched)
+            return old if enriched else None, (old, False, enriched)
         if old:
-            row.update(withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[])
-        return row, (row, True)
+            row.update(withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[], content_types=[])
+        return row, (row, True, True)
 
-    msg, inserted = store._atomic(key, merge_message)
+    msg, inserted, changed = store._atomic(key, merge_message)
     if msg is None:
         return
     inbound = msg['direction'] == 'inbound'
@@ -131,6 +141,8 @@ def save_message(store, record):
     def merge(old):
         thread = old or dict(id=thread_id, kind=thread_kind(channel, asset), channel=channel,
                              asset_id=asset, peer_id=peer, last_inbound_ms=0)
+        if changed:
+            thread['message_version'] = thread.get('message_version', 0) + 1
         if inbound and (channel == 'instagram' or msg.get('delivery') in ('primary','standby','graph_sync')):
             last = (thread['last_inbound_ms'], thread.get('last_inbound_mid', ''))
             if (stamp, mid) > last:
@@ -146,7 +158,7 @@ def save_message(store, record):
             if mid == thread.get('last_mid') and thread.get('last_withdrawn'):
                 return thread, None
             thread.update(last_withdrawn=bool(msg.get('withdrawn')), last_timestamp_ms=stamp, created_at=stamp, last_mid=mid,
-                          last_message=msg['text'] or ('[附件]' if msg['attachment_types'] else ''),
+                          last_message=msg['text'] or content_label(msg.get('content_types', [])) or ('[附件]' if msg['attachment_types'] else ''),
                           status='pending' if inbound else 'replied')
         return thread, None
 
@@ -188,6 +200,8 @@ def query_rows(store, kinds, view, limit, offset):
 
 def public(row, fields):
     result = {name: row[name] for name in fields}
+    if fields is MESSAGE_FIELDS and row.get('content_types') and not row.get('withdrawn'):
+        result['content_label'] = content_label(row['content_types'])
     if fields is THREAD_FIELDS and row.get('channel') == 'facebook':
         from app.facebook_contacts import valid_name
         result['peer_name'] = valid_name(row.get('peer_name')) if row.get('peer_name_verified') is True else None
@@ -279,13 +293,22 @@ def detail(thread_id: str, limit: int = Query(100, ge=1, le=100), offset: int = 
         rows = display_page(db(),thread,limit+1,offset,background_tasks)
     else:
         rows = query_rows(db(), ['social-messages:' + thread_id], 'history', limit + 1, offset)
-    return dict(thread=public(thread, THREAD_FIELDS), has_more=len(rows) > limit,
+    return dict(view_version=view_version(thread), thread=public(thread, THREAD_FIELDS), has_more=len(rows) > limit,
                 messages=[public(row, MESSAGE_FIELDS) for row in reversed(rows[:limit])])
+
+
+def view_version(thread):
+    return digest(thread['id'], thread.get('message_version', 0), thread.get('last_mid'),
+                  thread.get('last_withdrawn', False), thread.get('standby_only', False))
+
+
+STALE = '会话已更新，请先查看最新消息，再发送草稿。'
 
 
 class Preview(BaseModel):
     model_config = ConfigDict(extra='forbid')
     text: str = Field(min_length=1, max_length=2000)
+    view_version: str | None = Field(default=None, max_length=64)
 
 
 class Confirm(BaseModel):
@@ -293,13 +316,17 @@ class Confirm(BaseModel):
     token: str = Field(min_length=32, max_length=128)
 
 
-def check_delivery(thread):
+def check_reply_state(thread):
     if thread.get('standby_only'):
         raise HTTPException(409, '此对话仅收到待命通知，尚未取得回复控制权。')
-    if not reply_configured(thread['channel']):
-        raise HTTPException(503, '原渠道回复尚未配置。')
     if not 0 <= time.time() * 1000 - thread['last_inbound_ms'] < DAY_MS:
         raise HTTPException(409, '会话不在普通回复时限内。')
+
+
+def check_delivery(thread):
+    check_reply_state(thread)
+    if not reply_configured(thread['channel']):
+        raise HTTPException(503, '原渠道回复尚未配置。')
     # During controlled acceptance, only explicitly designated recipients can be used.
     setting = 'META_' + thread['channel'].upper() + '_TEST_PEERS'
     restricted = 'META_FACEBOOK_TEST_PEERS' in os.environ or 'META_INSTAGRAM_TEST_PEERS' in os.environ
@@ -311,6 +338,8 @@ def check_delivery(thread):
 def preview(thread_id: str, body: Preview, actor: str = Depends(reviewer)):
     thread = get_thread(thread_id)
     check_delivery(thread)
+    if body.view_version != view_version(thread):
+        raise HTTPException(409, STALE)
     text = body.text.strip()
     if not text:
         raise HTTPException(422, '请输入回复内容。')
@@ -318,7 +347,7 @@ def preview(thread_id: str, body: Preview, actor: str = Depends(reviewer)):
         raise HTTPException(422, 'Instagram 文本回复超过长度限制。')
     token = secrets.token_urlsafe(32)
     expires = int(time.time()) + 300
-    intent = dict(actor=actor, thread_id=thread_id, last_mid=thread['last_mid'],
+    intent = dict(actor=actor, thread_id=thread_id, view_version=body.view_version,
                   text=text, expires_at=expires, state='ready', kind='social-preview')
     db()._atomic('social-preview:' + digest(token), lambda _: (intent, None))
     return dict(token=token, text=text, channel=thread['channel'], peer_id=thread['peer_id'], expires_at=expires)
@@ -365,7 +394,10 @@ def reply(thread_id: str, body: Confirm, actor: str = Depends(reviewer), backgro
     check_delivery(thread)
 
     def claim(row):
-        if row.get('dispatch') or row['last_mid'] != intent['last_mid']:
+        if not row or view_version(row) != intent.get('view_version'):
+            raise HTTPException(409, STALE)
+        check_reply_state(row)
+        if row.get('dispatch'):
             raise HTTPException(409, '会话已更新或有发送待核实，请刷新。')
         return dict(row, dispatch=nonce), None
 

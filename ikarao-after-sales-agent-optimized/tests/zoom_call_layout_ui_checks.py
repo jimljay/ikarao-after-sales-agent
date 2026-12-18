@@ -180,6 +180,13 @@ with ExitStack() as stack:
     expect(loc('#phone-recording-state')).to_have_text('无可用录音')
     expect(loc('#phone-audio')).to_be_hidden()
     expect(loc('#phone-case')).to_be_hidden()
-    expect(loc('#phone-transcript')).to_have_text('无可访问的文字稿')
+    expect(loc('#phone-transcript')).to_have_text('尚未匹配到这通来电的录音，暂无文字稿。')
+    for state, expected in [
+        ('录音受限','工作台未取得这通来电的文字稿访问许可。'),
+        ('录音尚未就绪','已收到录音编号，暂未取得对应的录音或文字稿。'),
+    ]:
+        page.evaluate('state=>showPhoneRecord({...phoneListSnapshot[0],media_state:state})',state)
+        expect(loc('#phone-transcript')).to_have_text(expected)
+        expect(loc('#phone-audio')).to_be_hidden()
     assert not any('zoom_history_' in path for _,path,_ in traffic[before:])
     print('PASS: metadata-only call automatically joins existing list; selection and follow-up retained, zero media requests.')

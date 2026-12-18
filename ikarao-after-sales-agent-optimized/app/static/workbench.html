@@ -446,7 +446,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 <body>
 <div class="app"><nav class="rail" aria-label="主导航"><div class="brand">i.</div><button class="nav channel-nav" id="mail-entry" aria-controls="mail-folders" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>邮箱<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div id="mail-folders" class="nav-folders" role="group" aria-label="邮箱文件夹"><button class="nav active" aria-current="page" data-tab="drafts">待回复</button><button class="nav" data-tab="mail">已回复</button><button class="nav" data-tab="archive">历史邮件</button></div><button class="nav channel-nav" id="facebook-entry" aria-controls="facebook-folders" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 21V13h3l.5-3H14V8.5c0-1.2.4-2 2-2h2V3.4c-.7-.1-1.6-.2-2.6-.2-3 0-5 1.9-5 5.2V10H8v3h2.4v8"/></svg>Facebook<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div class="nav-folders" id="facebook-folders" role="group" aria-label="Facebook文件夹" hidden><button class="nav" data-tab="facebook-pending">待回复</button><button class="nav" data-tab="facebook-replied">已回复</button><button class="nav" data-tab="facebook-history">历史消息</button></div>
 <button class="nav channel-nav" id="instagram-entry" aria-controls="instagram-folders" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.3" cy="6.7" r=".7"/></svg>IG<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div class="nav-folders" id="instagram-folders" role="group" aria-label="IG文件夹" hidden><button class="nav" data-tab="instagram-pending">待回复</button><button class="nav" data-tab="instagram-replied">已回复</button><button class="nav" data-tab="instagram-history">历史消息</button></div><button class="nav channel-nav" data-tab="calls" aria-controls="phone-view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 3 3 4-2 3a15 15 0 0 0 6 6l3-2 4 3-1 3c-1 3-7 1-12-4S1 5 4 4z"/></svg>来电</button><div class="bottom"><button class="user" id="my-password" title="个人资料与权限" aria-label="个人资料与权限">IK</button></div></nav>
-<main class="workspace"><header class="top"><div class="top-title">IKARAO<span>客服工作台</span></div><button class="button subtle icon-tool" id="toggle-list" aria-label="收起或展开邮件列表" data-tool-tip="收起或展开邮件列表"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9 4v16"/></svg></button><div class="top-right"><span class="demo-badge hidden" id="mode-badge">本地工作台</span><button class="button subtle auto-status" id="auto-status" aria-label="运行状态" aria-haspopup="dialog" aria-controls="health-panel">检查中</button><div class="mailbox"><span class="dot"></span><span id="mailbox">邮箱未连接</span><select id="inbox-selector" class="hidden" aria-label="切换收件箱"></select></div><button class="button subtle hidden" id="open-learning">学习案例</button><button type="button" class="button subtle" id="current-user" aria-label="我的账号"></button><button class="button subtle icon-tool" id="refresh" aria-label="刷新邮件" data-tool-tip="刷新邮件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6"/><path d="M5.2 9a7.2 7.2 0 0 1 12.2-3L20 9M4 15l2.6 3a7.2 7.2 0 0 0 12.2-3"/></svg></button><button class="button subtle icon-tool" id="open-settings" aria-label="设置" data-tool-tip="设置" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.50 8.25 L19.17 9.81 L21.23 10.21 L21.23 13.79 L19.17 14.19 L18.50 15.75 L17.49 17.11 L18.17 19.09 L15.06 20.89 L13.69 19.31 L12.00 19.50 L10.31 19.31 L8.94 20.89 L5.83 19.09 L6.51 17.11 L5.50 15.75 L4.83 14.19 L2.77 13.79 L2.77 10.21 L4.83 9.81 L5.50 8.25 L6.51 6.89 L5.83 4.91 L8.94 3.11 L10.31 4.69 L12.00 4.50 L13.69 4.69 L15.06 3.11 L18.17 4.91 L17.49 6.89 Z"/><circle cx="12" cy="12" r="3"/></svg></button><button class="button primary" id="new-mail" aria-haspopup="dialog">写邮件</button><button class="button subtle" id="logout">退出</button></div></header>
+<main class="workspace"><header class="top"><div class="top-title">IKARAO<span>客服工作台</span></div><button class="button subtle icon-tool" id="toggle-list" aria-label="收起或展开邮件列表" data-tool-tip="收起或展开邮件列表"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9 4v16"/></svg></button><div class="top-right"><span class="demo-badge hidden" id="mode-badge">本地工作台</span><button class="button subtle auto-status" id="auto-status" aria-label="运行状态" aria-haspopup="dialog" aria-controls="health-panel">检查中</button><div class="mailbox"><span class="dot"></span><span id="mailbox">正在核对邮箱…</span><button type="button" id="retry-connection" class="button subtle hidden">重新检查</button><select id="inbox-selector" class="hidden" aria-label="切换收件箱"></select></div><button class="button subtle hidden" id="open-learning">学习案例</button><button type="button" class="button subtle" id="current-user" aria-label="我的账号"></button><button class="button subtle icon-tool" id="refresh" aria-label="刷新邮件" data-tool-tip="刷新邮件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6"/><path d="M5.2 9a7.2 7.2 0 0 1 12.2-3L20 9M4 15l2.6 3a7.2 7.2 0 0 0 12.2-3"/></svg></button><button class="button subtle icon-tool" id="open-settings" aria-label="设置" data-tool-tip="设置" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.50 8.25 L19.17 9.81 L21.23 10.21 L21.23 13.79 L19.17 14.19 L18.50 15.75 L17.49 17.11 L18.17 19.09 L15.06 20.89 L13.69 19.31 L12.00 19.50 L10.31 19.31 L8.94 20.89 L5.83 19.09 L6.51 17.11 L5.50 15.75 L4.83 14.19 L2.77 13.79 L2.77 10.21 L4.83 9.81 L5.50 8.25 L6.51 6.89 L5.83 4.91 L8.94 3.11 L10.31 4.69 L12.00 4.50 L13.69 4.69 L15.06 3.11 L18.17 4.91 L17.49 6.89 Z"/><circle cx="12" cy="12" r="3"/></svg></button><button class="button primary" id="new-mail" aria-haspopup="dialog">写邮件</button><button class="button subtle" id="logout">退出</button></div></header>
 <section id="health-strip" class="hidden" role="status">
   <div class="health-heading"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3Z"/><path d="M12 9v5m0 2v2"/></svg><strong id="health-title"></strong></div>
   <span id="health-last"></span><span id="health-impact"></span>
@@ -492,7 +492,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 <div id="social-view" data-pane="list" hidden>
 <section class="social-list"><div class="social-head"><h2 id="social-title">社交私信</h2><button class="button subtle" id="social-refresh">刷新</button></div><p class="social-note" role="status" id="social-status"></p><div class="social-scroll" id="social-rows"></div><button class="button subtle hidden" id="social-more">加载更多</button></section>
 <section class="social-thread"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="list">返回列表</button><h2>客户对话</h2><button class="button subtle social-mobile" data-social-pane="draft">回复草稿</button></div><p class="social-note" id="social-recipient"></p><div class="social-scroll" id="social-messages"></div></section>
-<section class="social-draft"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="thread">返回对话</button><h2>回复草稿</h2></div><p class="social-note" id="social-sender"></p><textarea id="social-editor" maxlength="2000" aria-label="私信回复正文" placeholder="选择会话后编辑回复" disabled></textarea><div class="social-footer"><small role="status" id="social-draft-state"></small><button class="button primary" id="social-send" disabled>发送</button></div></section></div>
+<section class="social-draft"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="thread">返回对话</button><h2>回复草稿</h2></div><p class="social-note" id="social-sender"></p><textarea id="social-editor" maxlength="2000" aria-label="私信回复正文" placeholder="选择会话后编辑回复" disabled></textarea><div class="social-footer"><small role="status" id="social-draft-state"></small><button id="social-reread" class="button subtle" hidden>查看最新会话</button><button class="button primary" id="social-send" disabled>发送</button></div></section></div>
 <section class="board" id="board"><aside class="list"><div class="list-top"><div class="list-title hidden"><span id="list-title">待审核草稿</span> <span class="count" id="draft-count">0</span></div><label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" placeholder="搜索邮件…" aria-label="搜索草稿"></label><div class="mail-order"><select class="hidden" id="mail-source-filter" aria-label="邮箱来源"><option value="all">全部邮箱</option></select><select class="hidden" id="mail-channel" aria-label="来信渠道"><option value="all">全部渠道</option><option value="official">官网邮箱</option></select><button type="button" id="mail-sort" title="切换为最早在前">最新在前 ↓</button></div><div class="filters"><button class="filter active" data-filter="all">全部</button><button class="filter" data-filter="ready">有草稿</button><button class="filter" data-filter="attention">待起草</button><button type="button" id="priority-sort" class="hidden" role="switch" aria-checked="false"><span aria-hidden="true"></span>紧急优先</button></div><div class="filters hidden" id="history-filters" aria-label="历史邮件范围"><button class="filter active" data-archive="all">全部</button><button class="filter" data-archive="no_reply">不回复</button><button class="filter" data-archive="notice">系统通知</button></div></div><div id="history-export-bar" class="history-export-bar hidden">
 <span id="history-export-count" role="status"></span><button type="button" id="choose-export" title="选择要导出的邮件" aria-label="选择要导出的邮件">选择邮件</button>
 <details id="history-export-menu"><summary aria-label="历史邮件导出选项">导出<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class="history-export-options"><button type="button" id="export-excel">逐封导出 TXT<small>导出全部匹配邮件</small></button><button type="button" id="export-threads">按对话导出 TXT<small id="export-thread-count">已配对的来信与回复</small></button></div></details>
@@ -590,7 +590,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 <p id="feedback-message" role="status" class="learn-caption"></p>
 <div class="learn-decisions"><button class="button hidden" id="feedback-reload">重新读取</button><button class="button primary" id="feedback-save">保存评价</button></div></dialog>
 <dialog id="confirmation"><div class="modal-head"><h2>确认发送这封回复？</h2><p>请最后核对收件人和正文。确认后会通过已连接的 Gmail 邮箱真实发出。</p></div><div class="modal-details"><div class="field-row"><span class="field-key">发件人</span><span class="field-value"><span id="confirm-from"></span></span></div><div class="field-row"><span class="field-key">收件人 To</span><span class="field-value" id="confirm-recipient"></span></div><div class="field-row"><span class="field-key">主题</span><span class="field-value" id="confirm-subject"></span></div><div class="field-row"><span class="field-key">抄送 Cc</span><span class="field-value" id="confirm-cc"></span></div><div class="field-row"><span class="field-key">密送 Bcc</span><span class="field-value" id="confirm-bcc"></span></div><div class="field-row hidden" id="confirm-files-row"><span class="field-key">附件</span><span class="field-value" id="confirm-files"></span></div><p id="confirm-language-warning" class="muted hidden" role="status"></p><div class="preview-body" id="confirm-body" translate="no"></div><details id="confirm-context" class="hidden"><summary>查看将参考的对话（引用已折叠）</summary><div id="confirm-context-body" translate="no" class="confirm-context-text"></div></details></div><footer class="modal-footer"><label class="check"><input type="checkbox" id="approved"><span id="confirm-check-text">我已检查收件人及完整正文，确认可以发送。</span></label><p class="confirm-help" id="confirm-help">勾选上方确认后，点击右下角按钮继续。</p><div class="modal-actions"><button class="button" id="cancel">返回修改</button><button class="button primary" id="final-send" disabled>确认发送</button></div></footer></dialog>
-<dialog id="login" class="login"><div class="top-title">IKARAO<span>客服工作台</span></div><h2 id="login-title">登录客服工作台</h2><p id="login-help">使用姓名和密码登录。已有账号也可使用原用户名。</p><form id="login-form"><label><span id="login-identity-label">姓名</span><input id="username" autocomplete="username" required maxlength="64" autocapitalize="none" spellcheck="false"></label><label>密码<input id="password" type="password" autocomplete="current-password" required maxlength="256"></label><label id="setup-repeat-row" class="hidden">再次输入密码<input id="setup-repeat" type="password" autocomplete="new-password" maxlength="256"></label><p id="login-error" class="error" role="alert"></p><button id="legacy-login" type="button" class="hidden">使用原用户名登录</button><button class="button primary" id="login-submit" type="submit">登录</button></form><div class="login-links"><a href="?demo=1">查看示例</a></div></dialog>
+<dialog id="login" class="login"><div class="top-title">IKARAO<span>客服工作台</span></div><h2 id="login-title">登录客服工作台</h2><p id="login-help">使用姓名和密码登录。已有账号也可使用原用户名。</p><form id="login-form"><label><span id="login-identity-label">姓名</span><input id="username" autocomplete="username" required maxlength="64" autocapitalize="none" spellcheck="false"></label><label>密码<input id="password" type="password" autocomplete="current-password" required maxlength="256"></label><label id="setup-repeat-row" class="hidden">再次输入密码<input id="setup-repeat" type="password" autocomplete="new-password" maxlength="256"></label><p id="login-error" class="error" role="alert"></p><button id="legacy-login" type="button" class="hidden">使用原用户名登录</button><button class="button primary" id="login-submit" type="submit">登录</button></form><button type="button" class="button subtle hidden" id="retry-login-connection">重新检查连接</button><div class="login-links"><a href="?demo=1">查看示例</a></div></dialog>
 <dialog id="accounts-dialog" class="accounts-dialog"><div class="panel-nav"><button type="button" id="close-accounts" class="panel-icon " aria-label="返回工作台设置" title="返回工作台设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.5 5.5-6.5 6.5 6.5 6.5M4.5 12H20"/></svg></button><h2>团队成员</h2><button type="button" id="team-exit" class="panel-icon " aria-label="关闭并返回工作台" title="关闭并返回工作台"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 6.5 11 11m0-11-11 11"/></svg></button></div><div class="panel-scroll"><div class="modal-head"><p>客服可处理共享邮箱；管理员另可管理账号和查看账号操作日志。</p></div><div class="modal-details"><div class="account-toolbar"><button class="button primary" id="new-user">新增账号</button><button class="button" id="audit-users">账号操作日志</button></div><div id="accounts-list"></div><div id="account-audit" class="hidden"></div></div></div></dialog>
 <dialog id="account-form-dialog" class="login"><div class="panel-nav"><button type="button" id="cancel-account" class="panel-icon " aria-label="返回团队成员" title="返回团队成员"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.5 5.5-6.5 6.5 6.5 6.5M4.5 12H20"/></svg></button><h2 id="account-form-title">新增账号</h2><button type="button" id="account-form-exit" class="panel-icon " aria-label="关闭并返回工作台" title="关闭并返回工作台"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 6.5 11 11m0-11-11 11"/></svg></button></div><form class="panel-scroll" id="account-form"><label>姓名<input id="account-name" required maxlength="64" autocomplete="off" aria-describedby="account-name-error"></label><p class="error field-error" role="alert" id="account-name-error"></p><label>角色<select id="account-role"><option value="staff">客服</option><option value="admin">管理员</option></select></label><label>密码<input id="account-password" type="password" autocomplete="new-password" minlength="4" maxlength="256" aria-describedby="account-password-error"></label><p class="error field-error" role="alert" id="account-password-error"></p><label class="check" id="account-active-row"><input id="account-active" type="checkbox" checked>启用账号</label><p id="account-error" class="error" role="alert"></p><p class="muted" id="account-form-help"></p><div class="account-toolbar"><button class="button primary" type="submit" id="save-account">保存</button></div></form></dialog>
 <dialog id="password-dialog" class="login"><div class="panel-nav"><button type="button" id="cancel-password" class="panel-icon " aria-label="返回我的账号" title="返回我的账号"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.5 5.5-6.5 6.5 6.5 6.5M4.5 12H20"/></svg></button><h2>修改我的密码</h2><button type="button" id="password-exit" class="panel-icon " aria-label="关闭并返回工作台" title="关闭并返回工作台"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 6.5 11 11m0-11-11 11"/></svg></button></div><form class="panel-scroll" id="password-form"><label>原密码<input id="old-password" type="password" autocomplete="current-password" required maxlength="256"></label><label>新密码<input id="new-password" type="password" autocomplete="new-password" required minlength="4" maxlength="256"></label><p id="password-error" class="error" role="alert"></p><div class="account-toolbar"><button class="button primary" type="submit">修改并重新登录</button></div></form></dialog>
@@ -619,7 +619,7 @@ function apiError(status,detail){
   const hints={name:'请填写 1 至 64 个字符的姓名。',password:'请填写 4 至 256 位密码。',role:'请选择有效角色。'};
   const message=typeof detail==='string'?detail:detail?.message||(issue&&hints[field]);
   const error=Error(message||'操作未完成，请刷新后再试。');
-  error.status=status;error.field=field;return error;
+  error.status=status;error.field=field;error.code=detail?.code;return error;
 }
 // Each page owns exactly one inbox. The independent new-message editor passes
 // its own binding explicitly, including uploads and final confirmation.
@@ -648,7 +648,7 @@ async function api(path,method='GET',body,box=inbox,expectedActor=null){
   const epoch=inboxEpoch,implicit=arguments.length<4;
   const scoped=!unscopedPath(path,method)&&!(['/review/status','/review/profile'].includes(path)&&!liveBox(box));
   const bound=scoped?mailboxHeaders(box):{};
-  const controller=new AbortController();const deadline=setTimeout(()=>controller.abort(),path.endsWith('/rewrite')?240000:method==='GET'?45000:90000);try{const response=await fetch(path,{method,signal:controller.signal,credentials:'same-origin',headers:{...bound,...(expectedActor?{'X-Workbench-Actor':expectedActor}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});let data;try{data=await response.json()}catch{throw Error('服务暂时不可用，请检查启动窗口。')}if(scoped&&implicit&&epoch!==inboxEpoch)throw Error('所选邮箱已变化。');if(!response.ok){if(response.status===401&&!$('login').open){$('login').showModal()}const problem=apiError(response.status,data.detail);problem.sendState=response.headers?.get?.('X-Send-State');problem.replyState=response.headers?.get?.('X-Reply-State');
+  const controller=new AbortController();const deadline=setTimeout(()=>controller.abort(),path.endsWith('/rewrite')?240000:method==='GET'?45000:90000);try{const response=await fetch(path,{method,signal:controller.signal,credentials:'same-origin',headers:{...bound,...(expectedActor?{'X-Workbench-Actor':expectedActor}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});let data;try{data=await response.json()}catch{throw Error('服务暂时不可用，请检查启动窗口。')}if(scoped&&implicit&&epoch!==inboxEpoch)throw Error('所选邮箱已变化。');if(!response.ok){if(response.status===401&&!$('login').open){$('login').showModal()}const problem=apiError(response.status,data.detail);problem.mailboxState=response.headers?.get?.('X-Mailbox-State');problem.sendState=response.headers?.get?.('X-Send-State');problem.replyState=response.headers?.get?.('X-Reply-State');
     if(response.status===429){
       const retry=response.headers?.get?.('Retry-After');
       if(retry)problem.retryAt=/^\d+$/.test(retry)?Date.now()+Number(retry)*1000:Date.parse(retry);
@@ -944,7 +944,7 @@ function seedFirstHandwrittenLine(event){
 }
 function showDraft(view){$('drafting-indicator').classList.add('hidden');selected=view;selectDraftLanguage(view);showQuality(view);$('record-panel').classList.add('hidden');$('mail-panel').classList.add('hidden');document.querySelector('.compose').classList.remove('reply-empty');$('recipient').textContent=view.to;$('reply-subject').textContent=view.subject;$('attachments').textContent=(view.attachments||[]).map(a=>a.filename).join('、');$('attachments-row').classList.toggle('hidden',!(view.attachments||[]).length);$('editor').value=draftText(view);seedHandwrittenSignature=!$('editor').value.trim();if($('editor').value.trim()===defaultReplySignature)$('editor').setSelectionRange?.(0,0);$('draft-quote-body').textContent=view.quoted_body||'';$('draft-quote').classList.toggle('hidden',!view.quoted_body);$('draft-quote').open=false;$('editor').readOnly=false;$('save-state').textContent='已保存';$('save-state').classList.remove('error');$('review-chip').textContent=view.stale?'对话已有新回复':'人工审核后发送';showThread(view);if(view.stale){$('note-box').classList.remove('hidden');$('note-box').classList.add('warning');$('review-note').textContent='这份草稿对应的对话已有新回复。为避免发送过时内容，已暂停发送，请先核查。'}count();updateSend();renderList();}
 function showRecord(view){selected={...view,id:view.thread_id};$('draft-info').classList.add('hidden');showThread(view);document.querySelector('.compose').classList.add('reply-empty');$('mail-panel').classList.add('hidden');$('record-panel').classList.remove('hidden');$('review-chip').textContent='已发送记录';const names={sent:'已发送'};$('record-panel').innerHTML=`<h3>已发送的回复</h3><p class="muted">${esc(view.customer||'')} · 更新于 ${date(view.updated_at)}</p>`+((view.events||[]).length?(view.events||[]).filter(e=>e.action==='sent').map(e=>`<article class="record"><h4>${names[e.action]||esc(e.action)}</h4><time>${date(e.created_at)} · ${esc(e.data.actor||'Agent')}</time>${e.action==='edited'?`<details><summary>修改前</summary><pre>${esc(e.data.before)}</pre></details><details open><summary>修改后</summary><pre>${esc(e.data.after)}</pre></details>`:`<pre>${esc(e.data.body||e.data.draft_reply||'')}</pre>`}${e.data.internal_summary?`<p>内部摘要：${esc(e.data.internal_summary)}</p>`:''}${e.data.message_id?`<p>发送邮件 ID：<code>${esc(e.data.message_id)}</code></p>`:''}${status.learning_enabled&&status.user?.role==='admin'?`<button class="button learning-source" data-learning-event="${esc(e.id)}">整理为学习案例</button>`:''}${e.data.evidence?.length?`<details><summary>查看查询依据</summary><pre>${esc(JSON.stringify(e.data.evidence,null,2))}</pre></details>`:''}</article>`).join(''):'<p>对话已保存，后续修改和发送会记录在这里。</p>');bindLearningSources(view.thread_id);renderList();}
-let savedAlternative=null,pendingThreadId='';
+let savedAlternative=null,pendingThreadId='',holdReplyCooldown;
 function updateIncomingReadings(view){} // Bound with the workbench features below.
 function latestMessageId(view){
   return view?.latest_customer_message_id||view?.turns?.findLast(t=>!t.is_support&&t.role!=='support')?.id||'';
@@ -1060,16 +1060,26 @@ async function openRow(id,rowHint=null,afterMissing=false){
       {confirmed:true,reply_language:requestLanguage,...(target.message_id?{message_id:target.message_id}:{})},target.originalBox)
       .finally(()=>{target.preparing=false});
     let retryAt=Date.now()+1000*(Number(prepared.verification_retry_after)||0);
+    let verificationTimer;
     function showVerificationDelay(current){
+      clearTimeout(verificationTimer);
       current.verificationError=true;
-      const seconds=Math.max(1,Math.ceil((retryAt-Date.now())/1000));
-      $('save-state').textContent=(current.localEdited?'当前编辑已保留。':'')+'Gmail 暂时限流，云端草稿尚未核实。请在 '+seconds+' 秒后重新核验。';
+      target.retryAt=retryAt;holdReplyCooldown?.(target);
       updateSend();
+      function renderCountdown(){
+        if(!isCurrent()||!currentOriginal(target)||selected!==current||!current.verifying||target.conflict)return;
+        const remaining=retryAt-Date.now(),seconds=Math.max(0,Math.ceil(remaining/1000));
+        const message=seconds?'Gmail 暂时限流，云端草稿尚未核实。请在 '+seconds+' 秒后重新核验。':'等待已结束，可重新核验云端草稿。';
+        $('save-state').textContent=(current.localEdited?'当前编辑已保留。':'')+message;
+        if(seconds)verificationTimer=setTimeout(renderCountdown,Math.min(1000,remaining));
+      }
+      renderCountdown();
     }
     async function verifySnapshot(){
       const current=selected,mid=prepared.provisional.message_id;
       if(!isCurrent()||target.conflict||!current?.verifying||current.verificationBusy)return;
       if(Date.now()<retryAt){showVerificationDelay(current);return}
+      clearTimeout(verificationTimer);
       current.verificationError=false;current.verificationBusy=true;updateSend();
       $('save-state').textContent='正在核验云端草稿…';
       try{
@@ -1167,7 +1177,7 @@ async function openRow(id,rowHint=null,afterMissing=false){
     if(!isCurrent())return;
     if(pending){
       if(!selected)showOpeningEditor(row,id,true,localFirst);
-      if(e.status===429){target.limited=true;target.retryAt=e.retryAt;showOriginalOnLimit(target)}
+      if(e.status===429){target.limited=true;target.retryAt=e.retryAt||Date.now()+60000;holdReplyCooldown?.(target);showOriginalOnLimit(target)}
       if(blockOriginal(target,e.replyState))paintThreadMessages(selected);
       $('save-state').textContent=(selected.localEdited?'当前编辑已保留。':selected.verifying||selected.savedSnapshot?'云端草稿尚未核实。':'可直接输入回复。')+e.message;
     }else {
@@ -1363,8 +1373,17 @@ async function showPhoneRecord(record){
   audio.pause();audio.removeAttribute('src');audio.load();audio.hidden=!record.audio_ready;
   if(record.audio_ready)audio.src=base+'/audio';
   $('phone-recording-state').textContent=record.media_state||(record.audio_ready?'':'等待 Zoom 提供录音');
-  audio.onerror=()=>{if(version===phoneDetailVersion)$('phone-recording-state').textContent='录音暂时无法播放，请重新读取。'};
-  $('phone-transcript').textContent=record.metadata_only?'无可访问的文字稿':(record.transcript_ready?'正在读取文字稿…':'等待 Zoom 提供转写');
+  audio.onerror=()=>{if(record.audio_ready&&version===phoneDetailVersion)$('phone-recording-state').textContent='录音暂时无法播放，请重新读取。'};
+  if(record.metadata_only){
+    const explanation={
+      '录音受限':'工作台未取得这通来电的文字稿访问许可。',
+      '录音尚未就绪':'已收到录音编号，暂未取得对应的录音或文字稿。',
+      '无可用录音':'尚未匹配到这通来电的录音，暂无文字稿。'
+    };
+    $('phone-transcript').textContent=explanation[record.media_state]||'暂未取得这通来电的文字稿。';
+    return;
+  }
+  $('phone-transcript').textContent=record.transcript_ready?'正在读取文字稿…':'等待 Zoom 提供转写';
   if(!record.transcript_ready)return;
   try{
     const data=await api(base+'/transcript');
@@ -1840,14 +1859,48 @@ $('close-details').onclick=()=>{$('details-panel').classList.add('hidden');$('bo
 $('show-details').onclick=async()=>{if(!selected)return notify('请先选择邮件');$('details-panel').classList.remove('hidden');$('board').classList.add('details-open');$('show-details').setAttribute('aria-expanded','true');if(selected.internal_summary){$('note-box').classList.remove('hidden');$('review-note').textContent=selected.internal_summary}if(!demo){const target=selected.thread_id,request=opening;try{const record=await api('/review/history/'+encodeURIComponent(target));if(selected?.thread_id!==target||request!==opening)return;updateIncomingReadings({...record,thread_id:target});const latest=(record.events||[]).find(e=>e.data.internal_summary);if(latest){$('note-box').classList.remove('hidden');$('review-note').textContent=latest.data.internal_summary}$('details-history').innerHTML='<h3>处理记录</h3>'+(record.events||[]).slice(0,12).map(e=>`<p>${esc(date(e.created_at))} · ${esc(e.data.actor||'Agent')} · ${esc({edited:'修改草稿',generated:'生成草稿',generated_preview:'重新起草',sent:'确认发送'}[e.action]||e.action)}${e.action==='sent'&&e.draft_id?`<button class="button subtle" data-evaluate="${esc(e.draft_id)}" data-sent-at="${esc(e.created_at)}">评价回复</button>`:''}${status.learning_enabled&&status.user?.role==='admin'?` <button class="button subtle" data-learning-event="${esc(e.id)}">整理案例</button>`:''}</p>`).join('');bindLearningSources(target)}catch(e){if(selected?.thread_id===target&&request===opening)$('details-history').textContent='暂无处理记录'}}};
 $('rewrite').onclick=async()=>{if(demo)return notify('演示不调用模型');if(!selected||busy||!(await cleanToLeave()))return;modalMode='rewrite';$('confirm-check-text').textContent='我同意将这封邮件及上下文交给上述模型处理。可保存草稿或直接预览发送，发送仍由我确认。';$('confirmation').querySelector('h2').textContent='重新分析对话并起草？';$('confirmation').querySelector('.modal-head p').textContent=`模型：${status.model_provider}（${status.model_host||'已配置模型'}）。回复语言：${$('reply-language').selectedOptions[0].textContent}。会产生模型费用。`;$('confirm-from').textContent=status.mailbox;$('confirm-recipient').textContent=selected.to;$('confirm-subject').textContent=selected.subject;$('confirm-cc').textContent=selected.cc||'无';$('confirm-bcc').textContent=selected.bcc||'无';setConfirmationContext(selected.turns||[]);$('approved').checked=false;$('final-send').disabled=true;$('final-send').textContent='确认重新起草';openConfirmation()};
 $('generate').onclick=()=>{if(demo)return notify('演示不会调用真实模型');modalMode='generate';$('confirm-check-text').textContent='我同意将该邮件及相关上下文交给上述模型处理，并生成回复草稿。';$('confirmation').querySelector('h2').textContent='生成回复草稿？';$('confirmation').querySelector('.modal-head p').textContent=`将客户邮件和相关上下文交给 ${status.model_provider}（${status.model_host||'已配置模型'}）分析，可能产生模型费用。仅创建草稿。`;$('confirm-from').textContent=status.mailbox;$('confirm-recipient').textContent='所选客户邮件及对话上下文';$('confirm-subject').textContent=selected.subject;$('confirm-cc').textContent='无';$('confirm-bcc').textContent='无';setConfirmationContext(selected.turns||[]);$('approved').checked=false;$('final-send').disabled=true;$('final-send').textContent='确认生成草稿';openConfirmation()};
-async function connected(){const previous=status.user?.id,oldBox=inbox;status=await mailboxStart();if(previous&&(previous!==status.user.id||oldBox?.id!==inbox?.id)){location.reload();return}$('mailbox').textContent=status.mailbox;showAccountIdentity(status.user);$('manage-users').classList.toggle('hidden',status.user.role!=='admin');$('open-learning').classList.toggle('hidden',!status.learning_enabled||status.user.role!=='admin');$('login').close();mailboxChooser();
+async function connected(){
+  const previous=status.user?.id,oldBox=inbox,retry=$('retry-connection');
+  retry.classList.add('hidden');
+  $('mailbox').textContent='正在核对邮箱…';
+  try{status=await mailboxStart()}catch(e){
+    if(setupMode||e.status===401||e.code==='access_not_configured'){
+      setLoginMode(setupMode);
+      $('mailbox').textContent='等待登录工作台';
+      if(!$('login').open)$('login').showModal();
+      const auth=await api('/review/auth-state').catch(()=>null);
+      if(auth?.initialized===false&&!setupMode&&$('login').open)
+        $('login-help').textContent='首次使用：请运行 workbench.command 或本机启动脚本，打开初始化链接创建管理员。';
+    }else if($('login').open){
+      $('login-title').textContent='正在连接工作台';
+      $('login-help').textContent='已登录，暂时无法读取工作台状态。';
+      $('login-form').classList.add('hidden');
+      $('retry-login-connection').classList.remove('hidden');
+    }else{
+      $('mailbox').classList.remove('hidden');$('inbox-selector').classList.add('hidden');
+      $('mailbox').textContent='暂时无法核对邮箱';
+      $('list-state').textContent='未能读取工作台连接状态，请稍后重新检查。';
+      retry.classList.remove('hidden');
+    }
+    return;
+  }
+  if($('login').open)setLoginMode(false);
+  if(previous&&(previous!==status.user.id||oldBox?.id!==inbox?.id)){location.reload();return}$('mailbox').textContent=status.mailbox;showAccountIdentity(status.user);$('manage-users').classList.toggle('hidden',status.user.role!=='admin');$('open-learning').classList.toggle('hidden',!status.learning_enabled||status.user.role!=='admin');$('login').close();mailboxChooser();
   if(!currentBox()&&(!isUnified()||!boxList().some(boxValid)))return;
   if(currentBox())mailToolsStart?.();await changeTab('drafts');await refreshAutomation();startPolling()}
 
 // Unsaved local edits are intentionally discarded when leaving (explicit user preference).
-async function init(){document.querySelector('.compose').classList.add('reply-empty');if(demo){$('mode-badge').textContent='界面演示';status={mailbox:'support@ikarao.com',send_enabled:true,user:{name:'示例客服',role:'staff'}};$('auto-status').textContent='示例 · 不连接邮箱';$('mailbox').textContent=status.mailbox;await load();await openRow('a');return}const bootstrap=new URLSearchParams(location.hash.slice(1)).get('connect');if(bootstrap){history.replaceState(null,'',location.pathname);try{const result=await api('/review/connect','POST',{bootstrap});setupMode=!!result.setup_required}catch(e){$('login-error').textContent=e.message}}try{await connected()}catch(e){const auth=await api('/review/auth-state');setLoginMode(setupMode);if(!auth.initialized&&!setupMode)$('login-help').textContent='首次使用：请运行 workbench.command 或本机启动脚本，打开初始化链接创建管理员。';$('login').showModal()}}
+async function init(){document.querySelector('.compose').classList.add('reply-empty');if(demo){$('mode-badge').textContent='界面演示';status={mailbox:'support@ikarao.com',send_enabled:true,user:{name:'示例客服',role:'staff'}};$('auto-status').textContent='示例 · 不连接邮箱';$('mailbox').textContent=status.mailbox;await load();await openRow('a');return}const bootstrap=new URLSearchParams(location.hash.slice(1)).get('connect');if(bootstrap){history.replaceState(null,'',location.pathname);try{const result=await api('/review/connect','POST',{bootstrap});setupMode=!!result.setup_required}catch(e){$('login-error').textContent=e.message}}await connected()}
+$('retry-connection').onclick=$('retry-login-connection').onclick=async event=>{
+  const button=event.currentTarget;
+  if(button.disabled)return;
+  button.disabled=true;
+  try{await connected()}finally{button.disabled=false}
+};
+
 let legacyLogin=false;
 function setLoginMode(setup){
+  $('login-form').classList.remove('hidden');$('retry-login-connection').classList.add('hidden');
   setupMode=setup;legacyLogin=false;$('legacy-login').classList.add('hidden');$('legacy-login').textContent='使用原用户名登录';$('login-identity-label').textContent='姓名';
   $('login-title').textContent=setup?'创建首位管理员':'登录客服工作台';
   $('login-help').textContent=setup?'填写姓名和密码创建首位管理员。':'使用姓名和密码登录。已有账号也可使用原用户名。';
@@ -2210,6 +2263,7 @@ const socialNames={facebook:'Facebook',instagram:'IG'};
 const socialFolders={pending:'待回复',replied:'已回复',history:'历史消息'};
 let socialListVersion=0,socialThreadVersion=0,socialAccount=null,socialChannels={},socialRows=[],socialOffset=0;
 let socialThread=null,socialMessages=[],socialCanPage=false;
+let socialSeen='',socialCurrent='';
 const socialInFlight=new Set();
 const socialApi=(path,method='GET',body)=>api(path,method,body,null,socialAccount);
 const socialClock=ms=>Number.isFinite(ms)?date(ms/1000):'';
@@ -2232,11 +2286,13 @@ function updateSocialControls(){
   let record={};
   if(t){try{record=socialReadDraft(t)}catch{$('social-draft-state').textContent='无法读取本机草稿';$('social-send').disabled=true;return}}
   const configured=t&&socialChannels[t.channel]?.reply_configured;
-  $('social-send').disabled=!configured||!editor.value.trim()||!!record.attempt||posting;
-  $('social-draft-state').textContent=!t?'':posting?'正在发送…':record.attempt?'发送结果待核实，请核对原渠道记录。':!configured?'原渠道暂不可回复':record.text?'草稿已保存在本机':'';
+  const stale=!!t&&(!socialSeen||socialSeen!==socialCurrent||(record.text&&record.view_version!==socialSeen));
+  $('social-reread').hidden=!stale||!!record.attempt||posting;
+  $('social-send').disabled=stale||!configured||!editor.value.trim()||!!record.attempt||posting;
+  $('social-draft-state').textContent=!t?'':posting?'正在发送…':record.attempt?'发送结果待核实，请核对原渠道记录。':stale?'会话需要重新核对，草稿已保留。':!configured?'原渠道暂不可回复':record.text?'草稿已保存在本机':'';
 }
 function clearSocialThread(){
-  ++socialThreadVersion;socialThread=null;socialMessages=[];socialCanPage=false;
+  ++socialThreadVersion;socialSeen='';socialCurrent='';socialThread=null;socialMessages=[];socialCanPage=false;
   $('social-editor').value='';$('social-sender').textContent='';$('social-recipient').textContent='';
   $('social-messages').replaceChildren();updateSocialControls();
 }
@@ -2256,7 +2312,7 @@ function paintSocialMessages(){
   node.innerHTML=(socialCanPage?'<button class="button subtle" id="social-earlier">查看更早消息</button>':'')+socialMessages.map(m=>{
     const out=m.direction==='outbound',types=Array.isArray(m.attachment_types)?m.attachment_types:[];
     return '<article class="social-message'+(out?' out':'')+'"><small>'+esc(out?'品牌回复':socialContactLabel(socialThread))+'　'+esc(socialClock(m.timestamp_ms))+'</small>'+
-      (m.text?'<p>'+esc(m.text)+'</p>':'')+(types.length?'<small>附件 · '+esc(types.join('、'))+'</small>':!m.text?'<small>此条记录没有可显示的正文</small>':'')+'</article>';
+      (m.text?'<p>'+esc(m.text)+'</p>':'')+(m.content_label?'<small>'+esc(m.content_label)+'</small>':types.length?'<small>附件 · '+esc(types.join('、'))+'</small>':!m.text?'<small>此条记录没有可显示的正文</small>':'')+'</article>';
   }).join('');
   if(!socialMessages.length)node.textContent='此会话暂无已收录的消息';
   if(socialCanPage)$('social-earlier').onclick=loadEarlierSocial;
@@ -2273,7 +2329,7 @@ async function loadEarlierSocial(){
     socialMessages=[...older,...socialMessages];paintSocialMessages();node.scrollTop+=node.scrollHeight-height;
   }catch(e){if(socialLive(version)){button.disabled=false;notify(e.message)}}
 }
-async function openSocialThread(row,mobile=true){
+async function openSocialThread(row,mobile=true,reviewDraft=false){
   clearSocialThread();const version=socialThreadVersion;
   socialOpening=version;
   if(mobile)$('social-view').dataset.pane='thread';
@@ -2287,6 +2343,12 @@ async function openSocialThread(row,mobile=true){
     $('social-sender').textContent='回复渠道 · '+socialNames[row.channel]+'　收件人 · '+socialContactLabel(socialThread);
     paintSocialRows();paintSocialMessages();$('social-messages').scrollTop=$('social-messages').scrollHeight;
     const draft=socialReadDraft(row);
+    socialCurrent=v.view_version||'';
+    socialSeen=draft.text?(draft.view_version||''):socialCurrent;
+    if(reviewDraft&&!draft.attempt){
+      socialSeen=socialCurrent;
+      if(draft.text){draft.view_version=socialSeen;socialStoreDraft(row,draft)}
+    }
     $('social-editor').value=draft.text||'';updateSocialControls();
   }catch(e){if(socialLive(version)){clearSocialThread();$('social-messages').textContent=e.message;paintSocialRows()}}
   finally{if(socialOpening===version)socialOpening=null}
@@ -2349,6 +2411,7 @@ async function refreshFacebookPending(){
     }
     const data=await socialApi(socialPath(t.id)+'?limit=100&offset=0');
     if(!active()||data.thread?.id!==t.id||data.thread.channel!=='facebook'||data.thread.peer_id!==t.peer_id||!Array.isArray(data.messages))return;
+    socialCurrent=data.view_version||'';updateSocialControls();
     const newest=data.messages;
     const overlap=newest.length?socialMessages.findIndex(m=>m.id===newest[0].id):-1;
     const older=data.has_more&&overlap>0?socialMessages.slice(0,overlap):[];
@@ -2384,9 +2447,10 @@ setInterval(()=>{void refreshFacebookPending();void watchFacebookInbox()},5000);
 $('social-rows').onclick=e=>{const button=e.target.closest('[data-social-id]'),row=button&&socialRows.find(t=>t.id===button.dataset.socialId);if(row)void openSocialThread(row)};
 $('social-refresh').onclick=()=>openSocialFolder(tab);$('social-more').onclick=()=>openSocialFolder(tab,true);
 for(const b of document.querySelectorAll('[data-social-pane]'))b.onclick=()=>{$('social-view').dataset.pane=b.dataset.socialPane};
+$('social-reread').onclick=()=>{if(socialThread)void openSocialThread(socialThread,true,true)};
 $('social-editor').oninput=()=>{
   if(!socialThread||!socialLive(socialThreadVersion))return;
-  try{const r=socialReadDraft(socialThread);r.text=$('social-editor').value;socialStoreDraft(socialThread,r);updateSocialControls()}
+  try{const r=socialReadDraft(socialThread);if(!r.text)r.view_version=socialSeen;r.text=$('social-editor').value;socialStoreDraft(socialThread,r);updateSocialControls()}
   catch{$('social-draft-state').textContent='本机保存失败，请先保留正文';$('social-send').disabled=true}
 };
 $('social-send').onclick=async()=>{
@@ -2399,7 +2463,9 @@ $('social-send').onclick=async()=>{
   const read=()=>JSON.parse(localStorage.getItem(key)||'{}');
   try{
     updateSocialControls();
-    const v=await socialApi(socialPath(t.id)+'/preview','POST',{text});
+    const initial=read();
+    if(initial.text!==original||initial.view_version!==socialSeen||socialCurrent!==socialSeen)throw Error('请先查看最新会话，草稿已保留。');
+    const v=await socialApi(socialPath(t.id)+'/preview','POST',{text,view_version:socialSeen});
     if(!socialLive(version)||editor.value!==original)return;
     if(!v.token||v.channel!==t.channel||v.peer_id!==t.peer_id||v.text!==text)throw Error('收件人或正文已变化，请重新核对。');
     const draft=read();
@@ -2413,6 +2479,7 @@ $('social-send').onclick=async()=>{
     if(latest.text===original)localStorage.removeItem(key);
     else{delete latest.attempt;localStorage.setItem(key,JSON.stringify(latest))}
   }catch(e){
+    if(e.status===409&&socialLive(version)&&e.message.includes('会话已更新'))socialCurrent='';
     const rejected=e.sendState==='blocked'||[400,401,403,404,409,422,429].includes(e.status)||(e.status===502&&e.message.includes('Meta 拒绝此次回复'))||(e.status===503&&e.message==='原渠道回复尚未配置。');
     if(requested&&rejected){const draft=read();delete draft.attempt;localStorage.setItem(key,JSON.stringify(draft))}
     problem=requested&&!rejected?'发送结果待核实，请核对原渠道记录。':e.message;

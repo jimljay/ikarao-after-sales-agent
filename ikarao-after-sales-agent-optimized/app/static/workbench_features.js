@@ -73,6 +73,7 @@ function captureRecord(kind,field=null){
       r.partialFields=[...new Set([...(r.partialFields||[]),...editedCopies,...(field?[field]:[])])];
       r.verifyOnly=!!(v.savedSnapshot||v.verifying||v.verificationError);r.baseBody??=draftText(v)}
     if(!r.paused){r.message='';if(!r.retryAt||r.retryAt<=Date.now())r.retryAt=0}
+    if(!compose&&currentOriginal(pendingOriginal)&&pendingOriginal.retryAt>(r.retryAt||0))r.retryAt=pendingOriginal.retryAt;
     writeRecordData(r);if(compose)writeRecord=r;else replyRecord=r;
     storageFailures.delete(kind);noteRecord(r);scheduleRecord(r.key);return true;
   }catch{recordFailure(kind);return false}
@@ -143,10 +144,22 @@ function terminalRecord(r,state){
   else if(['blocked','changed','expired','forbidden'].includes(state)){stored.terminal=false;stored.message='';writeRecordData(stored);scheduleRecord(stored.key)}
   else if(['sending','unknown'].includes(state)){stored.terminal=true;stored.message='发送结果待核对，已停止同步此草稿。';writeRecordData(stored)}
 }
+holdReplyCooldown=target=>{
+  if(!currentOriginal(target)||!replyRecord?.pending)return;
+  try{
+    const r=readRecord(replyRecord.key);
+    if(r?.pending&&r.resource[0]==='reply'&&r.resource[1]===target.thread_id&&r.resource[2]===target.message_id&&target.retryAt>(r.retryAt||0))
+      patchRecord(r.key,{retryAt:target.retryAt});
+  }catch{recordFailure('reply')}
+};
 function journalEligible(r){
   if(fileTransactions){if(r)scheduleRecord(r.key);return false}
   if(!r?.pending||r.paused||r.terminal||status.user?.id!==r.owner.actor||navigator.onLine===false)return false;
   if(mailboxDirectory?!liveBox(r.owner.box):r.owner.box||status.mailbox!==r.owner.email)return false;
+  // The open editor owns verification and any comparison with a newer cloud draft.
+  if(r.key===replyRecord?.key&&(selected?.verifying||!r.draft&&savedAlternative)){
+    scheduleRecord(r.key,Math.min(2147483647,Math.max(30000,(r.retryAt||0)-Date.now())));return false;
+  }
   if(r.key===replyRecord?.key&&(busy||bindingDraft||savePromise||$('confirmation').open||selected?.verificationBusy)||
      r.key===writeRecord?.key&&(write?.busy||write?.preview)){scheduleRecord(r.key,2000);return false}
   return true;
@@ -882,7 +895,7 @@ function operationStatus(){
   if(!active){
     if(canCheck(m)){
       const auth=needsAuth&&mailboxDirectory.oauth_configured;
-      warn('邮箱需重连',needsAuth?'此邮箱已停止收发。'+(auth?'请重新授权原邮箱。':'请管理员修复原邮箱授权后重新检测。'):'此邮箱暂时无法收发，请先核对原邮箱连接。',
+      warn(needsAuth?'邮箱需重连':'邮箱连接待核实',needsAuth?'此邮箱已停止收发。'+(auth?'请重新授权原邮箱。':'请管理员修复原邮箱授权后重新检测。'):'此邮箱暂时无法收发，请先核对原邮箱连接。',
         auth?'authorize':'check',auth?'重新授权':'重新检测连接');
     }else warn('邮箱不可用',mbAdmin()?'请检查邮箱配置或选择可用的收件箱。':'请选择可用收件箱或联系管理员核对权限。',mbAdmin()?'manage':'', '邮箱管理');
   }else if(healthReadFailed)warn('状态更新失败','暂时无法核实同步和起草状态。','refresh','重新检查');
@@ -1020,7 +1033,7 @@ mailboxStart=async()=>{
   inbox=boxList().find(m=>m.id===id&&boxValid(m))||null;
   if(inbox){
     const state=await api('/review/status').catch(e=>{
-      if(![403,409,503].includes(e.status))throw e;
+      if(!e.mailboxState)throw e;
       return {};
     });
     if(state.mailbox?.toLowerCase()===inbox.email.toLowerCase()){
@@ -1111,10 +1124,14 @@ async function refreshBoxes(){
   return true;
 }
 refreshDirectory=refreshBoxes;
+const failureRefreshes=new Map();
 mailboxFailure=(box,response)=>{
   if(!box||!liveBox(box))return;
   const code=response.headers?.get?.('X-Mailbox-State');
-  if(code||response.status===403)void refreshBoxes().catch(()=>{});
+  if(!code&&response.status!==403)return;
+  const key=JSON.stringify([status.user?.id,inboxEpoch,box.id,box.revision]);
+  if(failureRefreshes.has(key))return;
+  failureRefreshes.set(key,refreshBoxes().catch(()=>{}).finally(()=>failureRefreshes.delete(key)));
 };
 function listBoxes(){
   mbEdit=null;mbMessage();

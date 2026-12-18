@@ -14,6 +14,7 @@ import time
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.instagram_content import GRAPH_FIELDS, kinds
 from app.social_inbox import assets, db, save_message
 
 FIELDS = 'id,created_time,from{id},to{id},message,attachments{mime_type}'
@@ -97,23 +98,27 @@ def convert(channel, asset, page, msg):
         return None
     types = [(r.get('mime_type') or 'attachment').split('/')[0]
              for r in (msg.get('attachments') or {}).get('data', [])]
-    return dict(channel='page' if channel == 'facebook' else 'instagram', asset_id=asset,
+    extra = {}
+    if channel == 'instagram':
+        extra = dict(content_types=kinds(msg), withdrawn=msg.get('is_deleted') is True)
+    return dict(**extra, channel='page' if channel == 'facebook' else 'instagram', asset_id=asset,
                 peer_id=sender if inbound else recipient, direction='inbound' if inbound else 'outbound',
                 text=msg.get('message') or '', attachment_types=types, message_id=mid,
                 timestamp_ms=int(stamp.timestamp() * 1000))
 
 
 def collect(client, channel, node, page, asset, store, counters, cutoff_ms):
+    fields = GRAPH_FIELDS if channel == 'instagram' else FIELDS
     platform = 'messenger' if channel == 'facebook' else 'instagram'
     params = {'platform': platform, 'limit': 20 if channel == 'facebook' else 1,
-              'fields': f'id,messages.limit(25){{{FIELDS}}}'}
+              'fields': f'id,messages.limit(25){{{fields}}}'}
     first = read(client, node + '/conversations', params)
     for batch in pages(client, first):
         for conversation in batch:
             counters['conversations_returned'] += 1
             messages = conversation.get('messages')
             if messages is None:
-                messages = read(client, conversation['id'] + '/messages', {'fields': FIELDS, 'limit': 25})
+                messages = read(client, conversation['id'] + '/messages', {'fields': fields, 'limit': 25})
             for group in pages(client, messages):
                 for message in group:
                     counters['messages_returned'] += 1
@@ -148,7 +153,15 @@ def main():
     version = os.environ['META_GRAPH_VERSION']
     if not page.isdecimal() or not asset.isdecimal() or not re.fullmatch(r'v\d+\.\d+', version):
         parser.error('Invalid configured assets or Graph version')
-    token = Path(os.environ['META_PAGE_TOKEN_FILE']).read_text().strip()
+    if args.channel == 'instagram' and args.instagram_node == 'instagram':
+        from app import instagram_connection as ig
+        application, _, configured_asset, version, _ = ig.configuration()
+        grant = ig.active_grant()
+        if not grant or grant.get('app') != application or grant.get('asset') != configured_asset or configured_asset != asset:
+            parser.error('No matching active Instagram grant')
+        token = ig.token_for(grant)
+    else:
+        token = Path(os.environ['META_PAGE_TOKEN_FILE']).read_text().strip()
     counters = Counter()
     node = asset if args.channel == 'instagram' and args.instagram_node == 'instagram' else page
     with httpx.Client(base_url=f'https://graph.facebook.com/{version}/', follow_redirects=False,

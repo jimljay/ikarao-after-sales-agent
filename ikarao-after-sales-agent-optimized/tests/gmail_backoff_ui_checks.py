@@ -137,7 +137,11 @@ with synthetic_page(out,viewport=dict(width=1440,height=900)) as page:
     assert editor.input_value()==manual
     editor.fill('')
     js('window.limited=false')
+    # Clearing an already synced reply is an edit. Clicking its selected row
+    # must keep the editor intact. Reopen the conversation from another row.
     click(6)
+    assert editor.input_value()=='' and count(b+'/prepare-reply')==1
+    click(5);ready(5);click(6)
     wait("ops.filter(p=>p.endsWith('case06/prepare-reply')).length===2")
     click(7)
     loc('#verify-draft').click()
@@ -148,6 +152,7 @@ with synthetic_page(out,viewport=dict(width=1440,height=900)) as page:
     assert '限流' in loc('#save-state').inner_text()
     page.clock.fast_forward(61000)
     assert count('/review/threads/case07/verified-draft')==1
+    assert '可重新核验' in loc('#save-state').inner_text() and loc('#send').is_disabled()
     loc('#verify-draft').click()
     wait("ops.filter(p=>p.endsWith('case07/verified-draft')).length===2")
     print('PASS cloud verification stays read-only during cooldown and accepts an explicit retry after expiry')

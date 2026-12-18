@@ -271,6 +271,10 @@ with ExitStack() as stack:
     expect(editor).to_have_value('Facebook only')
     assert page.evaluate('[socialThread.id,socialThread.peer_id]')==[fb_id,'fixture-contact']
     # Double activation during one send must use one preflight, one intent and one dispatch.
+    expect(loc('#social-send')).to_be_disabled()
+    loc('#social-reread').click()
+    expect(editor).to_have_value('Facebook only')
+    expect(loc('#social-send')).to_be_enabled()
     before=len(traffic)
     delay='/reply'
     page.evaluate("() => {$('social-send').click();$('social-send').click()}")

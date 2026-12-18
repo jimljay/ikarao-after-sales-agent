@@ -171,7 +171,7 @@ class MetaConnection(unittest.TestCase):
                 post = graph.return_value.__enter__.return_value.post
                 for thread in listing:
                     route = root + '/threads/' + thread['id']
-                    preview = self.client.post(route + '/preview', json={'text': 'Fixture reply'})
+                    preview = self.client.post(route + '/preview', json={'text': 'Fixture reply', 'view_version': self.client.get(route).json()['view_version']})
                     self.assertEqual(preview.status_code, 200, preview.text)
                     token = {'token': preview.json()['token']}
                     self.user['id'] = 'other-fixture'
@@ -208,6 +208,7 @@ class MetaConnection(unittest.TestCase):
             self.deliver(mid='recent', stamp=stamp)
             self.assertEqual(self.client.post(route+'/preview', json=text, headers={'origin':'https://fixture.invalid'}).status_code, 403)
             def token():
+                text['view_version'] = self.client.get(route).json()['view_version']
                 return {'token': self.client.post(route+'/preview', json=text).json()['token']}
             previous = token()
             self.deliver(mid='newer', stamp=stamp+2)

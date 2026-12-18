@@ -132,6 +132,9 @@ def message_refs(payload):
             if isinstance(attachments, list):
                 record['attachment_types'] = [a['type'] for a in attachments if isinstance(a, dict)
                                               and isinstance(a.get('type'), str)]
+            if channel == 'instagram':
+                from app.instagram_content import kinds
+                record['content_types'] = kinds(msg)
             yield record
 
 

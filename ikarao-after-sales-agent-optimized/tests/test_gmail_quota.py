@@ -37,6 +37,7 @@ class GmailLimits(unittest.TestCase):
             with self.assertLogs('app.gmail_quota') as logs:
                 gmail_quota.record(refusal('rateLimitExceeded',240,'Quota per project exceeded'),'fetch_thread_context')
             self.assertNotIn('private-id',str(logs.output))
+            self.assertIn('provider_scope_hint=project provider_retry_after_header_s=240', str(logs.output))
         with patch.object(main,'get_settings',return_value=first):
             self.assertGreaterEqual(gmail_quota.remaining(),239)
         with patch.object(main,'get_settings',return_value=replace(second,gmail_client_id='456-web')):
@@ -90,6 +91,12 @@ class GmailLimits(unittest.TestCase):
         self.gmail.fetch_thread_context.assert_called_once()
 
     def test_generic_limit_is_per_mailbox_and_explicit_send_limit_leaves_reads_available(self):
+        with patch.object(main,'get_settings',return_value=replace(main.get_settings(), support_email='log-test@example.test')), self.assertLogs('app.gmail_quota') as logs:
+            generic = refusal('rateLimitExceeded')
+            del generic.resp['retry-after']
+            gmail_quota.record(generic, 'get_profile')
+        self.assertIn('cooldown_scope=user', str(logs.output))
+        self.assertIn('provider_scope_hint=unspecified provider_retry_after_header_s=None', str(logs.output))
         self.assertEqual(gmail_quota.scope(refusal('rateLimitExceeded')), 'user')
         self.assertEqual(gmail_quota.scope(refusal('domainPolicy')), '')
         denied=HttpError(Response({'status':'429','retry-after':'7200'}),

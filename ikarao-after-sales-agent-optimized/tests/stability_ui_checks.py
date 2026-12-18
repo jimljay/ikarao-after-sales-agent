@@ -26,6 +26,8 @@ m=dict(id='default',email='support@example.test',enabled=True,available=True,sta
        sender_name='',channel='Gmail',default_signature='',member_ids=None,reply_language='auto',auto_draft=False)
 h=dict(last_success=time.time()-480,sync_enabled=True,sync_error=None,can_retry=False,ai_paused=False)
 
+cloud_draft={'revision':'1','body':'Thank you for your message.'}
+
 def intercept(route):
     req=route.request
     uri=urlsplit(req.url)
@@ -54,7 +56,7 @@ def intercept(route):
     if path!='/review/profile':
         assert req.headers.get('x-mailbox-id')=='default' and req.headers.get('x-mailbox-revision')==str(m['revision'])
     if path in ('/review/status','/review/profile'):
-        result=dict(mailbox=m['email'],user=dict(id='demo',role='admin' if admin else 'staff',name='测试客服'),send_enabled=m['available'])
+        result=dict(mailbox=m['email'],user=dict(id='admin-demo' if admin else 'staff-demo',role='admin' if admin else 'staff',name='测试客服'),send_enabled=m['available'])
     elif path=='/review/settings':
         result=dict(personal=dict(signature='',revision=0),company=dict(tracking_default=False))
     elif path=='/review/channels':
@@ -77,10 +79,16 @@ def intercept(route):
         turn=dict(id='m',sender='customer@example.test',body='Can I use two microphones together on my Break X1?')
         result=dict(mailbox_id=req.headers.get('x-mailbox-id'),thread_id='a',latest_customer_message_id='m',
                     selected_message_id='m',selected_message=turn,turns=[turn],reply_state='pending')
-    elif path.endswith('/prepare-reply'):
-        result=dict(status='ready',draft=dict(id='d',thread_id='a',revision='1',thread_revision='r',latest_customer_message_id='m',
-            to='customer@example.test',subject='Connecting a second microphone',body='Thank you for your message.',
-            turns=[dict(id='m',sender='customer@example.test',body='Can I use two microphones together on my Break X1?')]))
+    elif path.endswith('/prepare-reply') or (path=='/review/drafts/d' and req.method in ('GET','PUT')):
+        if req.method=='PUT':
+            change=req.post_data_json
+            if change['revision']!=cloud_draft['revision']:
+                return route.fulfill(status=409,json={'detail':'草稿已修改，请核对。'})
+            cloud_draft.update(body=change['body'],revision=str(int(cloud_draft['revision'])+1))
+        draft=dict(id='d',thread_id='a',**cloud_draft,thread_revision='r',latest_customer_message_id='m',
+            to='customer@example.test',subject='Connecting a second microphone',
+            turns=[dict(id='m',sender='customer@example.test',body='Can I use two microphones together on my Break X1?')])
+        result=dict(status='ready',draft=draft) if path.endswith('/prepare-reply') else draft
     elif path.endswith('/customer-profile'):
         result=dict(email='customer@example.test',profile=dict(fields={},revision=1,purchases=[]),inquiry=dict(models=['Break X1']))
     elif path.endswith('/composer'):
@@ -116,7 +124,8 @@ with synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN') as 
         page.goto(url)
         until("document.querySelector('#auto-status').textContent!=='检查中'")
         if m['available']:
-            until("document.querySelector('#editor').value.includes('Thank you')&&document.querySelector('#auto-status').textContent==='运行正常'")
+            until("selected?.id==='d'&&document.querySelector('#auto-status').textContent==='运行正常'")
+            assert page.input_value('#editor')==cloud_draft['body']
     go()
     assert not visible('#health-strip')
     h.update(sync_error='gmail_rate_limited',can_retry=False,next_sync=time.time()+60)

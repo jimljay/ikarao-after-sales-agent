@@ -199,7 +199,7 @@ async def gmail(method, *args):
         if code==429 or (code==403 and (quota_reason or any(word in str(exc) for word in ('rateLimitExceeded','userRateLimitExceeded','quotaExceeded')))):
             from app import gmail_quota
             delay = await asyncio.to_thread(gmail_quota.remaining)
-            raise HTTPException(429,detail='Gmail 暂时限流，请稍后重试；原草稿未修改。',headers={'Retry-After':str(delay or gmail_quota.retry_after(exc) or 60)}) from None
+            raise HTTPException(429,detail='Gmail 暂时限流，请等待后核对操作结果。',headers={'Retry-After':str(delay or gmail_quota.retry_after(exc) or 60)}) from None
         if code == 404:
             raise HTTPException(404, detail='邮件或草稿已不存在，请刷新列表。')
         logger.warning('Workbench Gmail operation failed (%s)', type(exc).__name__)
