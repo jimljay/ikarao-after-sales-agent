@@ -1970,7 +1970,7 @@ function resetCustomer(){
 function sourceText(source={}){
   const stamp=typeof source.date==='number'?date(source.date):source.date||'';
   const snOrigin={customer_mail:'客户来信',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',manual:'人工修改',selected_fact:'相关会话资料'}[source.evidence_method];
-  const methods={sn_prefix:snOrigin||'本次会话资料',llm_inquiry:'AI 识别本次咨询',customer_attachment_context:'客户提供的附件',manual_inquiry:'客服更正',current_customer_message:'本次客户来信',same_conversation_customer_context:'本次会话较早来信',manual:'人工修改',attachment_format:'客户附件 · 完整 SN 读数',lingxing_readonly:'领星核对',metabase_shipment:'出货报表 · SN 精确匹配',customer_mail:'客户自述',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',forwarded_receipt:'客户提供的转发凭证'};
+  const methods={sn_prefix:snOrigin||'本次会话资料',llm_inquiry:'AI 识别本次咨询',customer_attachment_context:'客户提供的附件',manual_inquiry:'客服更正',current_customer_message:'本次客户来信',same_conversation_customer_context:'本次会话较早来信',manual:'人工修改',attachment_format:'客户附件 · 完整 SN 读数',lingxing_readonly:'领星核对',metabase_shipment:source.retained?'出货报表 · 上次精确匹配':'出货报表 · SN 精确匹配',customer_mail:'客户自述',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',forwarded_receipt:'客户提供的转发凭证'};
   return [methods[source.method]||(source.attachment?'客户凭证 / OCR':'邮件线索'),['manual','manual_inquiry'].includes(source.method)?source.actor||'':'',stamp,source.message_id&&source.method!=='lingxing_readonly'?'邮件 '+source.message_id:'',source.attachment||''].filter(Boolean).join(' · ');
 }
 function fieldSourceBadge(source){return source?'<small class="customer-origin">'+esc(sourceText(source))+'</small>':''}
@@ -2010,22 +2010,25 @@ function serialState(){
   return {conflict,uncertain};
 }
 const shipmentChannels=new Set(['线下','亚马逊','独立站','沃尔玛']);
-function conversationValues(){
+function conversationValues(includeShipment=true){
   const profile=customerData.profile, inquiry=currentInquiry();
   const summary=inquiry&&profile.summary_scope==='current_inquiry'?profile.product_summary:{};
   const values={product:consultationModels().join('、')};
+  let reportValues=[];
   for(const key of customerKeys){
     if(key==='product'||!textField(summary?.[key]).trim())continue;
-    const source=profile.product_summary_sources?.[key];
+    let source=profile.product_summary_sources?.[key], value=summary[key];
     if(source?.thread_id!==customerThread)continue;
-    if(source.method!=='manual'&&(profile.ambiguous_fields?.includes(key)||source.review_only))continue;
     if(key==='channel'&&source.method==='metabase_shipment'){
       const report=customerData.shipment_channel,serial=values.serial_number,mid=latestMessageId(selected);
-      if(serial&&mid&&report?.status==='found'&&report.serial_number===serial&&report.message_id===mid&&
-         source.serial_number===serial&&source.message_id===mid&&shipmentChannels.has(summary.channel)&&report.channel===summary.channel)
-        values.channel=summary.channel;
-      continue;
+      if(includeShipment&&serial&&mid&&(report?.status==='found'||report?.retained===true)&&report.serial_number===serial&&report.message_id===mid&&
+          source.serial_number===serial&&source.message_id===mid)
+        reportValues=(report.channels||[report.channel]).filter(v=>shipmentChannels.has(v)&&(source.reported_values||[summary.channel]).includes(v));
+      value=source.base_value;
+      source=source.base_source;
+      if(!value||source?.thread_id!==customerThread)continue;
     }
+    if(source.method!=='manual'&&(profile.ambiguous_fields?.includes(key)||source.review_only))continue;
     if(source.method==='attachment_format'){
       if(key==='serial_number'&&!serialState().conflict&&attachmentSerialMatches(source,summary[key]))values[key]=source.value;
       continue;
@@ -2035,7 +2038,15 @@ function conversationValues(){
     if(key==='serial_number'&&source.method!=='manual'&&(serialState().conflict||uncertainSerial(source)))continue;
     if((['serial_number','order_number'].includes(key)&&source.method==='customer_subject'&&source.message_id&&source.message_id===latestMessageId(selected))||
        ['customer_mail','forwarded_receipt','manual'].includes(source.method)||
-       (source.method==='attachment_ocr'&&source.reading_status==='read'&&['text','high_confidence_ocr'].includes(source.reading_reliability)))values[key]=summary[key];
+       (source.method==='attachment_ocr'&&source.reading_status==='read'&&['text','high_confidence_ocr'].includes(source.reading_reliability)))values[key]=value;
+  }
+  if(reportValues.length){
+    const unique=new Map();
+    for(const value of [...(values.channel||'').split('、'),...reportValues].filter(Boolean)){
+      const raw=value.trim().toLowerCase(), key=raw==='amazon'?'亚马逊':raw==='walmart'?'沃尔玛':raw;
+      if(!unique.has(key))unique.set(key,value);
+    }
+    values.channel=[...unique.values()].join('、');
   }
   return values;
 }
@@ -2306,7 +2317,10 @@ function renderCandidates(){
   const values=conversationValues(), sources=p.product_summary_sources||{};
   const inquiry=currentInquiry(), resolution={pending:'咨询设备正在识别',failed:'本次咨询识别失败，可核对邮件后补充',unconfigured:'模型未配置，仅可识别来信中明确的型号'}[inquiry?.resolution_status]||'';
   const scoped=customerKeys.filter(k=>values[k]).map(k=>'<div class="customer-source">'+
-    esc(k==='product'?'咨询设备':fieldNames[k])+' · '+esc(values[k])+fieldSourceBadge(k==='product'?currentInquiry()?.source:sources[k])+'</div>').join('');
+    esc(k==='product'?'咨询设备':fieldNames[k])+' · '+(k==='channel'&&sources[k]?.method==='metabase_shipment'
+      ?[conversationValues(false).channel?esc(sources[k].base_value)+fieldSourceBadge(sources[k].base_source):'',
+        ...(sources[k].reported_values||[]).filter(v=>shipmentChannels.has(v)&&(customerData.shipment_channel?.status==='found'||customerData.shipment_channel?.retained===true)&&customerData.shipment_channel?.serial_number===values.serial_number&&customerData.shipment_channel?.message_id===latestMessageId(selected)).map(v=>esc(v)+fieldSourceBadge(sources[k]))].filter(Boolean).join('、')
+      :esc(values[k])+fieldSourceBadge(k==='product'?currentInquiry()?.source:sources[k]))+'</div>').join('');
   $('customer-candidates').innerHTML=(resolution?'<p class="feature-info">'+esc(resolution)+'</p>':'')+(scoped?'<h4>本次会话资料来源</h4>'+scoped:'')+provenance+differences+clues.map(r=>'<div class="candidate"><span>'+esc(fieldNames[r.field]||r.field)+'：'+esc(r.value)+'<small>'+esc(sourceText(r))+(r.purchase_order?' · 订单线索 '+esc(r.purchase_order):'')+'</small></span></div>').join('')||'<p class="feature-info">暂无来源记录</p>';
 }
 

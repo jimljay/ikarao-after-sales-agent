@@ -245,7 +245,7 @@ def lookup(store,view,email):
     return scoped_lookup(store,view,email,cfg,authorization,'activation-only-scoped-v4',provider,result)
 
 
-def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result):
+def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result, *, project_result=None):
     """Cache a narrow projection only for the current authorized device and message."""
     bound=mailboxes.current.get()
     if not bound or not bound.actor_id or bound.box['email'].casefold()!=store.mailbox or bound.box['id'] not in cfg['mailbox_ids']:
@@ -273,6 +273,11 @@ def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_r
                 return status_result('unavailable','changed')
             ttl={'found':900,'not_found':120,'conflict':120}.get(value['status'],30)
             with store.db() as db:
+                if project_result:
+                    db.execute('BEGIN IMMEDIATE')
+                    if not db.execute('SELECT 1 FROM company_serial_cache WHERE key=? AND token=?',(key,owner)).fetchone():
+                        return status_result('pending','superseded')
+                    value=project_result(db,key,value)
                 change=db.execute("UPDATE company_serial_cache SET token='',until=?,payload=? WHERE key=? AND token=?",
                                   (time.time()+ttl,json.dumps(value),key,owner))
                 if not change.rowcount:return status_result('pending','superseded')

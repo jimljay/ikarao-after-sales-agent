@@ -229,6 +229,21 @@ class SerialPhoto(unittest.TestCase):
         self.assertTrue(row['barcode_conflict'])
         self.assertFalse(list(trusted_readings({'attachment_readings':[row]},'m')))
 
+    def test_native_short_read_is_repaired_only_on_the_matching_label(self):
+        token='GDS02a123456789001'
+        short=token[:-2]
+        image=self.barcode_photo(token,0)
+        x,y=300/image.width,346/image.height
+        def read(centre,word):
+            with patch.object(docs,'_printed_serial',return_value='SN: '+token):
+                return docs._with_barcode(image,dict(text='SN: '+word,engine='tesseract',
+                    _serial_centres={word:[centre]},sn_scores={'0':.95}))
+        row=read((x,y),short)
+        self.assertEqual(row.get('verified_code128'),token)
+        self.assertEqual(row.get('barcode_short_read'),short)
+        self.assertTrue(read((x,.90),short)['barcode_conflict'])
+        self.assertTrue(read((x,y),short.upper())['barcode_conflict'])
+
     def test_v3_empty_reading_to_rotated_barcode_profile_and_draft(self):
         import io
         import base64

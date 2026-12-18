@@ -73,7 +73,8 @@ class Shipment(unittest.TestCase):
             self.assertEqual(changed['profile']['product_summary']['channel'],'沃尔玛')
             self.assertEqual(self.save(changed,{'channel':'经销商核实'}).status_code,200)
             manual=self.profile()
-            self.assertEqual(manual['profile']['product_summary']['channel'],'经销商核实')
+            self.assertEqual(manual['profile']['product_summary']['channel'],'经销商核实、沃尔玛')
+            self.assertEqual(manual['profile']['product_summary_sources']['channel']['base_source']['method'],'manual')
             self.assertEqual(self.save(manual,{'channel':''}).status_code,200)
             self.assertNotIn('channel',self.profile()['profile']['product_summary'])
             self.assertEqual(seen,[SERIAL,SECOND])
@@ -85,7 +86,7 @@ class Shipment(unittest.TestCase):
                 self.assertEqual(shipment.extract(data([[SERIAL,None],[SERIAL,' '],[SERIAL,value],[SERIAL,value]]),SERIAL)['channel'],value)
         for rows,expected in (([], 'not_found'),([[SERIAL,'\t']], 'not_found'),
                               ([[SERIAL[:-1],'沃尔玛'],[SERIAL.lower(),'线下']],'not_found'),
-                              ([[SERIAL,'独立站'],[SERIAL,'线下']],'conflict'),
+                              ([[SERIAL,'独立站'],[SERIAL,'线下']],'found'),
                               ([[SERIAL,'线上-亚马逊']],'unrecognized'),
                               ([[SERIAL,'亚马逊 ']],'unrecognized')):
             self.assertEqual(shipment.extract(data(rows),SERIAL)['status'],expected)
@@ -93,6 +94,47 @@ class Shipment(unittest.TestCase):
         response=data([[SERIAL,'亚马逊']])
         response['data']['cols'][1]['name']='erp_remark'
         self.assertEqual(shipment.extract(response,SERIAL)['reason'],'unexpected_columns')
+
+    def test_multiple_original_channels_keep_scoped_evidence_without_duplicate(self):
+        rows = [[SERIAL,'线下'],[SERIAL,'沃尔玛'],[SERIAL,'沃尔玛'],[SECOND,'独立站'],[SERIAL,None]]
+        report = dict(shipment.extract(data(rows), SERIAL), serial_number=SERIAL, message_id='m')
+        self.assertCountEqual(report['channels'],['线下','沃尔玛'])
+        source = {'thread_id':'t','message_id':'m','method':'customer_mail'}
+        profile = {'product_summary':{'serial_number':SERIAL,'channel':'沃尔玛'},'ambiguous_fields':[],
+                   'product_summary_sources':{'channel':source}}
+        for _ in range(2):
+            shipment.supplement(profile,{'latest_message_id':'m'},'t',report)
+            self.assertEqual(profile['product_summary']['channel'],'沃尔玛、线下')
+            self.assertEqual(profile['product_summary_sources']['channel']['base_source'],source)
+
+    def test_equivalent_customer_and_report_names_keep_both_origins(self):
+        for customer, reported in [('Amazon','亚马逊'),('WALMART','沃尔玛')]:
+            src = {'method':'manual','thread_id':'t'}
+            profile = {'product_summary':{'channel':customer,'serial_number':SERIAL},
+                       'product_summary_sources':{'channel':src},'ambiguous_fields':[]}
+            shipment.supplement(profile,{'latest_message_id':'m'},'t',
+                dict(status='found',message_id='m',serial_number=SERIAL,channels=[reported]))
+            self.assertEqual(profile['product_summary']['channel'],customer)
+            evidence = profile['product_summary_sources']['channel']
+            self.assertEqual((evidence['base_source'],evidence['reported_values']),(src,[reported]))
+
+    def test_empty_report_keeps_only_the_prior_same_ticket_and_serial_reading(self):
+        rows = [[SERIAL,'亚马逊']]
+        self.transport(lambda req: httpx.Response(200,json=data(rows)))
+        self.fixture(text='Serial Number: '+SERIAL)
+        first = self.profile()
+        self.assertEqual(first['profile']['product_summary']['channel'],'亚马逊')
+        from app.feature_routes import store
+        with store().db() as db:
+            db.execute('UPDATE company_serial_cache SET until=0')
+        rows.clear()
+        retained = self.profile()
+        self.assertEqual(retained['shipment_channel']['status'],'not_found')
+        self.assertTrue(retained['shipment_channel']['retained'])
+        self.assertEqual(retained['profile']['product_summary']['channel'],'亚马逊')
+        other = self.save(retained,{'serial_number':SECOND}).json()
+        self.assertNotIn('retained',other['shipment_channel'])
+        self.assertFalse(self.profile()['profile']['product_summary'].get('channel'))
 
     def test_denied_timeout_disabled_and_prefix(self):
         def fail(req):
