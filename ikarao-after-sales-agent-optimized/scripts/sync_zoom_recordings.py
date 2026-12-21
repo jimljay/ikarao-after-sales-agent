@@ -14,6 +14,7 @@ from app.zoom_phone_media import limited, media_id, request, token
 
 DAY = 86400
 ROOT = 'https://api.zoom.us/v2/phone/'
+_SOFT_DELETED = object()
 
 
 def iso(seconds):
@@ -74,8 +75,17 @@ def exact_detail_permission(get, row, target, start, end):
             return None
         raise
     if detail.get('id') == row['id'] and matches(detail, target, start, end):
-        return False if detail.get('soft_deleted') is True else detail['owner'].get('has_access_permission')
+        return _SOFT_DELETED if detail.get('soft_deleted') is True else detail['owner'].get('has_access_permission')
     return None
+
+
+def restrict_existing(store, key):
+    def restrict(current):
+        if current and not current.get('restricted'):
+            return {**current, 'restricted': True}, None
+        return None, None
+
+    store._atomic(key, restrict)
 
 
 def reconcile(get, store, target, start, end, check_details, new_from):
@@ -87,12 +97,7 @@ def reconcile(get, store, target, start, end, check_details, new_from):
         key = 'zoom_recording_' + hashlib.sha256(json.dumps([*target, row['id']]).encode()).hexdigest()
         previous = store.get(key)
         if row.get('soft_deleted') is True:
-            # Never create a workbench recording from a deleted item. Close existing access.
-            def restrict(current):
-                if current and not current.get('restricted'):
-                    return {**current, 'restricted': True}, None
-                return None, None
-            store._atomic(key, restrict)
+            restrict_existing(store, key)
             counts['deleted'] += 1
             continue
         if timestamp(row['date_time']) < new_from and not previous:
@@ -103,6 +108,10 @@ def reconcile(get, store, target, start, end, check_details, new_from):
         if permission is not False and (check_details or (
                 permission is True and (pending or previous.get('restricted')))):
             detail_permission = exact_detail_permission(get, row, target, start, end)
+            if detail_permission is _SOFT_DELETED:
+                restrict_existing(store, key)
+                counts['deleted'] += 1
+                continue
             if type(detail_permission) is bool or (previous and previous.get('restricted')):
                 permission = detail_permission
         if pending and type(permission) is not bool:

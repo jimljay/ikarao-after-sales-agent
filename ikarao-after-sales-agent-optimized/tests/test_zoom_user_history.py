@@ -1,11 +1,22 @@
+import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from datetime import datetime,timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+import httpx
 from app.operations import OperationsStore
 from app import zoom_phone
 from app import zoom_user_history as h
+
+
+def stream_response(status, data):
+    # json= and content= eagerly consume the response before iter_raw() can run.
+    payload = data if isinstance(data, bytes) else json.dumps(data).encode()
+    return httpx.Response(status, stream=httpx.ByteStream(payload))
+
 
 class UserHistoryTests(unittest.TestCase):
     target=('account','user','owner802')
@@ -64,8 +75,6 @@ class UserHistoryTests(unittest.TestCase):
 
     def test_refresh_scope_binding_rotation_and_revocation(self):
         import base64
-        import json
-        import httpx
         from scripts.sync_zoom_user_history import run
         path=Path(tempfile.mkdtemp())/'grant.json'
         self.addCleanup(lambda:(path.unlink(missing_ok=True),path.parent.rmdir()))
@@ -75,9 +84,9 @@ class UserHistoryTests(unittest.TestCase):
         def send(req):
             if req.url.host=='zoom.us':
                 self.assertIn(b'grant_type=refresh_token',req.content)
-                return httpx.Response(200,json=dict(scope=h.SCOPE,access_token='x.'+segment+'.x',refresh_token='fixture2',expires_in=3600))
+                return stream_response(200,dict(scope=h.SCOPE,access_token='x.'+segment+'.x',refresh_token='fixture2',expires_in=3600))
             self.assertEqual(req.url.path,'/v2/phone/users/me/call_history')
-            return httpx.Response(403 if forbidden else 200,json=dict(call_elements=[self.row(2)]))
+            return stream_response(403 if forbidden else 200,dict(call_elements=[self.row(2)]))
         with httpx.Client(transport=httpx.MockTransport(send)) as client,patch.dict('os.environ',ZOOM_PHONE_EXTENSION='802'):
             self.assertEqual(run(client,self.store,self.target,path,self.now),1)
             self.assertEqual(json.loads(path.read_text())['refresh_token'],'fixture2')
@@ -87,9 +96,7 @@ class UserHistoryTests(unittest.TestCase):
             self.assertEqual(h.merge(self.store.get(h.key(self.target)),[],(),self.now+121),[])
             self.assertNotIn('access_token',json.loads(path.read_text()))
     def test_scope_mismatch_makes_zero_requests(self):
-        import json
         from scripts.sync_zoom_user_history import run
-        from unittest.mock import Mock
         with tempfile.TemporaryDirectory() as directory,patch.dict('os.environ',ZOOM_PHONE_EXTENSION='802'):
             path=Path(directory)/'grant.json'
             path.write_text(json.dumps({'owner':'owner802','scope':h.SCOPE+':admin'}))
@@ -108,12 +115,11 @@ class UserHistoryTests(unittest.TestCase):
             self.assertEqual((items[0]['date_time'],items[0]['recording_id'],items[0]['result']),(first['start_time'],'one-recording','已接'))
 
     def test_worker_receives_only_802_and_clears_denied_snapshot(self):
-        import httpx
         from scripts.sync_zoom_user_history import read_once
         def serve(request):
             self.assertEqual(request.url.path, '/v2/phone/users/me/call_history')
             self.assertEqual(request.headers['Authorization'], 'Bearer synthetic')
-            return httpx.Response(200,json={'call_elements':[self.row(1,callee_user_id='owner802'),self.row(2,callee_user_id='else')]})
+            return stream_response(200,{'call_elements':[self.row(1,callee_user_id='owner802'),self.row(2,callee_user_id='else')]})
         with patch.dict('os.environ',ZOOM_PHONE_EXTENSION='802'), httpx.Client(transport=httpx.MockTransport(serve)) as client:
             self.assertEqual(read_once(client,self.store,self.target,'synthetic','owner802',self.now),1)
             with self.assertRaises(ValueError):
@@ -122,8 +128,6 @@ class UserHistoryTests(unittest.TestCase):
             self.assertEqual(self.store.get(h.key(self.target))['rows'],[])
 
     def test_oversized_oauth_preserves_snapshot_and_grant(self):
-        import json
-        import httpx
         from scripts.sync_zoom_user_history import run
 
         h.reconcile(lambda *a: dict(call_elements=[self.row(0)]), self.store, self.target, self.now)
@@ -133,7 +137,7 @@ class UserHistoryTests(unittest.TestCase):
         def serve(request):
             self.assertEqual(request.url.host, 'zoom.us')
             self.assertEqual(request.headers['Accept-Encoding'], 'identity')
-            return httpx.Response(200, content=b'{}'.ljust(64 * 1024 + 1))
+            return stream_response(200, b'{}'.ljust(64 * 1024 + 1))
 
         with tempfile.TemporaryDirectory() as directory, patch.dict('os.environ', ZOOM_PHONE_EXTENSION='802'):
             path = Path(directory) / 'grant.json'
@@ -145,8 +149,6 @@ class UserHistoryTests(unittest.TestCase):
             self.assertEqual(self.store.get(h.key(self.target)), saved)
 
     def test_oversized_second_history_page_preserves_snapshot(self):
-        import json
-        import httpx
         from scripts.sync_zoom_user_history import read_once, run
 
         h.reconcile(lambda *a: dict(call_elements=[self.row(0)]), self.store, self.target, self.now)
@@ -156,8 +158,8 @@ class UserHistoryTests(unittest.TestCase):
             self.assertEqual(request.headers['Accept-Encoding'], 'identity')
             self.assertEqual(request.headers['Authorization'], 'Bearer synthetic')
             if request.url.params.get('next_page_token') == 'next':
-                return httpx.Response(200, content=b'{"call_elements":[]}'.ljust(2 * 1024 * 1024 + 1))
-            return httpx.Response(200, json=dict(call_elements=[self.row(1)], next_page_token='next'))
+                return stream_response(200, b'{"call_elements":[]}'.ljust(2 * 1024 * 1024 + 1))
+            return stream_response(200, dict(call_elements=[self.row(1)], next_page_token='next'))
 
         with tempfile.TemporaryDirectory() as directory, patch.dict('os.environ', ZOOM_PHONE_EXTENSION='802'):
             path = Path(directory) / 'grant.json'
@@ -170,15 +172,82 @@ class UserHistoryTests(unittest.TestCase):
                             sync(client, self.store, self.target, *args, self.now + 120)
                         self.assertEqual(self.store.get(h.key(self.target)), saved)
 
+    def test_encoded_history_preserves_snapshot(self):
+        from scripts.sync_zoom_user_history import read_once
+
+        class Unreadable(httpx.SyncByteStream):
+            def __iter__(self):
+                raise AssertionError('encoded body read')
+
+        h.reconcile(lambda *a: dict(call_elements=[self.row(0)]), self.store, self.target, self.now)
+        saved = self.store.get(h.key(self.target))
+        for encoding in ('gzip', 'gzip, gzip', 'identity, GZip'):
+            def serve(request):
+                return httpx.Response(200, headers={'Content-Encoding': encoding}, stream=Unreadable())
+
+            with self.subTest(encoding=encoding), patch.dict('os.environ', ZOOM_PHONE_EXTENSION='802'), \
+                    httpx.Client(transport=httpx.MockTransport(serve)) as client:
+                with self.assertRaisesRegex(ValueError, 'unexpected content encoding'):
+                    read_once(client, self.store, self.target, 'synthetic', 'owner802', self.now + 120)
+                self.assertEqual(self.store.get(h.key(self.target)), saved)
+
+    def test_encoded_host_oauth_preserves_grant_and_snapshot(self):
+        from io import BytesIO
+        from scripts import sync_history_host as host
+
+        grant = json.dumps(dict(scope=h.SCOPE, confidential=True, owner='owner802',
+                                client_id='fixture', refresh_token='fixture'))
+        for encoding in ('gzip', 'gzip, gzip', 'identity, GZip'):
+            response = BytesIO(b'{}')
+            response.headers = {'Content-Encoding': encoding}
+            with self.subTest(encoding=encoding), patch.object(host, 'DIR') as directory, \
+                    patch.object(host, 'build_opener') as opener, patch.object(host, 'save') as save, \
+                    patch.object(host, 'sync') as sync, patch.object(response, 'read1', return_value=b'') as read:
+                directory.__truediv__.return_value.read_text.side_effect = [grant, 'synthetic']
+                opener.return_value.open.return_value = response
+                with self.assertRaisesRegex(ValueError, 'unexpected content encoding'):
+                    host.run()
+                read.assert_not_called()
+                save.assert_not_called()
+                sync.assert_not_called()
+
     def test_history_stream_deadline(self):
-        import httpx
         from scripts import sync_zoom_user_history as worker
 
-        transport = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+        class Drip(httpx.SyncByteStream):
+            def __iter__(self):
+                yield b'{'
+                raise AssertionError('waited for another chunk after deadline')
+
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=Drip()))
         with httpx.Client(transport=transport) as client, patch.object(worker, 'time') as clock:
-            clock.monotonic.side_effect = [0.0, 20.1]
+            clock.monotonic.side_effect = [0.0, 0.0, 0.0, 20.1]
             with self.assertRaises(TimeoutError):
                 worker._read_json_stream(client, 'GET', 'https://example.test/', maximum=2)
+
+    def test_history_timer_interrupts_stalled_chunk(self):
+        from scripts.sync_zoom_user_history import _read_json_stream
+
+        closed = threading.Event()
+
+        class SlowStream(httpx.SyncByteStream):
+            def __iter__(self):
+                yield b'{'
+                if closed.wait(2):
+                    raise httpx.ReadError('stream closed')
+                yield b'}'
+
+            def close(self):
+                closed.set()
+
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=SlowStream()))
+        transport_closed = threading.Event()
+        with httpx.Client(transport=transport) as client, patch.object(transport, 'close', transport_closed.set):
+            start = time.monotonic()
+            with self.assertRaisesRegex(TimeoutError, 'Zoom response deadline exceeded'):
+                _read_json_stream(client, 'GET', 'https://example.test/', maximum=2, deadline_seconds=0.1)
+            self.assertLess(time.monotonic() - start, 1)
+            self.assertTrue(transport_closed.wait(1))
 
     def test_host_oauth_size_limit(self):
         from io import BytesIO
@@ -196,6 +265,46 @@ class UserHistoryTests(unittest.TestCase):
         from scripts import sync_history_host as host
 
         with patch.object(host, 'time') as clock:
-            clock.monotonic.side_effect = [0.0, 20.1]
+            clock.monotonic.side_effect = [0.0, 0.0, 20.1]
             with self.assertRaises(TimeoutError):
                 host._read_limited_json(BytesIO(b'{}'))
+
+    def test_host_timer_interrupts_stalled_read1(self):
+        from scripts.sync_history_host import _read_limited_json
+
+        closed = threading.Event()
+        response = Mock()
+        response.headers = {'Content-Encoding': ' Identity , , IDENTITY '}
+        response.close.side_effect = closed.set
+
+        def drip(size):
+            if response.read1.call_count == 1:
+                return b'{'
+            if closed.wait(2):
+                raise OSError('stream closed')
+            return b'}'
+
+        response.read1.side_effect = drip
+        response.read.side_effect = AssertionError('buffered read')
+        start = time.monotonic()
+        with self.assertRaisesRegex(TimeoutError, 'OAuth response deadline exceeded'):
+            _read_limited_json(response, deadline_seconds=0.1)
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertEqual(response.read1.call_count, 2)
+        self.assertEqual(response.fp.raw._sock.settimeout.call_count, 2)
+
+    def test_host_open_consumes_oauth_deadline(self):
+        from io import BytesIO
+        from scripts import sync_history_host as host
+
+        grant = json.dumps(dict(scope=h.SCOPE, confidential=True, owner='owner802',
+                                client_id='fixture', refresh_token='fixture'))
+        response = BytesIO(b'{}')
+        with patch.object(host, 'DIR') as directory, patch.object(host, 'build_opener') as opener, \
+                patch.object(host, 'time') as clock, patch.object(response, 'read1', return_value=b'') as read:
+            directory.__truediv__.return_value.read_text.side_effect = [grant, 'synthetic']
+            clock.monotonic.side_effect = [0.0, 0.0, host.OAUTH_DEADLINE + 0.1]
+            opener.return_value.open.return_value = response
+            with self.assertRaisesRegex(TimeoutError, 'OAuth response deadline exceeded'):
+                host.run()
+            read.assert_not_called()

@@ -147,6 +147,22 @@ class ZoomCatchup(unittest.TestCase):
         self.assertEqual(len(self.store.zoom_recordings(*self.target)),1)
         self.assertEqual(self.visible(), [])
 
+    def test_detail_soft_deletion_only_restricts_existing_record(self):
+        self.row['soft_deleted'] = False
+        self.detail = dict(self.row, soft_deleted=True)
+        counts = self.run_scan()
+        self.assertEqual(self.store.zoom_recordings(*self.target), [])
+        self.assertEqual(counts['recent'], {'eligible': 1, 'deleted': 1})
+
+        store_events(*self.target, 'audio_ready', [self.row], self.begin)
+        original, = self.store.zoom_recordings(*self.target)
+        self.assertFalse(original.get('restricted'))
+        counts = zoom.reconcile(self.get, self.store, self.target, self.begin, self.now,
+                                check_details=True, new_from=self.begin)
+        self.assertEqual(counts, {'eligible': 1, 'deleted': 1})
+        self.assertEqual(self.store.zoom_recordings(*self.target), [{**original, 'restricted': True}])
+        self.assertEqual(self.visible(), [])
+
     def test_matches_requires_explicit_automatic_type_and_owner_extension(self):
         no_type = self.row.copy()
         del no_type['recording_type']
@@ -154,12 +170,13 @@ class ZoomCatchup(unittest.TestCase):
         del no_extension['extension_number']
         for row in (None, no_type, dict(self.row, recording_type=None), dict(self.row, recording_type='OnDemand'),
                     dict(self.row, owner=no_extension), dict(self.row, owner=dict(self.owner, extension_number=None)),
+                    dict(self.row, accepted_by={'extension_number': None}),
                     dict(self.row, accepted_by={'extension_number': 803}), dict(self.row, accepted_by=[]),
                     dict(self.row, accepted_by='802'), dict(self.row, id=''), dict(self.row, id=1),
                     dict(self.row, date_time=zoom.iso(self.now + 1))):
             with self.subTest(row=row):
                 self.assertFalse(zoom.matches(row, self.target, self.begin, self.now))
-        for accepted in (None, {}, {'extension_number': None}, {'extension_number': '802'}):
+        for accepted in (None, {}, {'extension_number': '802'}):
             with self.subTest(accepted=accepted):
                 row = dict(self.row, accepted_by=accepted)
                 self.assertTrue(zoom.matches(row, self.target, self.begin, self.now))

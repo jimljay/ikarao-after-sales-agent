@@ -1,11 +1,13 @@
 """Refresh only the selected 802 member grant on the host. Pass access over stdin."""
 import base64
+from contextlib import suppress
 import hmac
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -17,18 +19,54 @@ OAUTH_MAX_BYTES = 64 * 1024
 OAUTH_DEADLINE = 20.0
 
 
-def _read_limited_json(response, maximum=OAUTH_MAX_BYTES, deadline_seconds=OAUTH_DEADLINE):
-    deadline = time.monotonic() + deadline_seconds
-    body = bytearray()
-    while True:
-        piece = response.read(min(16384, maximum + 1 - len(body)))
-        if time.monotonic() > deadline:
+def _read_limited_json(response, maximum=OAUTH_MAX_BYTES, deadline_seconds=OAUTH_DEADLINE, *,
+                       deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + deadline_seconds
+    timed_out = threading.Event()
+
+    def remaining_time():
+        remaining = deadline - time.monotonic()
+        if timed_out.is_set() or remaining < 0:
             raise TimeoutError('OAuth response deadline exceeded')
-        if not piece:
-            break
-        body.extend(piece)
-        if len(body) > maximum:
-            raise ValueError('OAuth response too large')
+        return remaining
+
+    def abort():
+        timed_out.set()
+        with suppress(Exception):
+            response.close()
+
+    remaining = remaining_time()
+    headers = getattr(response, 'headers', None)
+    if headers is not None:
+        encodings = headers.get('Content-Encoding', '').split(',')
+        if any(token.strip().lower() not in ('', 'identity') for token in encodings):
+            raise ValueError('unexpected content encoding')
+
+    read = response.read1 if hasattr(response, 'read1') else response.read
+    raw = getattr(getattr(response, 'fp', None), 'raw', None)
+    raw_sock = getattr(raw, '_sock', None)
+    body = bytearray()
+    timer = threading.Timer(max(0.001, remaining), abort)
+    timer.daemon = True
+    timer.start()
+    try:
+        while True:
+            if raw_sock is not None:
+                raw_sock.settimeout(max(0.05, remaining))
+            piece = read(min(16384, maximum + 1 - len(body)))
+            remaining = remaining_time()
+            if not piece:
+                break
+            if len(body) + len(piece) > maximum:
+                raise ValueError('OAuth response too large')
+            body.extend(piece)
+    except Exception as exc:
+        if timed_out.is_set():
+            raise TimeoutError('OAuth response deadline exceeded') from exc
+        raise
+    finally:
+        timer.cancel()
     return json.loads(body.decode('utf-8'))
 
 
@@ -64,8 +102,10 @@ def run():
             headers={'Authorization':'Basic '+base64.b64encode(credentials.encode()).decode(),
                      'Accept-Encoding': 'identity'})
         try:
-            with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=15) as response:
-                updated = _read_limited_json(response)
+            deadline = time.monotonic() + OAUTH_DEADLINE
+            with build_opener(ProxyHandler({}), NoRedirect()).open(
+                    req, timeout=min(15.0, max(0.05, deadline - time.monotonic()))) as response:
+                updated = _read_limited_json(response, maximum=OAUTH_MAX_BYTES, deadline=deadline)
         except HTTPError as exc:
             if exc.code in (400,401,403):
                 sync(grant['owner'],'')

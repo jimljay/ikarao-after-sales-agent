@@ -1,5 +1,6 @@
 """Run in a single-writer timer with a provisioned user-grant directory."""
 import base64
+from contextlib import suppress
 import fcntl
 import hmac
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import httpx
 
@@ -25,17 +27,51 @@ def _read_json_stream(client, method, url, *, maximum, deadline_seconds=REQUEST_
     headers['Accept-Encoding'] = 'identity'
     kwargs['headers'] = headers
     deadline = time.monotonic() + deadline_seconds
+    if 'timeout' not in kwargs:
+        remaining = deadline - time.monotonic()
+        if remaining < 0:
+            raise TimeoutError('Zoom response deadline exceeded')
+        kwargs['timeout'] = httpx.Timeout(min(15.0, max(0.05, remaining)))
+
+    timed_out = threading.Event()
+    response = None
+
+    def on_timeout():
+        timed_out.set()
+        for resource in (response, getattr(client, '_transport', None)):
+            if resource is not None:
+                with suppress(Exception):
+                    resource.close()
+
+    def check_deadline():
+        if timed_out.is_set() or time.monotonic() > deadline:
+            raise TimeoutError('Zoom response deadline exceeded')
+
     body = bytearray()
-    with client.stream(method, url, **kwargs) as response:
-        if on_status:
-            on_status(response.status_code)
-        response.raise_for_status()
-        for piece in response.iter_bytes(chunk_size=16384):
-            if time.monotonic() > deadline:
-                raise TimeoutError('Zoom response deadline exceeded')
-            if len(body) + len(piece) > maximum:
-                raise ValueError('Zoom response too large')
-            body.extend(piece)
+    timer = threading.Timer(max(0.001, deadline_seconds), on_timeout)
+    timer.daemon = True
+    timer.start()
+    try:
+        with client.stream(method, url, **kwargs) as response:
+            check_deadline()
+            if on_status:
+                on_status(response.status_code)
+            response.raise_for_status()
+            encodings = response.headers.get('Content-Encoding', '').split(',')
+            if any(token.strip().lower() not in ('', 'identity') for token in encodings):
+                raise ValueError('unexpected content encoding')
+            for piece in response.iter_raw():
+                check_deadline()
+                if len(body) + len(piece) > maximum:
+                    raise ValueError('Zoom response too large')
+                body.extend(piece)
+        check_deadline()
+    except Exception as exc:
+        if timed_out.is_set():
+            raise TimeoutError('Zoom response deadline exceeded') from exc
+        raise
+    finally:
+        timer.cancel()
     return json.loads(body.decode('utf-8'))
 
 

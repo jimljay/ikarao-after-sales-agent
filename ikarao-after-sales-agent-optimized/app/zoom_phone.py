@@ -68,9 +68,10 @@ def recording_eligible(item, owner_type, owner_id, extension, cutoff, *, end=Non
     if accepted is not None:
         if not isinstance(accepted, dict):
             return False
-        accepted_extension = accepted.get('extension_number')
-        if extension and accepted_extension is not None and str(accepted_extension) != extension:
-            return False
+        if extension and 'extension_number' in accepted:
+            accepted_extension = accepted['extension_number']
+            if accepted_extension is None or str(accepted_extension) != extension:
+                return False
     started = timestamp(item.get('date_time'))
     return started is not None and started >= cutoff and (end is None or started <= end)
 
@@ -78,23 +79,34 @@ def recording_eligible(item, owner_type, owner_id, extension, cutoff, *, end=Non
 def store_events(account, owner_type, owner_id, field, recordings, cutoff):
     from app.main import base_operations
     extension = os.environ.get('ZOOM_PHONE_EXTENSION', '')
+
+    def recording_key(recording_id):
+        identity = json.dumps([account, owner_type, owner_id, recording_id]).encode()
+        return 'zoom_recording_' + hashlib.sha256(identity).hexdigest()
+
+    def restrict(old):
+        if old and not old.get('restricted'):
+            return {**old, 'restricted': True}, None
+        return None, None
+
     for item in recordings:
         if not isinstance(item, dict):
             raise HTTPException(400)
-        if not recording_eligible(item, owner_type, owner_id, extension, cutoff, require_explicit=False):
+        owner = item.get('owner')
+        if not isinstance(owner, dict) or (owner.get('type'), owner.get('id')) != (owner_type, owner_id):
+            continue
+        revoked = item.get('soft_deleted') is True or owner.get('has_access_permission') is False
+        eligible = recording_eligible(item, owner_type, owner_id, extension, cutoff, require_explicit=False)
+        if not eligible:
+            if revoked and isinstance(item.get('id'), str) and item['id']:
+                base_operations()._atomic(recording_key(item['id']), restrict)
             continue
         recording_id = item.get('id')
         call_id = item.get('call_id')
         if not isinstance(recording_id, str) or not recording_id or (call_id is not None and not isinstance(call_id, str)):
             raise HTTPException(400)
-        key = json.dumps([account, owner_type, owner_id, recording_id]).encode()
-        key = 'zoom_recording_' + hashlib.sha256(key).hexdigest()
+        key = recording_key(recording_id)
         if item.get('soft_deleted') is True:
-            def restrict(old):
-                if old and not old.get('restricted'):
-                    return {**old, 'restricted': True}, None
-                return None, None
-
             base_operations()._atomic(key, restrict)
             continue
 

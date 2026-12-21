@@ -1,5 +1,7 @@
 """Server-side Zoom Phone media access. Only a workbench-authorized record may call this module."""
 from concurrent.futures import Future
+from contextlib import contextmanager
+import asyncio
 import base64
 import hashlib
 import json
@@ -7,6 +9,7 @@ import os
 import re
 import threading
 import time
+import weakref
 from pathlib import Path
 from urllib.parse import urlencode, urljoin, urlsplit
 
@@ -44,7 +47,36 @@ def zoom_host(host):
     return bool(host and (host == 'zoom.us' or host.endswith('.zoom.us') or host == 'zoom.com' or host.endswith('.zoom.com')))
 
 
-def request(transport, method, url, headers, body=b'', *, deadline=None):
+@contextmanager
+def _deadline_timer(deadline, close):
+    # Socket timeouts reset on progress. Interrupt even a continuously trickling peer.
+    if deadline is None:
+        yield
+        return
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise HTTPException(504, detail='Zoom 媒体读取超时。')
+    timed_out = threading.Event()
+
+    def on_timeout():
+        timed_out.set()
+        close()
+
+    timer = threading.Timer(max(0.001, remaining), on_timeout)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        # Do not let a racing callback close the next request on this transport.
+        timer.join()
+        if timed_out.is_set():
+            raise HTTPException(504, detail='Zoom 媒体读取超时。') from None
+        _check_deadline(deadline)
+
+
+def request(transport, method, url, headers, body=b'', *, deadline=None, on_timeout=None):
     # Low-level transport avoids HTTP client logs of signed media URLs.
     remaining = 12.0
     if deadline is not None:
@@ -52,23 +84,40 @@ def request(transport, method, url, headers, body=b'', *, deadline=None):
         if remaining <= 0:
             raise HTTPException(504, detail='Zoom 媒体读取超时。')
     timeout = httpx.Timeout(min(12.0, remaining), connect=min(5.0, remaining))
-    return transport.handle_request(httpx.Request(method, url, headers=headers, content=body,
-                extensions={'timeout': timeout.as_dict()}))
+    req = httpx.Request(method, url, headers=headers, content=body,
+                        extensions={'timeout': timeout.as_dict()})
+    response = None
+    try:
+        with _deadline_timer(deadline, on_timeout or transport.close):
+            response = transport.handle_request(req)
+        return response
+    except HTTPException:
+        # Headers may have arrived just after the transport was closed.
+        if response is not None:
+            response.close()
+        raise
 
 
 def _check_deadline(deadline):
-    if deadline is not None and time.monotonic() > deadline:
+    if deadline is not None and time.monotonic() >= deadline:
         raise HTTPException(504, detail='Zoom 媒体读取超时。')
 
 
-def limited(response, maximum, *, deadline=None):
-    _check_deadline(deadline)
+def _reject_encoded(response):
+    for token in response.headers.get('content-encoding', '').split(','):
+        if token.strip().lower() not in ('', 'identity'):
+            raise HTTPException(502, detail='Zoom 返回了不支持的内容编码。')
+
+
+def limited(response, maximum, *, deadline=None, on_timeout=None):
+    _reject_encoded(response)
     body = bytearray()
-    for piece in response.iter_bytes():
-        _check_deadline(deadline)
-        if len(body) + len(piece) > maximum:
-            raise HTTPException(502, detail='Zoom 返回的内容超过了读取上限。')
-        body.extend(piece)
+    with _deadline_timer(deadline, on_timeout or response.close):
+        for piece in response.iter_raw():
+            _check_deadline(deadline)
+            if len(body) + len(piece) > maximum:
+                raise HTTPException(502, detail='Zoom 返回的内容超过了读取上限。')
+            body.extend(piece)
     return body
 
 
@@ -86,13 +135,18 @@ def token(transport, *, deadline=None):
     if not all((client_id,account_id,secret)):
         raise HTTPException(503,detail='Zoom 服务授权尚未配置。')
     identity = hashlib.sha256(json.dumps([account_id,client_id,secret]).encode()).digest()
-    with _token_lock:
+    wait = max(0.0, auth_deadline - time.monotonic())
+    if not _token_lock.acquire(timeout=wait):
+        raise HTTPException(504, detail='Zoom 媒体读取超时。')
+    try:
+        _check_deadline(auth_deadline)
         if _cached and _cached[0]==identity and _cached[1]>time.monotonic():
             return _cached[2]
         auth=base64.b64encode((client_id+':'+secret).encode()).decode()
         form=urlencode({'grant_type':'account_credentials','account_id':account_id}).encode()
         response=request(transport,'POST','https://zoom.us/oauth/token',
-                         {'Authorization':'Basic '+auth,'Content-Type':'application/x-www-form-urlencoded'},form,
+                         {'Authorization':'Basic '+auth,'Content-Type':'application/x-www-form-urlencoded',
+                          'Accept-Encoding':'identity'},form,
                          deadline=auth_deadline)
         try:
             if response.status_code != 200:
@@ -109,6 +163,8 @@ def token(transport, *, deadline=None):
             return _cached[2]
         finally:
             response.close()
+    finally:
+        _token_lock.release()
 
 
 # Opening the transcript and its fields may race. Share the per-record download
@@ -153,6 +209,28 @@ def selected_transcript(record):
     return result
 
 
+class _GuardedAudioResponse(StreamingResponse):
+    def __init__(self, content, *, cleanup, deadline=None, **kwargs):
+        super().__init__(content, background=BackgroundTask(cleanup), **kwargs)
+        self._cleanup = cleanup
+        self._stream_deadline = deadline if deadline is not None else time.monotonic() + AUDIO_STREAM_DEADLINE
+        self._finalizer = weakref.finalize(self, cleanup)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            # Time spent queued before ASGI dispatch also counts against the stream budget.
+            remaining = self._stream_deadline - time.monotonic()
+            if remaining <= 0:
+                raise HTTPException(504, detail='Zoom 媒体读取超时。')
+            await asyncio.wait_for(super().__call__(scope, receive, send), timeout=remaining)
+        except TimeoutError:
+            # The response may have already started. End it without sending another status.
+            pass
+        finally:
+            self._cleanup()
+            self._finalizer.detach()
+
+
 def get_media(record, kind, byte_range=None):
     file_id = record.get(kind+'_file')
     if not file_id:
@@ -167,28 +245,35 @@ def get_media(record, kind, byte_range=None):
     transport = None
     response=None
     closed=False
+    close_lock = threading.Lock()
+    stream_timer = None
+
     def close():
         nonlocal closed
-        if closed:
-            return
-        closed=True
-        try:
-            if response is not None:
-                response.close()
-        finally:
+        with close_lock:
+            if closed:
+                return
+            closed = True
+            if stream_timer is not None:
+                stream_timer.cancel()
             try:
-                if transport is not None:
-                    transport.close()
+                if response is not None:
+                    response.close()
             finally:
-                if slot_acquired:
-                    _audio_slots.release()
+                try:
+                    if transport is not None:
+                        transport.close()
+                finally:
+                    if slot_acquired:
+                        _audio_slots.release()
+
     try:
         deadline = time.monotonic() + (AUDIO_SETUP_DEADLINE if kind == 'audio' else TRANSCRIPT_DEADLINE)
         transport = httpx.HTTPTransport(trust_env=False, retries=0)
         headers={'Authorization':'Bearer '+token(transport, deadline=deadline), 'Accept-Encoding':'identity'}
         if byte_range and re.fullmatch(r'bytes=\d{0,15}-\d{0,15}',byte_range) and byte_range!='bytes=-':
             headers['Range']=byte_range
-        response=request(transport,'GET',path,headers,deadline=deadline)
+        response=request(transport,'GET',path,headers,deadline=deadline,on_timeout=close)
         for _ in range(3):
             if response.status_code not in (301,302,303,307,308):
                 break
@@ -200,17 +285,18 @@ def get_media(record, kind, byte_range=None):
             path=url.geturl()
             # A signed destination gets its own URL only, never the app bearer.
             headers.pop('Authorization',None)
-            response=request(transport,'GET',path,headers,deadline=deadline)
+            response=request(transport,'GET',path,headers,deadline=deadline,on_timeout=close)
         _check_deadline(deadline)
         if response.status_code not in (200,206):
             status=response.status_code if response.status_code in (403,404,416,429) else 502
             raise HTTPException(status,detail='Zoom 暂未提供可访问的录音或文字稿。')
         if kind=='transcript':
             try:
-                data=json.loads(limited(response, 4 * 1024 * 1024, deadline=deadline))
+                data=json.loads(limited(response, 4 * 1024 * 1024, deadline=deadline, on_timeout=close))
             finally:
                 close()
             return {'text':transcript_text(data),'recognition_text':transcript_text(data,mark_staff=True)}
+        _reject_encoded(response)
         mime=response.headers.get('content-type','').split(';')[0].lower()
         if not (mime.startswith('audio/') or mime in ('application/octet-stream','video/mp4')):
             raise HTTPException(502,detail='Zoom 返回了无法播放的文件类型。')
@@ -226,21 +312,27 @@ def get_media(record, kind, byte_range=None):
                 if (len(digits), digits) > (len(limit), limit):
                     raise HTTPException(502, detail='Zoom 返回的内容超过了读取上限。')
         safe.update({'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+        stream_deadline = time.monotonic() + AUDIO_STREAM_DEADLINE
+
         def chunks():
             try:
-                stream_deadline = time.monotonic() + AUDIO_STREAM_DEADLINE
                 total = 0
-                for piece in response.iter_bytes():
-                    if time.monotonic() > stream_deadline or total + len(piece) > AUDIO_MAX_BYTES:
+                for piece in response.iter_raw():
+                    if time.monotonic() >= stream_deadline or total + len(piece) > AUDIO_MAX_BYTES:
                         raise RuntimeError('Zoom audio stream limit exceeded')
                     total += len(piece)
                     yield piece
-                    if time.monotonic() > stream_deadline:
+                    if time.monotonic() >= stream_deadline:
                         raise RuntimeError('Zoom audio stream limit exceeded')
             finally:
                 close()
-        return StreamingResponse(chunks(),status_code=response.status_code,headers=safe,
-                                 media_type=mime,background=BackgroundTask(close))
+        result = _GuardedAudioResponse(chunks(), status_code=response.status_code, headers=safe,
+                                       media_type=mime, cleanup=close, deadline=stream_deadline)
+        # The timer and finalizer must only retain cleanup, never the ASGI response.
+        stream_timer = threading.Timer(max(0.0, stream_deadline - time.monotonic()), close)
+        stream_timer.daemon = True
+        stream_timer.start()
+        return result
     except httpx.TimeoutException:
         close()
         raise HTTPException(504, detail='Zoom 媒体读取超时。') from None
