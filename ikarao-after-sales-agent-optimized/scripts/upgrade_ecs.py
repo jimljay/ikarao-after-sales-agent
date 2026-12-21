@@ -7,6 +7,7 @@ import argparse
 from contextlib import closing, suppress
 import hashlib
 import http.client
+from itertools import chain
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -15,6 +16,7 @@ import shutil
 import socket
 import sqlite3
 import ssl
+import stat
 import subprocess
 import tempfile
 import time
@@ -34,20 +36,36 @@ def resolve_container_path(container_path, mounts):
     path = PurePosixPath(posixpath.normpath(str(path)))
     matches = []
     for mount in mounts:
-        if not mount.get('RW') or not mount.get('Source'):
-            continue
         dest = PurePosixPath(mount['Destination'])
         if dest == path or dest in path.parents:
             matches.append((dest, mount))
-    if not matches:
+    dest, mount = max(matches, key=lambda item: len(item[0].parts), default=(None, {}))
+    if not mount.get('RW') or not mount.get('Source'):
         raise RuntimeError('OPERATIONS_DB_PATH is not backed by a writable persistent mount')
-    dest, mount = max(matches, key=lambda item: len(item[0].parts))
     mount_root = Path(mount['Source'])
     return mount_root / path.relative_to(dest), mount_root
 
 
-def verify_within_mount(target: Path, mount_root: Path):
-    base = mount_root.resolve(strict=True)
+def _mount_identity(mount_root: Path):
+    if mount_root.is_symlink():
+        raise RuntimeError('Unexpected symlink inside persistent mount')
+    real_path = mount_root.resolve(strict=True)
+    if not real_path.is_dir():
+        raise RuntimeError('Expected persistent mount directory')
+    st = os.stat(real_path)
+    return str(real_path), st.st_dev, st.st_ino
+
+
+def verify_within_mount(target: Path, mount_root: Path, *, expected_identity=None):
+    try:
+        identity = _mount_identity(mount_root)
+    except (OSError, RuntimeError) as exc:
+        if expected_identity is None:
+            raise
+        raise RuntimeError('Persistent mount identity changed before rollback') from exc
+    if expected_identity is not None and identity != expected_identity:
+        raise RuntimeError('Persistent mount identity changed before rollback')
+    base = Path(identity[0])
     try:
         relative = target.relative_to(mount_root)
     except ValueError as exc:
@@ -55,8 +73,9 @@ def verify_within_mount(target: Path, mount_root: Path):
     if '..' in relative.parts:
         raise RuntimeError('Path outside persistent mount')
     current = mount_root
-    if current.is_symlink():
-        raise RuntimeError('Unexpected symlink inside persistent mount')
+    # A separately mounted product-files directory is itself the mount root.
+    if not relative.parts:
+        return identity
     for part in relative.parts:
         current = current / part
         if current.is_symlink():
@@ -64,6 +83,7 @@ def verify_within_mount(target: Path, mount_root: Path):
     if (not target.parent.resolve(strict=True).is_relative_to(base)
             or (target.exists() and not target.resolve(strict=True).is_relative_to(base))):
         raise RuntimeError('Path outside persistent mount')
+    return identity
 
 
 def paddle_gate_config(env, mounts):
@@ -77,21 +97,29 @@ def paddle_gate_config(env, mounts):
     prod_sources = [Path(m['Source']).resolve() for m in mounts if m.get('RW') and m.get('Source')]
     destinations = [(PurePosixPath(posixpath.normpath(m['Destination'])), m) for m in mounts]
     paddle_mounts = []
-    for path in paths:
-        covering = [(dest, m) for dest, m in destinations if path.is_relative_to(dest)]
-        if not covering:
-            continue
-        dest, effective = max(covering, key=lambda item: len(item[0].parts))
+
+    def include_readonly(dest, mount):
         if dest.is_relative_to('/app/.data'):
             raise RuntimeError('PaddleOCR mount cannot reside inside /app/.data')
-        if effective.get('RW'):
+        if mount.get('RW'):
             raise RuntimeError('PaddleOCR runtime path is backed by a writable mount; refusing isolated gate')
-        if effective.get('Source'):
-            src = Path(effective['Source']).resolve()
+        if mount.get('Source'):
+            src = Path(mount['Source']).resolve()
             if any(src == p or src in p.parents or p in src.parents for p in prod_sources):
                 raise RuntimeError('PaddleOCR mount overlaps a writable production data path; refusing isolated gate')
-        if effective not in paddle_mounts:
-            paddle_mounts.append(effective)
+        if mount not in paddle_mounts:
+            paddle_mounts.append(mount)
+
+    for path in paths:
+        covering = [(dest, m) for dest, m in destinations if path.is_relative_to(dest)]
+        dest, effective = max(covering, key=lambda item: len(item[0].parts), default=(None, None))
+        if effective is not None:
+            include_readonly(dest, effective)
+        for sub_dest, sub_m in destinations:
+            if sub_dest != dest and sub_dest.is_relative_to(path):
+                if sub_m.get('RW'):
+                    raise RuntimeError('PaddleOCR directory contains a writable nested mount; refusing isolated gate')
+                include_readonly(sub_dest, sub_m)
     return {key: env[key] for key in keys if env.get(key)}, paddle_mounts
 
 
@@ -197,12 +225,16 @@ def fsync_directory(directory):
     finally:os.close(fd)
 
 
-def atomic_copy(source, target):
+def atomic_copy(source, target, *, uid=None, gid=None, mode=None):
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
         temporary = Path(out.name)
     try:
         shutil.copy2(source, temporary)
         with temporary.open('rb') as copied:
+            if uid is not None and gid is not None:
+                os.chown(temporary, uid, gid)
+            if mode is not None:
+                os.chmod(temporary, mode)
             os.fsync(copied.fileno())
         temporary.replace(target)
     finally:
@@ -220,22 +252,26 @@ def snapshot_offline_targets(backup, targets):
         db, mount_root = (item, item.parent) if isinstance(item, Path) else item
         for suffix in ('', '-wal', '-shm'):
             target = db.with_name(db.name + suffix)
-            verify_within_mount(target, mount_root)
+            mount_real, mount_dev, mount_ino = verify_within_mount(target, mount_root)
             if str(target) in recorded:
                 continue
             existed = target.exists()
             snapshot = f'{len(entries):04d}-{target.name}'
+            metadata = {}
             if existed:
+                st = os.lstat(target)
+                metadata = dict(uid=st.st_uid, gid=st.st_gid, mode=stat.S_IMODE(st.st_mode))
                 atomic_copy(target, directory / snapshot)
             entries.append(dict(target=str(target), mount_root=str(mount_root),
-                                existed=existed, snapshot=snapshot))
+                                mount_real=mount_real, mount_dev=mount_dev, mount_ino=mount_ino,
+                                existed=existed, snapshot=snapshot, **metadata))
             recorded.add(str(target))
     atomic_json(manifest, entries)
     fsync_directory(backup)
 
 
 def snapshot_offline_directory(backup, target_dir, mount_root):
-    verify_within_mount(target_dir, mount_root)
+    mount_real, mount_dev, mount_ino = verify_within_mount(target_dir, mount_root)
     existed = target_dir.exists()
     if existed and not target_dir.is_dir():
         raise RuntimeError('Expected directory for offline migration snapshot')
@@ -246,17 +282,28 @@ def snapshot_offline_directory(backup, target_dir, mount_root):
     if any(entry['target'] == str(target_dir) for entry in entries):
         return
     entries.append(dict(kind='directory', target=str(target_dir), mount_root=str(mount_root),
+                        mount_real=mount_real, mount_dev=mount_dev, mount_ino=mount_ino,
                         existed=existed,
                         existing_entries=sorted(p.name for p in target_dir.iterdir()) if existed else []))
     atomic_json(manifest, entries)
     fsync_directory(backup)
 
 
+def _verified_rollback_target(entry):
+    target = Path(entry['target'])
+    expected = (entry.get('mount_real'), entry.get('mount_dev'), entry.get('mount_ino'))
+    verify_within_mount(target, Path(entry['mount_root']), expected_identity=expected)
+    return target
+
+
 def rollback_offline_migrations(backup):
     directory = backup / 'pre-migration'
-    for entry in json.loads((directory / 'manifest.json').read_text()):
-        target = Path(entry['target'])
-        verify_within_mount(target, Path(entry['mount_root']))
+    entries = json.loads((directory / 'manifest.json').read_text())
+    # Reject stale mounts across the entire manifest before changing any files.
+    for entry in entries:
+        _verified_rollback_target(entry)
+    for entry in entries:
+        target = _verified_rollback_target(entry)
         if entry.get('kind') == 'directory':
             if target.exists():
                 existing_entries = set(entry['existing_entries'])
@@ -267,7 +314,8 @@ def rollback_offline_migrations(backup):
                 if not entry['existed'] and not any(target.iterdir()):
                     target.rmdir()
         elif entry['existed']:
-            atomic_copy(directory / entry['snapshot'], target)
+            atomic_copy(directory / entry['snapshot'], target, uid=entry.get('uid'),
+                        gid=entry.get('gid'), mode=entry.get('mode'))
         else:
             target.unlink(missing_ok=True)
         fsync_directory(target.parent)
@@ -331,11 +379,20 @@ def business_ready(version):
                for key in ('databases','worker','sync','queue','disk'))
 
 
-def verify_idle(roots):
+def verify_idle(roots, extra_dbs=()):
     roots = [roots] if isinstance(roots, Path) else roots
-    for path in (path for root in roots for path in root.rglob('*.db')):
-        if path.is_symlink():raise RuntimeError('Unexpected database link')
-        with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
+    discovered = (path for root in roots for path in root.rglob('*.db'))
+    seen = set()
+    for path in chain(extra_dbs, discovered):
+        if path.is_symlink():
+            raise RuntimeError('Unexpected database link')
+        if not path.exists():
+            continue
+        path = path.resolve(strict=True)
+        if path in seen:
+            continue
+        seen.add(path)
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operations'").fetchone():continue
             if db.execute("""SELECT 1 FROM operations WHERE kind='human_send' AND
                   json_extract(data,'$.state')='sending' AND json_extract(data,'$.updated_at')>? LIMIT 1""",
@@ -355,7 +412,7 @@ def restore(backup):
         if (candidate['Config'].get('Labels') or {}).get(LABEL)!=state['release']:
             raise RuntimeError('Refusing to replace an unrelated container')
         if candidate['State']['Running']:
-            verify_idle(protected_roots)
+            verify_idle(protected_roots, extra_dbs=(Path(state['ops_db']),) if state.get('ops_db') else ())
             docker('stop','--time','90',candidate['Id'],timeout=110)
         if inspect(candidate['Id'])['State']['Running']:raise RuntimeError('New writer still running')
         docker('rm',candidate['Id'])
@@ -453,20 +510,35 @@ def upgrade():
     if args.allow_no_paddle and (env.get('PADDLE_LOCAL_PYTHON') or env.get('PADDLE_LOCAL_MODELS')):
         raise RuntimeError('Refusing --allow-no-paddle while existing service has PaddleOCR configured')
     paddle_env, paddle_mounts = paddle_gate_config(env, mounts)
-    host_ops_db, ops_mount_root = resolve_container_path(env.get('OPERATIONS_DB_PATH', ''), mounts)
+    ops_container_path = PurePosixPath('/app') / (env.get('OPERATIONS_DB_PATH', '').strip() or '/app/.data/operations.db')
+    ops_container_path = PurePosixPath(posixpath.normpath(str(ops_container_path)))
+    host_ops_db, ops_mount_root = resolve_container_path(str(ops_container_path), mounts)
     if not host_ops_db.parent.is_dir() or host_ops_db.is_symlink():
         raise RuntimeError('OPERATIONS_DB_PATH requires an existing parent directory and a non-symlink target')
-    verify_within_mount(host_ops_db, ops_mount_root)
-    protected_roots = list(dict.fromkeys([root.resolve(), ops_mount_root.resolve()]))
+    targets = [(host_ops_db, ops_mount_root)]
+    if args.product_source:
+        host_kb_db, kb_mount_root = resolve_container_path(
+            str(ops_container_path.with_name('product-knowledge.db')), mounts)
+        host_product_files, product_files_mount_root = resolve_container_path(
+            str(ops_container_path.with_name('product-files')), mounts)
+        targets.extend([(host_kb_db, kb_mount_root), (host_product_files, product_files_mount_root)])
+    if args.repair_customer_records:
+        host_features_db, features_mount_root = resolve_container_path(
+            str(ops_container_path.with_name('workbench-features.db')), mounts)
+        targets.append((host_features_db, features_mount_root))
+    for target, mount_root in targets:
+        verify_within_mount(target, mount_root)
+    active_roots = [root, *(mount_root for _, mount_root in targets)]
+    protected_roots = list(dict.fromkeys(r.resolve() for r in active_roots))
     writers(protected_roots, old['Id'])
-    verify_idle(protected_roots)
+    verify_idle(protected_roots, extra_dbs=(host_ops_db,))
     if host_ops_db.exists():
         with closing(sqlite3.connect(host_ops_db.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
             db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
     candidate_id = verify_recognition(args.image, args.version, paddle_env=paddle_env,
                                       paddle_mounts=paddle_mounts, allow_no_paddle=args.allow_no_paddle)
     writers(protected_roots, old['Id'])
-    verify_idle(protected_roots)
+    verify_idle(protected_roots, extra_dbs=(host_ops_db,))
     # Preserve existing sync, archive, and OCR settings verbatim.
     backup=args.backup_dir;backup.mkdir(parents=True,exist_ok=False);backup.chmod(0o700)
     required=sum(p.stat().st_size for p in root.rglob('*') if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0]!='mail-files')
@@ -480,16 +552,17 @@ def upgrade():
     original_version=probe('healthz')['version']
     if not business_ready(original_version):raise RuntimeError('Original service is not ready')
     state=dict(original_version=original_version,name=args.container,original=old['Id'],previous=old_name,root=str(root),policy=policy(old),
-               roots=[str(r) for r in protected_roots],
+               roots=[str(r) for r in protected_roots], ops_db=str(host_ops_db),
                release=uuid.uuid4().hex,last=json.loads(CURRENT.read_text()) if CURRENT.exists() else None)
     def phase(value):atomic_json(backup/'upgrade.json',{**state,'phase':value})
     phase('prepared')
     try:
-        verify_within_mount(host_ops_db, ops_mount_root)
+        for target, mount_root in targets:
+            verify_within_mount(target, mount_root)
         print('Stopping original service for a consistent private-data backup.',flush=True)
         docker('stop','--time','90',old['Id'],timeout=110)
         writers(protected_roots)
-        verify_idle(protected_roots)
+        verify_idle(protected_roots, extra_dbs=(host_ops_db,))
         phase('stopped')
         signature=account_signature(root)
         archive=backup/'private-data.tar.gz'
@@ -522,9 +595,8 @@ print(json.dumps({'source_sha':hashlib.sha256(raw).hexdigest(),'engine':ENGINE,'
 """
             program = (f'expected_auto_enabled = {expected_auto_enabled!r}\n'
                        f'expected_product_sha256 = {args.product_sha256!r}\n' + program)
-            snapshot_offline_targets(backup, [(host_ops_db.with_name('product-knowledge.db'), ops_mount_root)])
-            product_files_dir = host_ops_db.with_name('product-files')
-            snapshot_offline_directory(backup, product_files_dir, ops_mount_root)
+            snapshot_offline_targets(backup, [(host_kb_db, kb_mount_root)])
+            snapshot_offline_directory(backup, host_product_files, product_files_mount_root)
             source_mount = f'type=bind,source={args.product_source.resolve()},target=/private-source.xlsx,readonly'
             check = run_release_helper(candidate_id, mounts, env_file, state['release'], 'product-import',
                                        program, timeout=90, extra_mounts=('--mount', source_mount))
@@ -568,7 +640,7 @@ if before!=after or not manual_before.issubset(manual_after):raise RuntimeError(
 print(json.dumps({'complete':True,'customers_preserved':len(after),'manual_facts_preserved':len(manual_before),'scanned':state.get('scanned'),'updated':state.get('updated'),'gmail_calls':0}))
 """
             repair='expected_auto_enabled='+repr(expected_auto_enabled)+'\n'+repair
-            snapshot_offline_targets(backup, [(host_ops_db.with_name('workbench-features.db'), ops_mount_root)])
+            snapshot_offline_targets(backup, [(host_features_db, features_mount_root)])
             check = run_release_helper(candidate_id, mounts, env_file, state['release'], 'customer-repair',
                                        repair, timeout=180)
             if check.returncode:

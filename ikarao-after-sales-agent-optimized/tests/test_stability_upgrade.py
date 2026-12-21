@@ -574,6 +574,118 @@ class Upgrade(unittest.TestCase):
                 exec(program, {})
             product.parse_workbook.assert_called_once_with(original)
 
+    def test_2b_p1_1_restore_rejects_swapped_mount_parent_symlink(self):
+        root = self.volume.parent
+        a, b, link = root / 'A', root / 'B', root / 'current-mount'
+        for parent in (a, b):
+            (parent / 'data').mkdir(parents=True)
+        link.symlink_to(a, target_is_directory=True)
+        self.volume = link / 'data'
+        self.old['Mounts'][0]['Source'] = str(self.volume)
+        self.prepare_restore('renamed')
+        db = self.volume / 'operations.db'
+        db.write_bytes(b'original A')
+        u.snapshot_offline_targets(self.backup, [(db, self.volume)])
+
+        other_db = b / 'data' / db.name
+        other_db.write_bytes(b'protected B')
+        link.unlink()
+        link.symlink_to(b, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, 'Persistent mount identity changed before rollback'):
+            u.restore(self.backup)
+        self.assertEqual(other_db.read_bytes(), b'protected B')
+        self.assertNotIn('start', self.commands)
+
+    def test_2b_p1_2_separate_product_files_mount_checks_writers_and_rolls_back(self):
+        self.request_product_import()
+        folder = self.volume.parent / 'products'
+        folder.mkdir()
+        existing = folder / 'existing.xlsx'
+        existing.write_bytes(b'previous source')
+        added = folder / 'new.xlsx'
+        mount = dict(Type='bind', Source=str(folder), Destination='/app/.data/product-files', RW=True)
+        self.old['Mounts'].append(mount)
+        self.rows['peer'] = dict(Id='peer', Name='/peer', State={'Running': True},
+                                 Mounts=[dict(mount, Destination='/other')])
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected data volume writer'):
+            u.upgrade()
+        self.assertNotIn('stop', self.commands)
+        del self.rows['peer']
+
+        def fail_import(image, mounts, env_file, release, step, program, **kwargs):
+            self.assertEqual(step, 'product-import')
+            entries = json.loads((self.backup / 'pre-migration' / 'manifest.json').read_text())
+            directories = [e for e in entries if e.get('kind') == 'directory']
+            self.assertEqual([(e['target'], e['mount_root'], e['existing_entries']) for e in directories],
+                             [(str(folder), str(folder), [existing.name])])
+            added.write_bytes(b'partial import')
+            return SimpleNamespace(returncode=1, stdout='', stderr='')
+
+        with patch.object(u, 'run_release_helper', fail_import):
+            with self.assertRaisesRegex(RuntimeError, 'Private product import/setting verification failed'):
+                u.upgrade()
+        self.assertFalse(added.exists())
+        self.assertEqual(existing.read_bytes(), b'previous source')
+        self.check_restore()
+
+    def test_2b_p1_3_rollback_restores_recorded_owner_and_mode(self):
+        db = self.volume / 'operations.db'
+        db.write_bytes(b'original')
+        db.chmod(0o600)
+        original = db.stat()
+        self.backup.mkdir()
+        u.snapshot_offline_targets(self.backup, [db])
+        directory = self.backup / 'pre-migration'
+        entry = next(e for e in json.loads((directory / 'manifest.json').read_text())
+                     if e['target'] == str(db))
+        self.assertEqual((entry['uid'], entry['gid'], entry['mode']),
+                         (original.st_uid, original.st_gid, 0o600))
+        # Ensure copy2 alone cannot reproduce the recorded mode.
+        (directory / entry['snapshot']).chmod(0o644)
+        db.write_bytes(b'migrated')
+        db.chmod(0o644)
+        with patch('os.chown') as chown:
+            u.rollback_offline_migrations(self.backup)
+        chown.assert_called_once()
+        self.assertEqual(chown.call_args.args[1:], (entry['uid'], entry['gid']))
+        self.assertEqual(db.stat().st_mode & 0o7777, 0o600)
+        self.assertEqual(db.read_bytes(), b'original')
+
+    def test_2b_p2_1_inflight_send_in_operations_sqlite_blocks_upgrade_and_restore(self):
+        self.old['Config']['Env'].append('OPERATIONS_DB_PATH=/app/.data/operations.sqlite')
+        db = self.volume / 'operations.sqlite'
+
+        def start_send():
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute('CREATE TABLE IF NOT EXISTS operations(kind,data)')
+                conn.execute("INSERT INTO operations VALUES ('human_send',?)",
+                             (json.dumps({'state': 'sending', 'updated_at': time.time()}),))
+
+        start_send()
+        with self.assertRaisesRegex(RuntimeError, 'In-flight human send'):
+            u.upgrade()
+        self.assertNotIn('stop', self.commands)
+        self.assertTrue(self.old['State']['Running'])
+
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute('DELETE FROM operations')
+        u.upgrade()
+        self.assertTrue(self.rows['new']['State']['Running'])
+        start_send()
+        self.commands.clear()
+        with self.assertRaisesRegex(RuntimeError, 'In-flight human send'):
+            u.restore(self.backup)
+        self.assertNotIn('stop', self.commands)
+        self.assertTrue(self.rows['new']['State']['Running'])
+        self.assertFalse(self.old['State']['Running'])
+
+    def test_2b_p2_2_readonly_models_rejects_nested_writable_detector(self):
+        env = self.configure_paddle()
+        mounts = self.old['Mounts']
+        mounts.append(dict(Type='bind', Source='/detector', Destination='/models/det', RW=True))
+        with self.assertRaisesRegex(RuntimeError, 'writable nested mount'):
+            u.paddle_gate_config(env, mounts)
+
 
 class RecognitionGate(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
