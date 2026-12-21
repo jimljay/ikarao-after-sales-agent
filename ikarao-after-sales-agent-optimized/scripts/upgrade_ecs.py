@@ -4,18 +4,22 @@ Run as root after an isolated image test. Never prints environment values.
 """
 from __future__ import annotations
 import argparse
+from contextlib import closing, suppress
 import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import posixpath
 import shutil
 import socket
 import sqlite3
 import ssl
 import subprocess
+import tempfile
 import time
 import urllib.request
+import uuid
 
 
 def docker(*args, timeout=120, capture=True):
@@ -25,9 +29,51 @@ def docker(*args, timeout=120, capture=True):
 def inspect(name):return json.loads(docker('inspect',name).stdout)[0]
 
 
-def verify_recognition(image, version):
+def resolve_container_path(container_path, mounts):
+    path = PurePosixPath('/app') / (container_path.strip() or '/app/.data/operations.db')
+    path = PurePosixPath(posixpath.normpath(str(path)))
+    matches = []
+    for mount in mounts:
+        if not mount.get('RW') or not mount.get('Source'):
+            continue
+        dest = PurePosixPath(mount['Destination'])
+        if dest == path or dest in path.parents:
+            matches.append((dest, mount))
+    if not matches:
+        raise RuntimeError('OPERATIONS_DB_PATH is not backed by a writable persistent mount')
+    dest, mount = max(matches, key=lambda item: len(item[0].parts))
+    return Path(mount['Source']) / path.relative_to(dest)
+
+
+def paddle_gate_config(env, mounts):
+    keys = ('PADDLE_LOCAL_PYTHON', 'PADDLE_LOCAL_MODELS', 'PADDLE_LOCAL_PAIR')
+    paths = [env.get(key, '') for key in keys[:2]]
+    if not any(paths):
+        return {}, []
+    if not all(path.startswith('/') for path in paths):
+        raise RuntimeError('PADDLE_LOCAL_PYTHON and PADDLE_LOCAL_MODELS must both be absolute POSIX paths')
+    paths = [PurePosixPath(posixpath.normpath(path)) for path in paths]
+    paddle_mounts = []
+    for mount in mounts:
+        dest = PurePosixPath(mount['Destination'])
+        if mount.get('RW') or dest.is_relative_to('/app/.data'):
+            continue
+        if any(path.is_relative_to(dest) for path in paths):
+            paddle_mounts.append(mount)
+    return {key: env[key] for key in keys if env.get(key)}, paddle_mounts
+
+
+def mount_args(mounts):
+    args = []
+    for mount in mounts:
+        source = mount.get('Name') if mount['Type'] == 'volume' else mount['Source']
+        spec = f"type={mount['Type']},source={source},target={mount['Destination']}"
+        args.extend(['--mount', spec if mount.get('RW') else spec + ',readonly'])
+    return args
+
+
+def verify_recognition(image, version, *, paddle_env=None, paddle_mounts=(), allow_no_paddle=False):
     """Exercise the candidate before creating a backup or interrupting the old writer."""
-    import uuid
     probe = Path(__file__).with_name('recognition_gate.py').read_text(encoding='utf-8')
     image_id = docker('image', 'inspect', '--format', '{{.Id}}', image).stdout.strip()
     if not image_id.startswith('sha256:'):
@@ -38,8 +84,14 @@ def verify_recognition(image, version):
         '--read-only', '--cpus=1', '--memory=875m','--memory-swap=1200m', '--pids-limit=100',
         '--tmpfs', '/tmp:rw,size=220m', '--tmpfs', '/app/.data:rw,size=96m',
         '-e', 'IKARAO_ISOLATED_GATE=1', '-e', 'GATE_VERSION=' + version,
-        '--entrypoint', 'python', '-i', image_id, '-B', '-u', '-',
     ]
+    for key, value in (paddle_env or {}).items():
+        command.extend(['-e', f'{key}={value}'])
+    command.extend(mount_args(m for m in paddle_mounts if not m.get('RW')
+                              and not PurePosixPath(m['Destination']).is_relative_to('/app/.data')))
+    if allow_no_paddle:
+        command.extend(['-e', 'GATE_REQUIRE_PADDLE=0'])
+    command.extend(['--entrypoint', 'python', '-i', image_id, '-B', '-u', '-'])
     try:
         result = subprocess.run(command, input=probe, text=True, timeout=1000, stdout=subprocess.PIPE)
     except BaseException:
@@ -97,16 +149,81 @@ CURRENT=Path('/opt/ikarao-workbench-current.json')
 
 
 def atomic_json(path,value):
-    import tempfile
     with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as out:
         temporary=Path(out.name)
         out.write(json.dumps(value).encode())
         out.flush()
         os.fsync(out.fileno())
     temporary.replace(path)
-    fd=os.open(path.parent,os.O_RDONLY)
+    fsync_directory(path.parent)
+
+
+def fsync_directory(directory):
+    fd=os.open(directory,os.O_RDONLY)
     try:os.fsync(fd)
     finally:os.close(fd)
+
+
+def atomic_copy(source, target):
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+        temporary = Path(out.name)
+    try:
+        shutil.copy2(source, temporary)
+        with temporary.open('rb') as copied:
+            os.fsync(copied.fileno())
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def snapshot_offline_targets(backup, targets):
+    directory = backup / 'pre-migration'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    manifest = directory / 'manifest.json'
+    entries = json.loads(manifest.read_text()) if manifest.exists() else []
+    recorded = {entry['target'] for entry in entries}
+    for db in targets:
+        for suffix in ('', '-wal', '-shm'):
+            target = db.with_name(db.name + suffix)
+            if str(target) in recorded:
+                continue
+            if target.is_symlink():
+                raise RuntimeError('Unexpected database link')
+            existed = target.exists()
+            snapshot = f'{len(entries):04d}-{target.name}'
+            if existed:
+                atomic_copy(target, directory / snapshot)
+            entries.append(dict(target=str(target), existed=existed, snapshot=snapshot))
+            recorded.add(str(target))
+    atomic_json(manifest, entries)
+    fsync_directory(backup)
+
+
+def rollback_offline_migrations(backup):
+    directory = backup / 'pre-migration'
+    for entry in json.loads((directory / 'manifest.json').read_text()):
+        target = Path(entry['target'])
+        if entry['existed']:
+            atomic_copy(directory / entry['snapshot'], target)
+        else:
+            target.unlink(missing_ok=True)
+        fsync_directory(target.parent)
+
+
+def run_release_helper(candidate_id, mounts, env_file, release, step, program, timeout, extra_mounts=()):
+    helper_name = f"ikarao-upgrade-{step}-{release[:12]}-{uuid.uuid4().hex[:8]}"
+    command = ['run', '--name', helper_name, '--rm', '--label', f'{LABEL}={release}',
+               '--label', 'ikarao.upgrade.role=helper', '--network', 'none',
+               '--env-file', str(env_file), '-i', *extra_mounts, *mount_args(mounts)]
+    try:
+        return subprocess.run(['docker', *command, candidate_id, 'python', '-'],
+                              input=program, text=True, capture_output=True, timeout=timeout)
+    except BaseException:
+        # Preserve the original failure if the daemon is unavailable. Restore
+        # also checks for surviving helpers before allowing any writer back.
+        with suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(['docker', 'rm', '-f', helper_name], capture_output=True, timeout=30)
+        raise
 
 
 def containers(all_states=False):
@@ -153,7 +270,6 @@ def business_ready(version):
 def verify_idle(root):
     for path in root.rglob('*.db'):
         if path.is_symlink():raise RuntimeError('Unexpected database link')
-        from contextlib import closing
         with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operations'").fetchone():continue
             if db.execute("""SELECT 1 FROM operations WHERE kind='human_send' AND
@@ -178,8 +294,24 @@ def restore(backup):
             docker('stop','--time','90',candidate['Id'],timeout=110)
         if inspect(candidate['Id'])['State']['Running']:raise RuntimeError('New writer still running')
         docker('rm',candidate['Id'])
+    for c in containers(True):
+        labels = c['Config'].get('Labels') or {}
+        if (c['Id'] == old['Id'] or labels.get(LABEL) != state['release']
+                or labels.get('ikarao.upgrade.role') != 'helper'):
+            continue
+        try:
+            if c['State']['Running']:
+                docker('stop', '--time', '15', c['Id'], timeout=30)
+            docker('rm', c['Id'])
+        except subprocess.CalledProcessError:
+            # --rm can remove a helper as soon as it stops.
+            if any(row['Id'] == c['Id'] for row in containers(True)):
+                raise
     old=inspect(state['original'])
     writers(root,old['Id'] if old['State']['Running'] else None)
+    if (not old['State']['Running'] and state.get('phase') not in ('starting', 'started', 'verified')
+            and (backup / 'pre-migration' / 'manifest.json').exists()):
+        rollback_offline_migrations(backup)
     if old['Name'].lstrip('/')!=name:docker('rename',old['Id'],name)
     if policy(old)!=state['policy']:docker('update','--restart='+state['policy'],old['Id'])
     if not old['State']['Running']:docker('start',old['Id'])
@@ -218,6 +350,7 @@ def upgrade():
     parser.add_argument('--domain')
     parser.add_argument('--backup-dir',type=Path,required=True)
     parser.add_argument('--version',default='1.8.0')
+    parser.add_argument('--allow-no-paddle', action='store_true', default=False)
     parser.add_argument('--product-source',type=Path)
     parser.add_argument('--product-sha256')
     parser.add_argument('--repair-customer-records',action='store_true')
@@ -249,7 +382,17 @@ def upgrade():
     if args.mail_priority_wait_cap_4 is not None:
         env['MAIL_PRIORITY_WAIT_CAP_4'] = args.mail_priority_wait_cap_4
     if not env.get('CRON_SHARED_SECRET'):raise RuntimeError('Existing private API credential is missing')
-    candidate_id=verify_recognition(args.image,args.version)
+    paddle_env, paddle_mounts = paddle_gate_config(env, mounts)
+    if paddle_env and args.allow_no_paddle:
+        raise RuntimeError('Refusing --allow-no-paddle while existing service has PaddleOCR configured')
+    host_ops_db = resolve_container_path(env.get('OPERATIONS_DB_PATH', ''), mounts)
+    if not host_ops_db.parent.is_dir() or host_ops_db.is_symlink():
+        raise RuntimeError('OPERATIONS_DB_PATH requires an existing parent directory and a non-symlink target')
+    if host_ops_db.exists():
+        with closing(sqlite3.connect(host_ops_db.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
+            db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
+    candidate_id = verify_recognition(args.image, args.version, paddle_env=paddle_env,
+                                      paddle_mounts=paddle_mounts, allow_no_paddle=args.allow_no_paddle)
     writers(root,old['Id'])
     verify_idle(root)
     # Preserve existing sync, archive, and OCR settings verbatim.
@@ -262,7 +405,6 @@ def upgrade():
     env_file.write_text(''.join(k+'='+v+'\n' for k,v in env.items()))
     env_file.chmod(0o600)
     old_name=args.container+'-before-'+time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())
-    import uuid
     original_version=probe('healthz')['version']
     if not business_ready(original_version):raise RuntimeError('Original service is not ready')
     state=dict(original_version=original_version,name=args.container,original=old['Id'],previous=old_name,root=str(root),policy=policy(old),
@@ -285,30 +427,28 @@ def upgrade():
         if args.product_source:
             # Use the final image parser with the existing private volume;
             # neither a local database nor the original XLSX enters the image.
-            program="""import os,json,hashlib
+            program="""import json,hashlib
 from pathlib import Path
-from app.product_knowledge import store,ENGINE,parse_workbook
 from app.main import get_operations,get_settings
+auto=get_operations().auto_scan(get_settings().support_email)
+if bool(auto.get('enabled'))!=expected_auto_enabled:raise RuntimeError('Automatic drafting differs from the operator-confirmed setting')
+from app.product_knowledge import store,ENGINE,parse_workbook
 raw=Path('/private-source.xlsx').read_bytes()
+parsed=parse_workbook(raw)
 kb=store();source=kb.import_source(raw,'Ikarao产品规格参数.xlsx','deployment-admin')
 if source['metadata']['engine']!=ENGINE:raise RuntimeError('Existing product source uses an older parser; manual migration required')
-parsed=parse_workbook(raw)
 with kb.db() as db:
  rows=list(db.execute('SELECT * FROM kb_facts WHERE source_id=?',(source['id'],)))
  if len(rows)!=len(parsed['facts']):raise RuntimeError('Stored product facts do not match final parser')
  if any(r['status']!='review' for r in rows if r['location']=='Spec!C34'):raise RuntimeError('Untrusted C34 is not quarantined')
 if not source['active']:source=kb.activate(source['id'],source['revision'],True,'deployment-admin')
-auto=get_operations().auto_scan(get_settings().support_email)
-if bool(auto.get('enabled'))!=expected_auto_enabled:raise RuntimeError('Automatic drafting differs from the operator-confirmed setting')
 print(json.dumps({'source_sha':hashlib.sha256(raw).hexdigest(),'engine':ENGINE,'facts':len(rows),'models':source['metadata']['model_count'],'images_unread':source['metadata']['image_count'],'active':source['active'],'auto_drafting_enabled':bool(auto.get('enabled'))}))
 """
             program='expected_auto_enabled='+repr(expected_auto_enabled)+'\n'+program
-            command=['run','--rm','--network','none','--env-file',str(env_file),'-i',
-                     '--mount','type=bind,source='+str(args.product_source.resolve())+',target=/private-source.xlsx,readonly']
-            for m in mounts:
-                name=m.get('Name') if m['Type']=='volume' else m['Source']
-                command+=['--mount',f"type={m['Type']},source={name},target={m['Destination']}"+('' if m.get('RW') else ',readonly')]
-            check=subprocess.run(['docker',*command,candidate_id,'python','-'],input=program,text=True,capture_output=True,timeout=90)
+            snapshot_offline_targets(backup, [host_ops_db.with_name('product-knowledge.db')])
+            source_mount = f'type=bind,source={args.product_source.resolve()},target=/private-source.xlsx,readonly'
+            check = run_release_helper(candidate_id, mounts, env_file, state['release'], 'product-import',
+                                       program, timeout=90, extra_mounts=('--mount', source_mount))
             if check.returncode:
                 (backup/'product-import-error.log').write_text(check.stdout+'\n'+check.stderr)
                 raise RuntimeError('Private product import/setting verification failed; see private product-import-error.log')
@@ -316,8 +456,9 @@ print(json.dumps({'source_sha':hashlib.sha256(raw).hexdigest(),'engine':ENGINE,'
             print('Private product import verified with final image parser.',flush=True)
         if args.repair_customer_records:
             repair="""import json,hashlib
-from app.customer_profiles import store,migrate_tick
 from app.main import get_operations,get_settings
+if bool(get_operations().auto_scan(get_settings().support_email).get('enabled'))!=expected_auto_enabled:raise RuntimeError('Automatic drafting differs from the operator-confirmed setting')
+from app.customer_profiles import store,migrate_tick
 s=store()
 def snapshot():
  with s.db() as db:rows=list(db.execute('SELECT email,value FROM customers WHERE mailbox=?',(s.mailbox,)))
@@ -339,15 +480,12 @@ for _ in range(200):
 else:raise RuntimeError('Customer record repair did not complete')
 after,manual_after=snapshot()
 if before!=after or not manual_before.issubset(manual_after):raise RuntimeError('Customer/manual facts changed unexpectedly')
-if bool(get_operations().auto_scan(get_settings().support_email).get('enabled'))!=expected_auto_enabled:raise RuntimeError('Automatic drafting differs from the operator-confirmed setting')
 print(json.dumps({'complete':True,'customers_preserved':len(after),'manual_facts_preserved':len(manual_before),'scanned':state.get('scanned'),'updated':state.get('updated'),'gmail_calls':0}))
 """
             repair='expected_auto_enabled='+repr(expected_auto_enabled)+'\n'+repair
-            command=['run','--rm','--network','none','--env-file',str(env_file),'-i']
-            for m in mounts:
-                name=m.get('Name') if m['Type']=='volume' else m['Source']
-                command+=['--mount',f"type={m['Type']},source={name},target={m['Destination']}"+('' if m.get('RW') else ',readonly')]
-            check=subprocess.run(['docker',*command,candidate_id,'python','-'],input=repair,text=True,capture_output=True,timeout=180)
+            snapshot_offline_targets(backup, [host_ops_db.with_name('workbench-features.db')])
+            check = run_release_helper(candidate_id, mounts, env_file, state['release'], 'customer-repair',
+                                       repair, timeout=180)
             if check.returncode:
                 (backup/'customer-migration-error.log').write_text(check.stdout+'\n'+check.stderr)
                 raise RuntimeError('Customer record repair failed; see private customer-migration-error.log')
@@ -359,9 +497,9 @@ print(json.dumps({'complete':True,'customers_preserved':len(after),'manual_facts
         docker('update','--restart=no',old_name)
         # The old writer is stopped and no other container shares the volume.
         # Recover only abandoned running jobs before starting the new worker.
-        recovery="""from app.operations import OperationsStore
-import os
-ops=OperationsStore('sqlite',os.environ['OPERATIONS_DB_PATH'])
+        recovery="""from app.config import Settings
+from app.operations import OperationsStore
+ops = OperationsStore('sqlite', Settings.from_env().operations_db_path)
 count=0
 for row in ops.jobs():
  if row['status']=='running':
@@ -371,11 +509,8 @@ print('Recovered interrupted jobs:',count)
 ops.close()
 """
         writers(root)
-        command=['run','--rm','--network','none','--env-file',str(env_file),'-i']
-        for m in mounts:
-            name=m.get('Name') if m['Type']=='volume' else m['Source']
-            command+=['--mount',f"type={m['Type']},source={name},target={m['Destination']}"+('' if m.get('RW') else ',readonly')]
-        result=subprocess.run(['docker',*command,candidate_id,'python','-'],input=recovery,text=True,capture_output=True,timeout=60)
+        result = run_release_helper(candidate_id, mounts, env_file, state['release'], 'queue-recovery',
+                                    recovery, timeout=60)
         if result.returncode:raise RuntimeError('Queue recovery failed; original data backup retained')
         print(result.stdout.strip(),flush=True)
         command=['create','--name',args.container,'--env-file',str(env_file),'--restart',policy(old),'--label',LABEL+'='+state['release'],
@@ -387,9 +522,7 @@ ops.close()
                 ip=b.get('HostIp') or '0.0.0.0'
                 if ':' in ip:ip='['+ip+']'
                 command+=['-p',ip+':'+b['HostPort']+':'+port]
-        for m in mounts:
-            name=m.get('Name') if m['Type']=='volume' else m['Source']
-            command+=['--mount',f"type={m['Type']},source={name},target={m['Destination']}"+('' if m.get('RW') else ',readonly')]
+        command.extend(mount_args(mounts))
         command+=[args.image,*old['Config']['Cmd']]
         writers(root)
         new_id=docker(*command).stdout.strip()
@@ -397,6 +530,7 @@ ops.close()
         if inspect(new_id)['Image']!=candidate_id:
             raise RuntimeError('Candidate image changed after recognition verification')
         writers(root)
+        phase('starting')
         docker('start',new_id)
         writers(root,new_id)
         phase('started')

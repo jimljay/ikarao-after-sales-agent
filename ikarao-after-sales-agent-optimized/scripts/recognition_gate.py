@@ -93,7 +93,8 @@ async def select_current_facts(**kwargs):
 
 
 async def exercise(client, archive, case, *, subject='Speaker question', body='Can you help?',
-                   photos=(), serial='', order='', manual=False, conflict=False, barcode=False):
+                   photos=(), serial='', order='', manual=False, conflict=False, barcode=False,
+                   verify_paddle=True):
     from app import document_reading as docs, main
     from app.gmail_client import GmailServiceClient
     email = case + '@example.test'
@@ -125,7 +126,7 @@ async def exercise(client, archive, case, *, subject='Speaker question', body='C
     profile = await open_profile()
     readings = archive.message_readings(case, docs.ENGINE)
     problems = []
-    if photos and case != 'broken-photo':
+    if verify_paddle and photos and case != 'broken-photo':
         for row in readings:
             passes = row.get('paddle_passes', {})
             for branch in ('text', 'layout'):
@@ -179,6 +180,8 @@ async def exercise(client, archive, case, *, subject='Speaker question', body='C
 async def run():
     if os.environ.get('IKARAO_ISOLATED_GATE') != '1' or any(Path('/app/.data').iterdir()):
         raise RuntimeError('Requires an empty disposable data directory')
+    if not Path('/app/scripts/sync_zoom_user_history.py').is_file():
+        raise RuntimeError('Missing 802 history sync worker in candidate image')
     logging.disable(logging.WARNING)
     os.environ.update(CRON_SHARED_SECRET=secrets.token_hex(32), SUPPORT_EMAIL='support@example.test',
                       GMAIL_CLIENT_ID='fixture', GMAIL_CLIENT_SECRET='fixture', GMAIL_REFRESH_TOKEN='fixture',
@@ -187,6 +190,11 @@ async def run():
     from app.version import VERSION
     if VERSION != os.environ['GATE_VERSION']:
         raise RuntimeError('Unexpected candidate version')
+    require_paddle = os.environ.get('GATE_REQUIRE_PADDLE', '1') != '0'
+    verify_paddle = paddle_evidence.enabled()
+    if require_paddle and not verify_paddle:
+        raise RuntimeError('PaddleOCR runtime is not configured (set PADDLE_LOCAL_PYTHON and '
+                           'PADDLE_LOCAL_MODELS, or pass --allow-no-paddle for non-Paddle images)')
     subprocess.run([shutil.which('tesseract') or 'tesseract', '--version'], check=True, stdout=subprocess.DEVNULL)
     first, second = 'BKX2a47280361597', 'BKS1a36270581493'
     back = 'BKX019876543210002'
@@ -230,8 +238,8 @@ async def run():
                     import time
                     started=time.monotonic()
                     calls.clear()
-                    await exercise(client, mail_sync.store(), case, **params)
-                    if case != 'broken-photo':
+                    await exercise(client, mail_sync.store(), case, verify_paddle=verify_paddle, **params)
+                    if verify_paddle and case != 'broken-photo':
                         expected = Counter((data, branch) for data in params.get('photos', [])
                                            for branch in ('text', 'layout'))
                         if case == 'same-device':
