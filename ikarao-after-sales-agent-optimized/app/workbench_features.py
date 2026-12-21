@@ -544,7 +544,7 @@ def extract_candidates(view):
                         nearest=preceding[-1];start=text.rfind('\n',0,nearest.start())+1
                         end=text.find('\n',nearest.start());end=len(text) if end<0 else end
                         if sum(start<=o.start()<end for o in order_matches)==1:order=nearest.group().upper()
-                key=(t.get('id',''),t.get('profile_file',''),field,value.lower(),order)
+                key=(t.get('id',''),t.get('profile_file',''),t.get('profile_file_index'),field,value.lower(),order)
                 if key in seen:continue
                 seen.add(key)
                 result.append({'field':field,'value':value,'message_id':t.get('id',''),
@@ -557,6 +557,7 @@ def extract_candidates(view):
                                **({'product_role':product_role} if field=='product' else {}),
                                **({'device_serial':device_serial} if device_serial else {}),
                                'device_relation':'correction' if correction else 'additional' if additional else 'unspecified',
+                               **({'attachment_index':t['profile_file_index']} if t.get('profile_file_index') is not None else {}),
                                **({'attachment':t['profile_file']} if t.get('profile_file') else {})})
                 if t.get('profile_file') and t.get('profile_reading_status')=='read':result[-1]['reading_status']='read'
                 if t.get('profile_file'):result[-1]['reading_reliability']=t.get('profile_reading_reliability','needs_review')

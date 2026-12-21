@@ -8,6 +8,10 @@ _RU_VIDEO = r"(?:видео\w*|запис[ьи]\w*)"
 
 def promised_video(context, turn, authored):
     """A promised recording is separate from any files in earlier turns."""
+    authored = re.sub(
+        r"\b(?:не|никогда\s+не|not|never|won't|won’t|will\s+not)\s+"
+        r"(?:пришлю|отправлю|направлю|вышлю|запишу|send|share|record)\b",
+        '', authored, flags=re.I)
     if not re.search(
             r"\b(?:пришлю|отправлю|направлю|вышлю|запишу|will (?:also )?(?:send|share|record)|"
             r"(?:i|we)[’']ll (?:also )?(?:send|share))\b[^.!?。！？\n]{0,90}"
@@ -32,7 +36,11 @@ def claims_video_received(reply):
     positive = re.sub(
         r"\b(?:not yet|not|never|haven't|haven’t)\s+(?:yet\s+)?(?:received|reviewed)\b"
         r"|\b(?:не|ещ[её]\s+не|пока\s+не|не\s+были|не\s+смогли|не\s+удалось)\s+"
-        r"(?:получили|посмотрели|просмотрели|видели|прислали|отправили|посмотреть|просмотреть|получить)\b",
+        r"(?:получили|посмотрели|просмотрели|видели|прислали|отправили|посмотреть|просмотреть|получить)\b"
+        r"|\b(?:чтобы|если|когда)\s+(?:вы\s+)?(?:нам\s+)?"
+        r"(?:прислали|отправили|переслали|выслали|получили|получим)\b"
+        r"|\b(?:просим|пожалуйста|хотели\s+бы|нужно|можете|сможете)[^.!?。！？\n]{0,40}"
+        r"\b(?:прислали|отправили|прислать|отправить)\b",
         '', reply, flags=re.I)
     return bool(re.search(
         r"\b(?:for (?:sending|sharing|attaching)|(?:received|reviewed|watched|saw))\s+(?:(?:us|the|your|a)\s+){0,3}(?:video|recording)\b"

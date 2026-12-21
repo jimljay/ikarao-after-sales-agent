@@ -364,6 +364,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
         for row in sn_device.trusted_readings(view,mid):
             if not row.get('text'):continue
             turn={'id':mid,'body':row['text'],'profile_file':row.get('filename') or 'attachment',
+                  'profile_file_index':row.get('index'),
                   'profile_reading_status':'read','profile_reading_reliability':sn_device.reliability(row)}
             candidates.extend(c for c in extract_candidates({'thread_id':view['thread_id'],'turns':[turn]})
                               if c['field'] in {'product','channel','order_number'})

@@ -151,6 +151,55 @@ class Recognition(unittest.TestCase):
             self.assertFalse(restored['retryable'])
             self.assertEqual(archive.message_readings('t1',docs.ENGINE),[restored])
 
+    def test_partial_product_read_preserves_legacy_serial_when_paddle_times_out(self):
+        file=self.fixture()
+        archive=mail_sync.store()
+        legacy=dict(**file,status='read',kind='image',text='SN: '+TOKEN,confidence=.99,
+                    engine='tesseract',image_engine='image-sn-v3')
+        archive.save_message_reading('t1',docs.ENGINE,legacy)
+        with patch.object(paddle_evidence,'enabled',return_value=True), \
+             patch.object(paddle_evidence,'infer',side_effect=TimeoutError()), \
+             patch.object(docs,'read_document',return_value=dict(status='read',kind='image',
+                          engine='tesseract',text='Break X1',confidence=.99)), \
+             patch.object(docs,'_retry_image',wraps=docs._retry_image) as retry:
+            row,=docs.inspect_files(self.data,[{**file,'data':b'legacy label'}],archive=archive)['attachment_readings']
+        partial=retry.call_args.args[0]
+        self.assertEqual((partial['status'],partial['retryable']),('read',True))
+        self.assertIn('unavailable',partial['paddle_passes'].values())
+        self.assertEqual([(f['field'],f['value']) for f in partial['image_evidence']['facts']],
+                         [('product','Break X1')])
+        self.assertEqual((row['status'],row['text'],row['image_engine']),('read','SN: '+TOKEN,'image-sn-v3'))
+        self.assertEqual((row['image_target_engine'],row['image_attempts']),(docs.IMAGE_ENGINE,1))
+        self.assertTrue(row['retryable'])
+        self.assertEqual(archive.message_readings('t1',docs.ENGINE),[row])
+
+    def test_v7_reliable_serial_is_upgraded_for_local_photos_and_drafts(self):
+        import asyncio
+        file=self.fixture()
+        original={**file,'data':b'v7 label'}
+        latest=self.data['turns'][0]
+        context={**self.data,'attachments':[file]}
+        archive=mail_sync.store()
+        reading=dict(status='read',kind='image',text='SN: '+TOKEN,confidence=.99,engine='tesseract')
+        legacy=image_evidence.local({**file,**reading,'image_engine':'image-observations-v7'})
+        archive.save_message_reading('t1',docs.ENGINE,legacy)
+        archive.save_reading(original['data'],legacy['image_engine'],legacy)
+        self.assertIn(TOKEN,legacy['text'])
+        self.assertEqual(list(docs._photos_to_upgrade(latest,[legacy])),[(0,latest['attachments'][0],legacy)])
+        with patch.object(paddle_evidence,'enabled',return_value=False), \
+             patch.object(image_evidence,'enabled',return_value=False), \
+             patch('app.review_attachments.cached_attachment',return_value=original), \
+             patch.object(docs,'read_document',return_value=reading) as ocr, \
+             patch.object(docs,'enrich',side_effect=lambda ctx: docs.inspect_files(ctx,[original],archive=archive)) as enrich:
+            self.assertEqual(docs._local_photos(archive,self.data,latest,[legacy]),[original])
+            upgraded,=asyncio.run(docs.enrich_for_draft(context))['attachment_readings']
+            self.assertEqual(upgraded['image_engine'],docs.IMAGE_ENGINE)
+            self.assertIn(TOKEN,upgraded['text'])
+            self.assertEqual(docs._local_photos(archive,self.data,latest,[{**upgraded,'retryable':True}]),[])
+            asyncio.run(docs.enrich_for_draft(context))
+            enrich.assert_awaited_once()
+            ocr.assert_called_once()
+
     def test_missing_bound_original_obeys_cooldown_then_fetches_once(self):
         from unittest.mock import MagicMock
         from app import gmail_quota

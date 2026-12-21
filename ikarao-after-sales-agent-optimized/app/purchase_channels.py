@@ -37,18 +37,28 @@ def project(summary, sources, ambiguous, candidates, inquiry, view):
         if source_order and source_order != order:
             original, source = '', {}
     ocr_channel = bool(original) and source.get('method') == 'attachment_ocr'
-    images = None
-    if view.get('attachment_readings') and ('channel' in ambiguous or ocr_channel):
-        from app.image_evidence import for_inquiry
-        images = for_inquiry(view, inquiry)
-    if images and ocr_channel:
-        attachment = (source.get('message_id'), source.get('index'))
-        if any(f['field'] == 'order_number' and f['value'] != order
-               and (f['message_id'], f['index']) == attachment for f in images['facts']):
-            original, source = '', {}
-    current = inquiry.get('latest_message_id')
     rows = [c for c in candidates if c.get('field')=='channel' and categories(c.get('value'))
             and c.get('thread_id')==view['thread_id'] and not c.get('review_only')]
+    images = None
+    if view.get('attachment_readings') and (
+            'channel' in ambiguous or ocr_channel or any(c.get('method') == 'attachment_ocr' for c in rows)):
+        from app.image_evidence import for_inquiry
+        images = for_inquiry(view, inquiry)
+        mismatches = [f for f in images['facts'] if f['field'] == 'order_number' and f['value'] != order]
+        mismatched_attachments = {(f['message_id'], f['index']) for f in mismatches}
+        mismatched_filenames = {(f['message_id'], f['filename']) for f in mismatches if f.get('filename')}
+
+        def mismatched_ocr(candidate, index):
+            if candidate.get('method') != 'attachment_ocr':
+                return False
+            mid = candidate.get('message_id')
+            return ((mid, index) in mismatched_attachments or
+                    (index is None and (mid, candidate.get('attachment')) in mismatched_filenames))
+
+        if ocr_channel and mismatched_ocr(source, source.get('index', source.get('attachment_index'))):
+            original, source = '', {}
+        rows = [c for c in rows if not mismatched_ocr(c, c.get('attachment_index'))]
+    current = inquiry.get('latest_message_id')
     distinct_orders = {c['value'] for c in candidates if c.get('field')=='order_number'}
     image_conflict = False
     if 'channel' in ambiguous and images:

@@ -135,6 +135,25 @@ class ConversationFields(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary['channel'], 'Walmart')
         self.assertEqual(sources['channel']['method'], 'manual')
 
+    def test_manual_order_correction_excludes_mismatched_ocr_channel_candidates(self):
+        self.add('My Break X1 is defective.')
+        self.view['attachment_readings'] = [image_evidence.local(dict(
+            kind='image', status='read', engine='tesseract', confidence=.96,
+            message_id='0', index=0, filename='receipt.jpg',
+            text='Order number: ABC12345\nPurchase Platform: Amazon'))]
+        current = customer_inquiry.ensure(self.store, self.view, self.buyer)
+        summary, _, sources = self.summary()
+        self.assertEqual(summary['channel'], 'Amazon')
+        self.assertEqual(summary['order_number'], 'ABC12345')
+        self.assertIn(0, [c.get('attachment_index') for c in sources['channel']['channel_evidence']])
+
+        customer_profiles.manual_save(self.store, self.buyer, {'order_number':'IKA22222'},
+            [], 0, 'Staff', 'current', inquiry_revision=current['revision'])
+        summary, _, sources = self.summary()
+        self.assertEqual(summary['order_number'], 'IKA22222')
+        self.assertNotIn('channel', summary)
+        self.assertNotIn('channel', sources)
+
     def test_ocr_channel_checks_order_on_same_attachment_only(self):
         receipt = image_evidence.local(dict(kind='image', status='read', confidence=.96,
             message_id='m', index=0, text='Order number: IKA11111\nPurchase Platform: Amazon'))

@@ -25,7 +25,7 @@ MAX_PAGES=80
 MAX_CHARS=160000
 MAX_IMAGE_PIXELS=30_000_000
 ENGINE='document-ocr-v1'
-IMAGE_ENGINE='image-observations-v7' + ('-dual-local' if paddle_evidence.enabled() else '')
+IMAGE_ENGINE='image-observations-v8' + ('-dual-local' if paddle_evidence.enabled() else '')
 IMAGE_UPGRADE_RETRY_SECONDS=300
 _compile_lock=threading.Lock()
 
@@ -306,8 +306,11 @@ def _printed_serial(strip):
            for start,end in bands[:3]]
     printed=[]
     for line in lines or [strip]:
-        result=subprocess.run([executable,'stdin','stdout','-l','eng','--psm','7'],
-                              input=png(line),capture_output=True,timeout=5)
+        try:
+            result=subprocess.run([executable,'stdin','stdout','-l','eng','--psm','7'],
+                                  input=png(line),capture_output=True,timeout=5)
+        except (subprocess.TimeoutExpired,OSError):
+            continue
         if not result.returncode:
             printed.append(result.stdout.decode('utf8','replace').strip())
     return '\n'.join(filter(None,printed))
@@ -648,8 +651,16 @@ def _retry_image(result,previous):
     attempts=(previous.get('image_attempts',0) if target==IMAGE_ENGINE else 0)+1
     if 0 < previous.get('image_upgrade_retry_after',0) <= now:
         attempts=1
+    # Legacy readings can hold a serial in text alone, before structured evidence existed.
+    prev_facts={(f.get('field'),f.get('value')) for f in (previous.get('image_evidence') or {}).get('facts',[])}
+    prev_sns={m[0] for m in sn_device.matches(previous.get('text',''),complete=True)}
+    new_facts={(f.get('field'),f.get('value')) for f in (result.get('image_evidence') or {}).get('facts',[])}
+    new_sns={m[0] for m in sn_device.matches(result.get('text',''),complete=True)}
     # Keep the engine that produced the evidence separate from the attempted upgrade.
-    if previous.get('status')=='read' and (not result.get('image_evidence',{}).get('facts') or result['status']!='read'):
+    if previous.get('status')=='read' and (
+            result['status']!='read' or not new_facts
+            or (prev_sns and not prev_sns.issubset(new_sns))
+            or (prev_facts and not prev_facts.issubset(new_facts))):
         result={**previous,'retryable':True,'error':'重新识别暂不可用，已保留上一次结果。'}
         result.pop('image_upgrade_retry_after',None)
         if result.get('image_engine')!=IMAGE_ENGINE and attempts>=3:
@@ -829,7 +840,8 @@ def _local_photos(archive,view,latest,readings):
     files=[];parts=None;size=0
     for index,item,row in _photos_to_upgrade(latest,readings):
         name=item.get('filename','')
-        if (not paddle_evidence.enabled() and row.get('image_evidence') and row.get('status')=='read' and row.get('text') and any(
+        if (row.get('image_engine')==IMAGE_ENGINE and not paddle_evidence.enabled()
+                and row.get('image_evidence') and row.get('status')=='read' and row.get('text') and any(
                     reliability(part)!='needs_review' and any(matches(part['text'],complete=True))
                     for part in reading_parts(row))):
             continue

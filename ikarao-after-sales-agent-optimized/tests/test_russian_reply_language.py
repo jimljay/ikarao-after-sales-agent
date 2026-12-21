@@ -54,6 +54,13 @@ class RussianReplyLanguage(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.assertFalse(claims_video_received(reply))
 
+    def test_negated_promise_and_request_for_recording(self):
+        text = 'Я не пришлю вам записи.'
+        self.assertFalse(promised_video({}, customer(text), text))
+        self.assertFalse(claims_video_received('Мы хотели бы, чтобы вы прислали нам запись.'))
+        self.assertFalse(claims_video_received('Мы хотели бы, чтобы вы повторно прислали нам запись.'))
+        self.assertFalse(claims_video_received('Если вы отправили нам запись, сообщите дату.'))
+
     def test_only_current_video_evidence_counts(self):
         turn = customer(MESSAGE)
         for iid, ext, pending in [('old','mp4',True),('test','png',True),('test','mov',False)]:

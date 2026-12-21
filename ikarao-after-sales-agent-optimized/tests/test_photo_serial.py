@@ -1,5 +1,6 @@
 """Local-only serial photo regressions. All mail, images and accounts are synthetic."""
 import os
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -290,6 +291,24 @@ class SerialPhoto(unittest.TestCase):
             row=docs._with_barcode(image,dict(text='SN: '+token,engine='tesseract'))
         self.assertEqual(ocr.call_count,2)
         self.assertTrue(row['barcode_conflict'])
+
+    def test_later_band_timeout_preserves_printed_serial_conflict(self):
+        token='GDS02a123456789001'
+        other='GDS02a123456789002'
+        image=self.barcode_photo(token,0)
+        ImageDraw.Draw(image).text((140,363),'SN: '+other,fill=0,font=ImageFont.load_default(size=22))
+        first=subprocess.CompletedProcess(['tesseract'],0,stdout=('SN: '+other).encode())
+        for error in (subprocess.TimeoutExpired('tesseract',5),OSError('OCR unavailable')):
+            with self.subTest(error=type(error).__name__), \
+                 patch.object(docs.shutil,'which',return_value='tesseract'), \
+                 patch.object(docs.subprocess,'run',side_effect=[first,error,first,error]) as ocr:
+                decoded=set()
+                self.assertIsNone(docs._barcode_label(image,decoded=decoded))
+                self.assertEqual(decoded,{token,other})
+                row=docs._with_barcode(image,dict(text='SN: '+token,engine='tesseract'))
+                self.assertEqual(ocr.call_count,4)
+                self.assertTrue(row['barcode_conflict'])
+                self.assertNotIn('verified_code128',row)
 
     def test_v3_empty_reading_to_rotated_barcode_profile_and_draft(self):
         import io
