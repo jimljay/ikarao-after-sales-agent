@@ -1,5 +1,6 @@
 """In-memory Docker daemon with real local deployment journal. Never contact ECS."""
 import copy
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
+import uuid
 from scripts import recognition_gate as gate
 from scripts import upgrade_ecs as u
 
@@ -51,6 +53,8 @@ class Upgrade(unittest.TestCase):
             self.assertIn(self.candidate,cmd)
             self.assertIn('customer-profile',kwargs['input'])
             return SimpleNamespace(stdout=self.probe_output,returncode=0)
+        if cmd[:3] == ['docker', 'run', '--name'] and cmd[3].startswith('ikarao-upgrade-product-import-'):
+            return SimpleNamespace(returncode=0, stdout=self.product_receipt, stderr='')
         if cmd[0]=='tar' and '-czf' in cmd:(self.backup/'private-data.tar.gz').write_bytes(b'synthetic')
         return SimpleNamespace(returncode=0,stdout='',stderr='')
 
@@ -156,7 +160,6 @@ class Upgrade(unittest.TestCase):
         self.old['Mounts'].extend([
             dict(Type='bind', Source='/runtime', Destination='/ocr', RW=False),
             dict(Type='volume', Name='weights', Destination='/models', RW=False),
-            dict(Type='bind', Source='/writable', Destination='/ocr/bin', RW=True),
             dict(Type='bind', Source='/other', Destination='/unrelated', RW=False),
         ])
         return env
@@ -192,12 +195,22 @@ class Upgrade(unittest.TestCase):
             'type=volume,source=weights,target=/models,readonly',
         ])
 
-    def test_gate_excludes_even_readonly_data_mounts_covering_paddle(self):
+    def test_gate_rejects_nested_writable_paddle_mount_before_stop(self):
+        self.configure_paddle()
+        self.old['Mounts'].append(dict(Type='bind', Source='/writable', Destination='/ocr/bin', RW=True))
+        with patch.object(u, 'verify_recognition') as verify:
+            with self.assertRaisesRegex(RuntimeError, 'backed by a writable mount'):
+                u.upgrade()
+            verify.assert_not_called()
+        self.assertNotIn('stop', self.commands)
+
+    def test_gate_rejects_even_readonly_data_mounts_covering_paddle(self):
         data = dict(self.old['Mounts'][0], RW=False)
-        env, mounts = u.paddle_gate_config(
-            {'PADDLE_LOCAL_PYTHON': '/app/.data/python', 'PADDLE_LOCAL_MODELS': '/app/.data/models'},
-            [data])
-        self.assertEqual(mounts, [])
+        env = {'PADDLE_LOCAL_PYTHON': '/app/.data/python', 'PADDLE_LOCAL_MODELS': '/app/.data/models'}
+        for dest in ('/app/.data', '/app/.data/models'):
+            with self.subTest(dest=dest), self.assertRaisesRegex(
+                    RuntimeError, r'PaddleOCR mount cannot reside inside /app/\.data'):
+                u.paddle_gate_config(env, [dict(data, Destination=dest)])
         # Also check the command builder's independent filter.
         u.verify_recognition('fake', '1.8.0', paddle_env=env, paddle_mounts=[data, *self.old['Mounts']])
 
@@ -235,7 +248,7 @@ class Upgrade(unittest.TestCase):
     def prepare_restore(self, phase, running=False):
         self.backup.mkdir(exist_ok=True)
         state = dict(phase=phase, original='old', name='ikarao-agent', previous='previous',
-                     original_version='1.7.11', policy='always', release='current', root=str(self.volume))
+                     original_version='1.7.11', policy='always', release='current', root=str(self.volume.resolve()))
         u.atomic_json(self.backup / 'upgrade.json', state)
         self.old['State']['Running'] = running
         if not running:
@@ -258,7 +271,7 @@ class Upgrade(unittest.TestCase):
         with patch.object(u, 'writers', side_effect=check_writers) as checks, \
                 patch.object(u, 'docker', wraps=self.docker) as docker:
             u.restore(self.backup)
-        self.assertEqual(checks.call_args_list[0].args, (self.volume, None))
+        self.assertEqual(checks.call_args_list[0].args, ([self.volume.resolve()], None))
         self.assertEqual([(c.args[0], c.args[-1]) for c in docker.call_args_list
                           if c.args[0] in ('stop', 'rm', 'start')],
                          [('stop', 'leaked'), ('rm', 'leaked'), ('start', 'old')])
@@ -269,8 +282,20 @@ class Upgrade(unittest.TestCase):
     def request_product_import(self):
         source = self.volume.parent / 'source.xlsx'
         source.write_bytes(b'synthetic workbook')
-        sys.argv.extend(['--product-source', str(source), '--product-sha256',
-                         hashlib.sha256(source.read_bytes()).hexdigest()])
+        expected_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+        self.product_receipt = json.dumps({'source_sha': expected_sha})
+        sys.argv.extend(['--product-source', str(source), '--product-sha256', expected_sha])
+
+    def test_product_files_snapshot_rejects_regular_file_before_import(self):
+        self.request_product_import()
+        target = self.volume / 'product-files'
+        target.write_bytes(b'original')
+        with patch.object(u, 'run_release_helper') as helper:
+            with self.assertRaisesRegex(RuntimeError, 'Expected directory for offline migration snapshot'):
+                u.upgrade()
+            helper.assert_not_called()
+        self.assertEqual(target.read_bytes(), b'original')
+        self.check_restore()
 
     def check_failed_migration(self, fail_step, existing):
         databases = {'product-import': 'product-knowledge.db', 'customer-repair': 'workbench-features.db'}
@@ -295,7 +320,8 @@ class Upgrade(unittest.TestCase):
             steps.append(step)
             for suffix in ('', '-wal', '-shm'):
                 (self.volume / (databases[step] + suffix)).write_bytes(b'mutated')
-            return SimpleNamespace(returncode=int(step == fail_step), stdout='', stderr='')
+            stdout = self.product_receipt if step == 'product-import' and step != fail_step else ''
+            return SimpleNamespace(returncode=int(step == fail_step), stdout=stdout, stderr='')
 
         def check_before_start(op, *args, **kwargs):
             if op == 'start' and args[-1] == 'old':
@@ -339,7 +365,7 @@ class Upgrade(unittest.TestCase):
     def test_migration_programs_reject_auto_drafting_mismatch_before_writes(self):
         self.request_product_import()
         sys.argv.extend(['--repair-customer-records', '--expected-auto-drafting', 'enabled'])
-        with patch.object(u, 'run_release_helper', return_value=SimpleNamespace(returncode=0, stdout='')) as helper:
+        with patch.object(u, 'run_release_helper', wraps=u.run_release_helper) as helper:
             u.upgrade()
         programs = {c.args[4]: c.args[5] for c in helper.call_args_list}
         for step in ('product-import', 'customer-repair'):
@@ -390,6 +416,163 @@ class Upgrade(unittest.TestCase):
                         u.upgrade()
                 self.assertNotIn('stop', self.commands)
                 self.assertTrue(self.old['State']['Running'])
+
+    def test_2b_1_second_restore_preserves_post_rollback_writes(self):
+        self.prepare_restore('renamed')
+        db = self.volume / 'operations.db'
+        db.write_bytes(b'original')
+        u.snapshot_offline_targets(self.backup, [db])
+        manifest = self.backup / 'pre-migration' / 'manifest.json'
+        recorded = manifest.read_bytes()
+        db.write_bytes(b'migrated')
+
+        u.restore(self.backup)
+        self.check_restore()
+        self.assertEqual(db.read_bytes(), b'original')
+        self.assertFalse(manifest.exists())
+        self.assertEqual(manifest.with_name('manifest.applied.json').read_bytes(), recorded)
+
+        db.write_bytes(b'new work after rollback')
+        self.old['State']['Running'] = False  # A running writer alone would prevent replay.
+        u.restore(self.backup)
+        self.assertEqual(db.read_bytes(), b'new work after rollback')
+        self.check_restore()
+
+    def test_2b_2_separate_operations_writer_blocks_upgrade_and_restore(self):
+        ops = self.volume.parent / 'ops'
+        ops.mkdir()
+        mount = dict(Type='bind', Source=str(ops), Destination='/queue', RW=True)
+        self.old['Mounts'].append(mount)
+        self.old['Config']['Env'].append('OPERATIONS_DB_PATH=/queue/operations.db')
+        peer = dict(Id='peer', Name='/peer', State={'Running': True}, Config={},
+                    Mounts=[dict(mount, Destination='/other')])
+        self.rows['peer'] = peer
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected data volume writer'):
+            u.upgrade()
+        self.assertNotIn('stop', self.commands)
+
+        del self.rows['peer']
+        u.upgrade()
+        self.rows['peer'] = peer
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected data volume writer'):
+            u.restore(self.backup)
+        self.assertFalse(self.old['State']['Running'])
+        self.assertTrue(peer['State']['Running'])
+        del self.rows['peer']
+        u.restore(self.backup)
+        self.check_restore()
+
+    def test_2b_3_symlink_parent_rejected_before_stop_snapshot_and_rollback(self):
+        parent = self.volume / 'queue'
+        parent.mkdir()
+        db = parent / 'operations.db'
+        db.write_bytes(b'original')
+        self.backup.mkdir()
+        u.snapshot_offline_targets(self.backup, [(db, self.volume)])
+        # Swap the parent after snapshot, keeping the resolved path inside the mount.
+        real = self.volume / 'real'
+        parent.rename(real)
+        parent.symlink_to(real, target_is_directory=True)
+        db.write_bytes(b'protected')
+        self.old['Config']['Env'].append('OPERATIONS_DB_PATH=/app/.data/queue/operations.db')
+        with self.assertRaisesRegex(RuntimeError, 'symlink inside persistent mount'):
+            u.upgrade()
+        self.assertNotIn('stop', self.commands)
+        with self.assertRaisesRegex(RuntimeError, 'symlink inside persistent mount'):
+            u.snapshot_offline_targets(self.backup, [(parent / 'another.db', self.volume)])
+        with self.assertRaisesRegex(RuntimeError, 'symlink inside persistent mount'):
+            u.rollback_offline_migrations(self.backup)
+        self.assertEqual((real / db.name).read_bytes(), b'protected')
+
+    def test_2b_4_readonly_paddle_cannot_expose_production_data(self):
+        env = self.configure_paddle()
+        mounts = self.old['Mounts']
+        for source in (self.volume, self.volume.parent, self.volume / 'models'):
+            with self.subTest(source=source), patch.dict(mounts[1], Source=str(source)):
+                with self.assertRaisesRegex(RuntimeError, 'overlaps a writable production data path'):
+                    u.paddle_gate_config(env, mounts)
+        with patch.dict(mounts[1], Destination='/app/.data/ocr'):
+            env['PADDLE_LOCAL_PYTHON'] = '/app/.data/ocr/bin/python'
+            with self.assertRaisesRegex(RuntimeError, r'cannot reside inside /app/\.data'):
+                u.paddle_gate_config(env, mounts)
+
+    def test_2b_5_failed_queue_recovery_restores_operations_db(self):
+        db = self.volume / 'operations.db'
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute('CREATE TABLE jobs (status TEXT)')
+            conn.execute("INSERT INTO jobs VALUES ('running')")
+
+        def recover(image, mounts, env_file, release, step, program, **kwargs):
+            self.assertEqual(step, 'queue-recovery')
+            self.assertFalse(self.old['State']['Running'])
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("UPDATE jobs SET status='queued'")
+            return SimpleNamespace(returncode=1, stdout='', stderr='')
+
+        with patch.object(u, 'run_release_helper', recover):
+            with self.assertRaisesRegex(RuntimeError, 'Queue recovery failed'):
+                u.upgrade()
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute('SELECT status FROM jobs').fetchall(), [('running',)])
+        self.check_restore()
+
+    def test_2b_6_failed_repair_removes_only_new_product_files(self):
+        self.request_product_import()
+        sys.argv.append('--repair-customer-records')
+        folder = self.volume / 'product-files'
+        folder.mkdir()
+        existing = folder / uuid.uuid4().hex
+        existing.write_bytes(b'previous source')
+        added = folder / uuid.uuid4().hex
+
+        def migrate(image, mounts, env_file, release, step, program, **kwargs):
+            if step == 'product-import':
+                added.write_bytes(b'imported source')
+                return SimpleNamespace(returncode=0, stdout=self.product_receipt, stderr='')
+            self.assertEqual(step, 'customer-repair')
+            self.assertTrue(added.is_file())
+            return SimpleNamespace(returncode=1, stdout='', stderr='')
+
+        with patch.object(u, 'run_release_helper', migrate):
+            with self.assertRaisesRegex(RuntimeError, 'Customer record repair failed'):
+                u.upgrade()
+        self.assertEqual(list(folder.iterdir()), [existing])
+        self.assertEqual(existing.read_bytes(), b'previous source')
+        self.check_restore()
+
+    def test_2b_8_product_digest_checked_before_parse_and_in_host_receipt(self):
+        self.request_product_import()
+        for case, receipt in [('missing', {}), ('mismatched', {'source_sha': '0' * 64})]:
+            with self.subTest(case=case), patch.object(self, 'backup', self.volume.parent / case):
+                sys.argv[sys.argv.index('--backup-dir') + 1] = str(self.backup)
+                result = SimpleNamespace(returncode=0, stdout=json.dumps(receipt), stderr='')
+                with patch.object(u, 'run_release_helper', return_value=result) as helper:
+                    with self.assertRaisesRegex(RuntimeError, 'import digest missing or mismatched'):
+                        u.upgrade()
+                helper.assert_called_once()
+                self.assertEqual(helper.call_args.args[4], 'product-import')
+                self.assertFalse((self.backup / 'product-import-verification.json').exists())
+                self.check_restore()
+
+        program = helper.call_args.args[5]
+        main, product = Mock(), Mock()
+        main.get_operations.return_value.auto_scan.return_value = {'enabled': False}
+        namespace = {}
+        original = (self.volume.parent / 'source.xlsx').read_bytes()
+        with patch.dict(sys.modules, {'app.main': main, 'app.product_knowledge': product}), \
+                patch.object(Path, 'read_bytes', return_value=b'changed after host check') as read:
+            with self.assertRaisesRegex(RuntimeError, 'source digest changed before import'):
+                exec(program, namespace)
+            self.assertEqual(namespace['expected_product_sha256'], json.loads(self.product_receipt)['source_sha'])
+            product.parse_workbook.assert_not_called()
+            product.store.assert_not_called()
+            product.store.return_value.import_source.assert_not_called()
+
+            read.return_value = original
+            product.parse_workbook.side_effect = ValueError('reached parser')
+            with self.assertRaisesRegex(ValueError, 'reached parser'):
+                exec(program, {})
+            product.parse_workbook.assert_called_once_with(original)
 
 
 class RecognitionGate(unittest.IsolatedAsyncioTestCase):

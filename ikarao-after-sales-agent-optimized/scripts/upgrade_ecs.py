@@ -42,7 +42,28 @@ def resolve_container_path(container_path, mounts):
     if not matches:
         raise RuntimeError('OPERATIONS_DB_PATH is not backed by a writable persistent mount')
     dest, mount = max(matches, key=lambda item: len(item[0].parts))
-    return Path(mount['Source']) / path.relative_to(dest)
+    mount_root = Path(mount['Source'])
+    return mount_root / path.relative_to(dest), mount_root
+
+
+def verify_within_mount(target: Path, mount_root: Path):
+    base = mount_root.resolve(strict=True)
+    try:
+        relative = target.relative_to(mount_root)
+    except ValueError as exc:
+        raise RuntimeError('Path outside persistent mount') from exc
+    if '..' in relative.parts:
+        raise RuntimeError('Path outside persistent mount')
+    current = mount_root
+    if current.is_symlink():
+        raise RuntimeError('Unexpected symlink inside persistent mount')
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise RuntimeError('Unexpected symlink inside persistent mount')
+    if (not target.parent.resolve(strict=True).is_relative_to(base)
+            or (target.exists() and not target.resolve(strict=True).is_relative_to(base))):
+        raise RuntimeError('Path outside persistent mount')
 
 
 def paddle_gate_config(env, mounts):
@@ -53,13 +74,24 @@ def paddle_gate_config(env, mounts):
     if not all(path.startswith('/') for path in paths):
         raise RuntimeError('PADDLE_LOCAL_PYTHON and PADDLE_LOCAL_MODELS must both be absolute POSIX paths')
     paths = [PurePosixPath(posixpath.normpath(path)) for path in paths]
+    prod_sources = [Path(m['Source']).resolve() for m in mounts if m.get('RW') and m.get('Source')]
+    destinations = [(PurePosixPath(posixpath.normpath(m['Destination'])), m) for m in mounts]
     paddle_mounts = []
-    for mount in mounts:
-        dest = PurePosixPath(mount['Destination'])
-        if mount.get('RW') or dest.is_relative_to('/app/.data'):
+    for path in paths:
+        covering = [(dest, m) for dest, m in destinations if path.is_relative_to(dest)]
+        if not covering:
             continue
-        if any(path.is_relative_to(dest) for path in paths):
-            paddle_mounts.append(mount)
+        dest, effective = max(covering, key=lambda item: len(item[0].parts))
+        if dest.is_relative_to('/app/.data'):
+            raise RuntimeError('PaddleOCR mount cannot reside inside /app/.data')
+        if effective.get('RW'):
+            raise RuntimeError('PaddleOCR runtime path is backed by a writable mount; refusing isolated gate')
+        if effective.get('Source'):
+            src = Path(effective['Source']).resolve()
+            if any(src == p or src in p.parents or p in src.parents for p in prod_sources):
+                raise RuntimeError('PaddleOCR mount overlaps a writable production data path; refusing isolated gate')
+        if effective not in paddle_mounts:
+            paddle_mounts.append(effective)
     return {key: env[key] for key in keys if env.get(key)}, paddle_mounts
 
 
@@ -146,6 +178,7 @@ def protected_https(domain,secret):
 
 LABEL='ikarao.upgrade'
 CURRENT=Path('/opt/ikarao-workbench-current.json')
+OFFLINE_ROLLBACK_PHASES = ('backed_up', 'renamed', 'created')
 
 
 def atomic_json(path,value):
@@ -182,19 +215,39 @@ def snapshot_offline_targets(backup, targets):
     manifest = directory / 'manifest.json'
     entries = json.loads(manifest.read_text()) if manifest.exists() else []
     recorded = {entry['target'] for entry in entries}
-    for db in targets:
+    for item in targets:
+        # A bare database path denotes a file directly under its mount root.
+        db, mount_root = (item, item.parent) if isinstance(item, Path) else item
         for suffix in ('', '-wal', '-shm'):
             target = db.with_name(db.name + suffix)
+            verify_within_mount(target, mount_root)
             if str(target) in recorded:
                 continue
-            if target.is_symlink():
-                raise RuntimeError('Unexpected database link')
             existed = target.exists()
             snapshot = f'{len(entries):04d}-{target.name}'
             if existed:
                 atomic_copy(target, directory / snapshot)
-            entries.append(dict(target=str(target), existed=existed, snapshot=snapshot))
+            entries.append(dict(target=str(target), mount_root=str(mount_root),
+                                existed=existed, snapshot=snapshot))
             recorded.add(str(target))
+    atomic_json(manifest, entries)
+    fsync_directory(backup)
+
+
+def snapshot_offline_directory(backup, target_dir, mount_root):
+    verify_within_mount(target_dir, mount_root)
+    existed = target_dir.exists()
+    if existed and not target_dir.is_dir():
+        raise RuntimeError('Expected directory for offline migration snapshot')
+    directory = backup / 'pre-migration'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    manifest = directory / 'manifest.json'
+    entries = json.loads(manifest.read_text()) if manifest.exists() else []
+    if any(entry['target'] == str(target_dir) for entry in entries):
+        return
+    entries.append(dict(kind='directory', target=str(target_dir), mount_root=str(mount_root),
+                        existed=existed,
+                        existing_entries=sorted(p.name for p in target_dir.iterdir()) if existed else []))
     atomic_json(manifest, entries)
     fsync_directory(backup)
 
@@ -203,7 +256,17 @@ def rollback_offline_migrations(backup):
     directory = backup / 'pre-migration'
     for entry in json.loads((directory / 'manifest.json').read_text()):
         target = Path(entry['target'])
-        if entry['existed']:
+        verify_within_mount(target, Path(entry['mount_root']))
+        if entry.get('kind') == 'directory':
+            if target.exists():
+                existing_entries = set(entry['existing_entries'])
+                for p in target.iterdir():
+                    if p.name not in existing_entries and not p.is_symlink() and p.is_file():
+                        p.unlink()
+                fsync_directory(target)
+                if not entry['existed'] and not any(target.iterdir()):
+                    target.rmdir()
+        elif entry['existed']:
             atomic_copy(directory / entry['snapshot'], target)
         else:
             target.unlink(missing_ok=True)
@@ -231,14 +294,15 @@ def containers(all_states=False):
     return json.loads(docker('inspect',*ids).stdout) if ids else []
 
 
-def writers(root,expected=None):
-    root=root.resolve()
+def writers(roots, expected=None):
+    roots = [roots] if isinstance(roots, Path) else roots
+    roots = [root.resolve() for root in roots]
     actual=set()
     for container in containers():
         for mount in container['Mounts']:
             if not mount.get('RW') or not mount.get('Source'):continue
             source=Path(mount['Source']).resolve()
-            if source==root or source in root.parents or root in source.parents:
+            if any(source == root or source in root.parents or root in source.parents for root in roots):
                 actual.add(container['Id'])
     if actual!=({expected} if expected else set()):
         raise RuntimeError('Unexpected data volume writer, refusing switch')
@@ -267,8 +331,9 @@ def business_ready(version):
                for key in ('databases','worker','sync','queue','disk'))
 
 
-def verify_idle(root):
-    for path in root.rglob('*.db'):
+def verify_idle(roots):
+    roots = [roots] if isinstance(roots, Path) else roots
+    for path in (path for root in roots for path in root.rglob('*.db')):
         if path.is_symlink():raise RuntimeError('Unexpected database link')
         with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operations'").fetchone():continue
@@ -280,7 +345,7 @@ def verify_idle(root):
 
 def restore(backup):
     state=json.loads((backup/'upgrade.json').read_text())
-    root=Path(state['root'])
+    protected_roots = [Path(p) for p in state.get('roots') or [state['root']]]
     name=state['name']
     old=inspect(state['original'])
     if old['Id']!=state['original'] or old['Name'].lstrip('/') not in (name,state['previous']):
@@ -290,7 +355,7 @@ def restore(backup):
         if (candidate['Config'].get('Labels') or {}).get(LABEL)!=state['release']:
             raise RuntimeError('Refusing to replace an unrelated container')
         if candidate['State']['Running']:
-            verify_idle(root)
+            verify_idle(protected_roots)
             docker('stop','--time','90',candidate['Id'],timeout=110)
         if inspect(candidate['Id'])['State']['Running']:raise RuntimeError('New writer still running')
         docker('rm',candidate['Id'])
@@ -308,17 +373,22 @@ def restore(backup):
             if any(row['Id'] == c['Id'] for row in containers(True)):
                 raise
     old=inspect(state['original'])
-    writers(root,old['Id'] if old['State']['Running'] else None)
-    if (not old['State']['Running'] and state.get('phase') not in ('starting', 'started', 'verified')
-            and (backup / 'pre-migration' / 'manifest.json').exists()):
+    writers(protected_roots, old['Id'] if old['State']['Running'] else None)
+    manifest = backup / 'pre-migration' / 'manifest.json'
+    if (not old['State']['Running'] and state.get('phase') in OFFLINE_ROLLBACK_PHASES
+            and not state.get('offline_rollback_consumed') and manifest.exists()):
         rollback_offline_migrations(backup)
+        state['offline_rollback_consumed'] = True
+        atomic_json(backup / 'upgrade.json', state)
+        manifest.replace(manifest.with_name('manifest.applied.json'))
+        fsync_directory(manifest.parent)
     if old['Name'].lstrip('/')!=name:docker('rename',old['Id'],name)
     if policy(old)!=state['policy']:docker('update','--restart='+state['policy'],old['Id'])
     if not old['State']['Running']:docker('start',old['Id'])
     current=inspect(name)
     if current['Id']!=old['Id'] or not current['State']['Running']:
         raise RuntimeError('Rollback not verified')
-    writers(root,old['Id'])
+    writers(protected_roots, old['Id'])
     for _ in range(40):
         try:
             if business_ready(state['original_version']):break
@@ -376,25 +446,27 @@ def upgrade():
     root=Path(data_mount['Source'])
     if shutil.disk_usage(root).free<8*1024**3:raise RuntimeError('Less than 8 GiB free before backup/build')
     if root.resolve() in (args.backup_dir,*args.backup_dir.parents):raise RuntimeError('Backup must be outside the live volume')
-    writers(root,old['Id'])
-    verify_idle(root)
     env=dict(x.split('=',1) for x in old['Config']['Env'] if '=' in x)
     if args.mail_priority_wait_cap_4 is not None:
         env['MAIL_PRIORITY_WAIT_CAP_4'] = args.mail_priority_wait_cap_4
     if not env.get('CRON_SHARED_SECRET'):raise RuntimeError('Existing private API credential is missing')
-    paddle_env, paddle_mounts = paddle_gate_config(env, mounts)
-    if paddle_env and args.allow_no_paddle:
+    if args.allow_no_paddle and (env.get('PADDLE_LOCAL_PYTHON') or env.get('PADDLE_LOCAL_MODELS')):
         raise RuntimeError('Refusing --allow-no-paddle while existing service has PaddleOCR configured')
-    host_ops_db = resolve_container_path(env.get('OPERATIONS_DB_PATH', ''), mounts)
+    paddle_env, paddle_mounts = paddle_gate_config(env, mounts)
+    host_ops_db, ops_mount_root = resolve_container_path(env.get('OPERATIONS_DB_PATH', ''), mounts)
     if not host_ops_db.parent.is_dir() or host_ops_db.is_symlink():
         raise RuntimeError('OPERATIONS_DB_PATH requires an existing parent directory and a non-symlink target')
+    verify_within_mount(host_ops_db, ops_mount_root)
+    protected_roots = list(dict.fromkeys([root.resolve(), ops_mount_root.resolve()]))
+    writers(protected_roots, old['Id'])
+    verify_idle(protected_roots)
     if host_ops_db.exists():
         with closing(sqlite3.connect(host_ops_db.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
             db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
     candidate_id = verify_recognition(args.image, args.version, paddle_env=paddle_env,
                                       paddle_mounts=paddle_mounts, allow_no_paddle=args.allow_no_paddle)
-    writers(root,old['Id'])
-    verify_idle(root)
+    writers(protected_roots, old['Id'])
+    verify_idle(protected_roots)
     # Preserve existing sync, archive, and OCR settings verbatim.
     backup=args.backup_dir;backup.mkdir(parents=True,exist_ok=False);backup.chmod(0o700)
     required=sum(p.stat().st_size for p in root.rglob('*') if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0]!='mail-files')
@@ -408,14 +480,16 @@ def upgrade():
     original_version=probe('healthz')['version']
     if not business_ready(original_version):raise RuntimeError('Original service is not ready')
     state=dict(original_version=original_version,name=args.container,original=old['Id'],previous=old_name,root=str(root),policy=policy(old),
+               roots=[str(r) for r in protected_roots],
                release=uuid.uuid4().hex,last=json.loads(CURRENT.read_text()) if CURRENT.exists() else None)
     def phase(value):atomic_json(backup/'upgrade.json',{**state,'phase':value})
     phase('prepared')
     try:
+        verify_within_mount(host_ops_db, ops_mount_root)
         print('Stopping original service for a consistent private-data backup.',flush=True)
         docker('stop','--time','90',old['Id'],timeout=110)
-        writers(root)
-        verify_idle(root)
+        writers(protected_roots)
+        verify_idle(protected_roots)
         phase('stopped')
         signature=account_signature(root)
         archive=backup/'private-data.tar.gz'
@@ -423,7 +497,7 @@ def upgrade():
         if not archive.exists() or archive.stat().st_size==0:raise RuntimeError('Private data backup failed')
         subprocess.run(['tar','-tzf',str(archive)],stdout=subprocess.DEVNULL,check=True,timeout=900)
         phase('backed_up')
-        writers(root)
+        writers(protected_roots)
         if args.product_source:
             # Use the final image parser with the existing private volume;
             # neither a local database nor the original XLSX enters the image.
@@ -434,6 +508,8 @@ auto=get_operations().auto_scan(get_settings().support_email)
 if bool(auto.get('enabled'))!=expected_auto_enabled:raise RuntimeError('Automatic drafting differs from the operator-confirmed setting')
 from app.product_knowledge import store,ENGINE,parse_workbook
 raw=Path('/private-source.xlsx').read_bytes()
+if hashlib.sha256(raw).hexdigest() != expected_product_sha256:
+ raise RuntimeError('Private product source digest changed before import')
 parsed=parse_workbook(raw)
 kb=store();source=kb.import_source(raw,'Ikarao产品规格参数.xlsx','deployment-admin')
 if source['metadata']['engine']!=ENGINE:raise RuntimeError('Existing product source uses an older parser; manual migration required')
@@ -444,14 +520,23 @@ with kb.db() as db:
 if not source['active']:source=kb.activate(source['id'],source['revision'],True,'deployment-admin')
 print(json.dumps({'source_sha':hashlib.sha256(raw).hexdigest(),'engine':ENGINE,'facts':len(rows),'models':source['metadata']['model_count'],'images_unread':source['metadata']['image_count'],'active':source['active'],'auto_drafting_enabled':bool(auto.get('enabled'))}))
 """
-            program='expected_auto_enabled='+repr(expected_auto_enabled)+'\n'+program
-            snapshot_offline_targets(backup, [host_ops_db.with_name('product-knowledge.db')])
+            program = (f'expected_auto_enabled = {expected_auto_enabled!r}\n'
+                       f'expected_product_sha256 = {args.product_sha256!r}\n' + program)
+            snapshot_offline_targets(backup, [(host_ops_db.with_name('product-knowledge.db'), ops_mount_root)])
+            product_files_dir = host_ops_db.with_name('product-files')
+            snapshot_offline_directory(backup, product_files_dir, ops_mount_root)
             source_mount = f'type=bind,source={args.product_source.resolve()},target=/private-source.xlsx,readonly'
             check = run_release_helper(candidate_id, mounts, env_file, state['release'], 'product-import',
                                        program, timeout=90, extra_mounts=('--mount', source_mount))
             if check.returncode:
                 (backup/'product-import-error.log').write_text(check.stdout+'\n'+check.stderr)
                 raise RuntimeError('Private product import/setting verification failed; see private product-import-error.log')
+            try:
+                result_doc = json.loads(check.stdout)
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise RuntimeError('Private product import returned an invalid verification receipt') from exc
+            if not isinstance(result_doc, dict) or result_doc.get('source_sha') != args.product_sha256:
+                raise RuntimeError('Private product import digest missing or mismatched')
             (backup/'product-import-verification.json').write_text(check.stdout)
             print('Private product import verified with final image parser.',flush=True)
         if args.repair_customer_records:
@@ -483,7 +568,7 @@ if before!=after or not manual_before.issubset(manual_after):raise RuntimeError(
 print(json.dumps({'complete':True,'customers_preserved':len(after),'manual_facts_preserved':len(manual_before),'scanned':state.get('scanned'),'updated':state.get('updated'),'gmail_calls':0}))
 """
             repair='expected_auto_enabled='+repr(expected_auto_enabled)+'\n'+repair
-            snapshot_offline_targets(backup, [host_ops_db.with_name('workbench-features.db')])
+            snapshot_offline_targets(backup, [(host_ops_db.with_name('workbench-features.db'), ops_mount_root)])
             check = run_release_helper(candidate_id, mounts, env_file, state['release'], 'customer-repair',
                                        repair, timeout=180)
             if check.returncode:
@@ -491,7 +576,7 @@ print(json.dumps({'complete':True,'customers_preserved':len(after),'manual_facts
                 raise RuntimeError('Customer record repair failed; see private customer-migration-error.log')
             (backup/'customer-migration-verification.json').write_text(check.stdout)
             print('Existing customer records repaired offline; customers and manual facts preserved.',flush=True)
-        writers(root)
+        writers(protected_roots)
         docker('rename',old['Id'],old_name)
         phase('renamed')
         docker('update','--restart=no',old_name)
@@ -508,7 +593,8 @@ for row in ops.jobs():
 print('Recovered interrupted jobs:',count)
 ops.close()
 """
-        writers(root)
+        writers(protected_roots)
+        snapshot_offline_targets(backup, [(host_ops_db, ops_mount_root)])
         result = run_release_helper(candidate_id, mounts, env_file, state['release'], 'queue-recovery',
                                     recovery, timeout=60)
         if result.returncode:raise RuntimeError('Queue recovery failed; original data backup retained')
@@ -524,15 +610,16 @@ ops.close()
                 command+=['-p',ip+':'+b['HostPort']+':'+port]
         command.extend(mount_args(mounts))
         command+=[args.image,*old['Config']['Cmd']]
-        writers(root)
+        writers(protected_roots)
         new_id=docker(*command).stdout.strip()
         phase('created')
         if inspect(new_id)['Image']!=candidate_id:
             raise RuntimeError('Candidate image changed after recognition verification')
-        writers(root)
+        writers(protected_roots)
+        state['offline_rollback_consumed'] = True
         phase('starting')
         docker('start',new_id)
-        writers(root,new_id)
+        writers(protected_roots, new_id)
         phase('started')
         ready=False
         for _ in range(40):
@@ -547,7 +634,7 @@ ops.close()
                 'backup':str(backup),'data_volume':data_mount.get('Name') or str(root),
                 'public_url':'https://'+args.domain+'/workbench','verified_at':time.time(),
                 'account_count':signature[1] if signature else 0}
-        writers(root,new_id)
+        writers(protected_roots, new_id)
         atomic_json(backup/'deployment-result.json',record)
         atomic_json(CURRENT,record)
         phase('verified')
