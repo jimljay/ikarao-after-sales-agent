@@ -60,9 +60,19 @@ function captureRecord(kind,field=null){
     const persisted=readRecord(key);
     // Do not merge two operators' text or let a stale tab take over a newer
     // local edit. Retain its own copy even if Gmail is unavailable.
-    const fork=!!persisted&&persisted.editId!==old?.editId&&persisted.pending;
-    const r=fork&&!old?.key?.startsWith(key+'/')?{...(old||{}),key:key+'/'+requestUUID(),paused:true,message:'此草稿在另一标签页有修改，本页副本已保留。'}:
-      {...(old?.key?.startsWith(key+'/')?readRecord(old.key):persisted),key:old?.key?.startsWith(key+'/')?old.key:key};
+    const viewRev=v?.revision||'';
+    const baseRev=old?.draft?.revision||viewRev;
+    const persistedRev=persisted?.draft?.revision||'';
+    const fork=!!persisted&&persisted.editId!==old?.editId&&(
+      persisted.pending||
+      (!!persistedRev&&!!baseRev&&persistedRev!==baseRev)||
+      (!old&&!!persisted.editId&&(!persistedRev||persistedRev!==viewRev))
+    );
+    const ownCopy=old?.key?.startsWith(key+'/');
+    // A new fork inherits only this tab's draft, falling back to the open view below.
+    const r=fork&&!ownCopy?
+      {...old,key:key+'/'+requestUUID(),paused:true,message:'此草稿在另一标签页有修改，本页副本已保留。'}:
+      {...(ownCopy?readRecord(old.key):persisted),key:ownCopy?old.key:key};
     Object.assign(r,{owner,resource,kind,request:compose?write.request:undefined,updated:Date.now(),editId:requestUUID(),pending:true,
       fields:compose?newFields():{body:$('editor').value,...replyCopies()},
       language:compose?$('write-language').value:undefined,signature:signatureRevision(compose?writeSettings():settingsData),
@@ -476,7 +486,7 @@ function originalReady(target){
 }
 updateSend=()=>{
   originalUpdateSend();renderDelivery();renderPersonalTail();
-  $('editor').readOnly=busy||!!selected?.verifying;
+  $('editor').readOnly=busy||!!selected?.verifying||!!selected?.stale;
   if(mailboxDirectory&&(automation.health?.ai_paused||automation.last_status==='failed'||automation.last_failed>0||automation.enabled&&!automation.ready))renderOperational();
   $('verify-draft').classList.toggle('hidden',!selected?.verificationError);
   $('verify-draft').disabled=busy||!!selected?.verificationBusy;
@@ -2160,16 +2170,21 @@ function startProductEdit(id=''){
   if(!customerData||customerSaving||customerStaleMessage)return;
   const record=id?(customerData.profile.purchases||[]).find(r=>r.id===id):null;
   if(id&&!record)return;
-  const value=record||conversationValues();
+  const value=record||conversationValues(true);
+  const localChannels=record?[]:purchaseChannels(conversationValues(false).channel).split('、').filter(Boolean);
+  const shipmentOnly=record?[]:purchaseChannels(value.channel).split('、').filter(v=>v&&!localChannels.includes(v));
   $('customer-heading').classList.remove('hidden');$('customer-heading').textContent=record?'编辑历史资料':'编辑本次会话资料';
   $('model-edit-label').textContent=record?'记录型号':'咨询设备';
   $('customer-phone').closest('label').classList.toggle('hidden',!!record);
-  productEditBase={target:id,inquiryRevision:currentInquiry()?.revision,values:{}};
+  productEditBase={target:id,inquiryRevision:currentInquiry()?.revision,values:{},shipmentOnly};
   for(const key of customerKeys){
     productEditBase.values[key]=key==='channel'?purchaseChannels(value[key]):textField(value[key]);
     $('customer-'+key).value=productEditBase.values[key];
   }
-  for(const input of channelInputs())input.checked=productEditBase.values.channel.split('、').includes(input.value);
+  for(const input of channelInputs()){
+    input.checked=productEditBase.values.channel.split('、').includes(input.value);
+    input.title=shipmentOnly.includes(input.value)?'来自当前 SN 出货报表，保存其他人工渠道时不会固化此项':'';
+  }
   customerEditMode(true);$('customer-error').textContent='';$('customer-product').focus();
 }
 function fillCustomer(){
@@ -2718,6 +2733,9 @@ $('customer-profile-save').onclick=async()=>{
   const thread=customerThread,request=customerRequest,current=customerData,base=productEditBase;
   const changed=Object.fromEntries(customerKeys.filter(k=>$('customer-'+k).value!==base.values[k]).map(k=>[k,$('customer-'+k).value]));
   if(!Object.keys(changed).length){finishProductEdit();return}
+  if(!base.target&&Object.hasOwn(changed,'channel')&&base.shipmentOnly?.length){
+    changed.channel=purchaseChannels(changed.channel).split('、').filter(v=>v&&!base.shipmentOnly.includes(v)).join('、');
+  }
   const fields=base.target?{}:Object.fromEntries(Object.entries(changed).filter(([key])=>key!=='product'));
   const purchases=(current.profile.purchases||[]).map(row=>row.id===base.target?{id:row.id,...changed}:{id:row.id});
   if(!Number.isInteger(base.inquiryRevision)){$('customer-error').textContent='请重新载入会话后再保存资料';$('customer-retry').classList.remove('hidden');return}
@@ -2794,11 +2812,19 @@ syncVisibleRows=async()=>{
     const changed=latestMessageId(view)&&current.latest_customer_message_id&&latestMessageId(view)!==current.latest_customer_message_id;
     const ignored=current.disposition?.active||current.reply_state==='no_reply';
     if(ignored||changed||current.reply_state==='notice'||(current.reply_state==='replied'&&!view.manual_supplement)){
+      // blockOriginal can mark the view stale, which prevents further captures.
+      if(!view.stale&&(dirty()||(view.localReply&&hasReplyContent($('editor').value)&&$('editor').value!==(replyRecord?.fields?.body||'')))){
+        if(captureRecord('reply','body')){
+          try{
+            noteRecord(patchRecord(replyRecord.key,{paused:true,message:'对话已有新来信或状态变更，未保存的本机编辑已保留副本，请先核对最新内容。'}));
+          }catch{recordFailure('reply')}
+        }
+      }
       if(currentOriginal(pendingOriginal)&&blockOriginal(pendingOriginal,changed?'newer_customer_message':current.reply_state==='replied'?'already_replied':'not_replyable'))paintThreadMessages(view);
       if(view.localReply&&!view.stale){++opening;$('drafting-indicator').classList.add('hidden')}
       view.stale=true;view.noReplyConflict=!!ignored;view.listConflict=!ignored;
       detailCache.delete('drafts:'+view.thread_id);detailCache.delete('saved-snapshot:'+view.thread_id);
-      cancelSkip();stopPresence();updateSend();
+      cancelSkip();stopPresence();updateSend();showQuality(view);
     }
   }
   if(view===selected&&current){if(view?.stale)resetPriorityPanel();renderContact();updateSend()}

@@ -217,5 +217,82 @@ async function openDraft(extra={}){
   run("tab='mail';mailSync={};showListProgress(25712)");
   assert.equal(element('list-state').textContent,'正在自动载入 1 / 25712 封');
   context.fetch=previousFetch;
+
+  // D-02: Amazon comes solely from SN A's shipment, with no manual base channel.
+  const amazon={value:'Amazon'},shopify={value:'Shopify'};
+  context.Event=Event;
+  context.document.querySelectorAll=selector=>selector==='#purchase-channel-options input'?[amazon,shopify]:[];
+  element('customer-phone').closest=()=>element('phone-label');
+  element('customer-channel').dispatchEvent=()=>true;
+  const shipment={thread_id:'shipment',message_id:'m1',serial_number:'A'};
+  const profileUrl='/review/threads/shipment/customer-profile';
+  handler=async(url,method)=>url.endsWith('/composer')?{uploads:[],tracking:false}:
+    url===profileUrl&&method==='GET'?{
+      email:initial.to,inquiry:{thread_id:'shipment',email:initial.to,latest_message_id:'m1',revision:1},
+      profile:{revision:1,summary_scope:'current_inquiry',product_summary:{serial_number:'A',channel:'Amazon'},
+        product_summary_sources:{serial_number:{...shipment,method:'manual'},
+          channel:{...shipment,method:'metabase_shipment',reported_values:['Amazon']}}},
+      shipment_channel:{...shipment,status:'found',channels:['Amazon']}
+    }:{};
+  await openDraft({id:'shipment-draft',thread_id:'shipment'});
+  for(const channel of ['Shopify','']){
+    element('customer-edit').onclick();
+    assert.equal(element('customer-serial_number').value,'A');
+    assert.equal(amazon.checked,true);
+    assert.equal(shopify.checked,false);
+    if(channel)shopify.checked=true;
+    else amazon.checked=false;
+    element('purchase-channel-options').onchange();
+    assert.equal(element('customer-channel').value,channel?'Amazon、Shopify':'');
+    const start=calls.length;
+    await element('customer-profile-save').onclick();
+    const puts=calls.slice(start).filter(c=>c.method==='PUT'&&c.url===profileUrl);
+    assert.equal(puts.length,1);
+    assert.equal(puts[0].body.fields.channel,channel);
+  }
+
+  // P1 #1: simulate Tab A's completed sync in shared storage while B still edits rev1.
+  const recordsFor=thread=>Object.values(storage).map(value=>JSON.parse(value)).filter(r=>r.resource[1]===thread);
+  const editor=element('editor');
+  handler=async url=>url.endsWith('/composer')?{uploads:[],tracking:false}:{};
+  await openDraft({id:'shared-draft',thread_id:'shared',revision:'rev1'});
+  editor.value='Tab B first edit';editor.oninput();
+  const [base]=recordsFor('shared');
+  const synced={...base,editId:'tab-a',pending:false,draft:{...base.draft,revision:'rev2'},
+    fields:{...base.fields,body:'Tab A synced text'}};
+  storage.setItem(base.key,JSON.stringify(synced));
+  assert.equal(run('selected.revision'),'rev1');
+  editor.value='Tab B continuing to type';editor.oninput();
+  const copies=recordsFor('shared');
+  assert.equal(copies.length,2);
+  assert.deepEqual(JSON.parse(storage.getItem(base.key)),synced);
+  const fork=copies.find(r=>r.key!==base.key);
+  assert.equal(fork.paused,true);
+  assert.equal(fork.draft.revision,'rev1');
+  assert.equal(fork.fields.body,editor.value);
+
+  // P1 #2: a newer customer turn freezes the editor and preserves even the last keystroke.
+  element('draft-list').getBoundingClientRect=()=>({top:0,bottom:600});
+  await openDraft({id:'stale-draft',thread_id:'stale',latest_customer_message_id:'m1'});
+  assert.equal(editor.readOnly,false);
+  editor.value='Unsaved reply';editor.oninput();
+  handler=async url=>url==='/review/mailbox/visible'?{items:[
+    {thread_id:'stale',reply_state:'pending',latest_customer_message_id:'m2'}
+  ]}:{};
+  const refresh=run('syncVisibleRows()');
+  editor.value+=' before refresh finished';
+  await refresh;
+  assert.equal(run('selected.stale'),true);
+  assert.equal(editor.readOnly,true);
+  assert.equal(element('send').disabled,true);
+  const [paused]=recordsFor('stale');
+  assert.equal(paused.paused,true);
+  assert.equal(paused.resource[2],'m1');
+  assert.equal(paused.fields.body,'Unsaved reply before refresh finished');
+  assert.equal(editor.value,paused.fields.body);
+  editor.oninput(); // A delayed input event cannot resume or replace the paused copy.
+  assert.equal(editor.readOnly,true);
+  assert.deepEqual(recordsFor('stale'),[paused]);
+
   console.log('Business UI checks passed: direct unsaved send preview/cancel without Save, supplement composer, discard, rewrite comparison, staff settings and video preview.');
 })().catch(e=>{console.error(e);process.exitCode=1});
