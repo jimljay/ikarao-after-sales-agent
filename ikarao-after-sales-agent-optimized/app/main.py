@@ -445,6 +445,11 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
     if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
         return ignored
     if result.get('suggested_no_reply'):
+        # Triage may have finished after the runner assessed this message.
+        await _refresh_draft_safety(result, thread_id, message_id, reply_language)
+        if (result.get('support_plan') or {}).get('priority_safety') == 'active':
+            result['suggested_no_reply'] = False
+    if result.get('suggested_no_reply'):
         # Advisory only. Do not mark processed, mutate Gmail or set a disposition.
         return {'thread_id':thread_id,'message_id':message_id,'action':'needs_manual',
                 'status_label':'AI-Escalation','suggested_no_reply':True,

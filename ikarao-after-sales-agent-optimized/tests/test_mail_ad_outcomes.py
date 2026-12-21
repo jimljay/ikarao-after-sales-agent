@@ -1,13 +1,60 @@
 """Opened business regressions, never independent holdout material."""
 import asyncio
 import json
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock,patch
 
 from app import mail_ad_gate as gate
+from app.mail_archive import MailArchive
 from app.mail_priority import fields,projection
 from test_mail_outreach import BOX, NEWS, TIME, turn, view
+
+
+class PendingCampaigns(unittest.TestCase):
+    def test_invalid_inputs_back_off_and_exhaust_without_blocking_healthy_rows(self):
+        settings = SimpleNamespace(llm_api_key='synthetic', llm_model='fixture')
+        for fault in ('corrupt_snapshot', 'mismatched_key'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                store = MailArchive(str(Path(tmp) / 'archive.db'), BOX)
+                for tid in ('danger', 'broken', 'healthy'):
+                    ctx = dict(view(turn('news@example.test', NEWS, mid=tid)), thread_id=tid)
+                    store.save(ctx, dict(reply_state='pending', latest_customer_message_id=tid), [])
+                with store.connection() as db:
+                    db.execute("""UPDATE mail_threads SET recent=1,
+                        latest_ms=CASE id WHEN 'danger' THEN 3 WHEN 'broken' THEN 2 ELSE 1 END""")
+                    db.execute("""UPDATE mail_threads SET summary=json_set(summary,'$.priority_safety','active')
+                                  WHERE id='danger'""")
+                    if fault == 'corrupt_snapshot':
+                        db.execute("UPDATE mail_threads SET snapshot=? WHERE id='broken'", (b'bad-zlib',))
+                    else:
+                        db.execute("""UPDATE mail_threads SET summary=json_set(summary,'$.ad_input','wrong')
+                                      WHERE id='broken'""")
+
+                def decision(tid):
+                    with store.connection() as db:
+                        raw = db.execute('SELECT summary FROM mail_threads WHERE id=?', (tid,)).fetchone()[0]
+                    return json.loads(raw).get('ad_decision')
+
+                with patch('app.mail_ad_gate.judge', return_value='pure_promotion') as judge, \
+                        patch('app.llm_providers.build_llm_provider'), patch('time.time', return_value=1000) as now:
+                    for attempt, status in enumerate(('retry', 'retry', 'exhausted'), 1):
+                        asyncio.run(gate.next_pending(store, settings))
+                        entry = decision('broken')
+                        self.assertEqual((entry['attempts'], entry['status'], entry['kind']),
+                                         (attempt, status, 'uncertain'))
+                        if attempt == 1:
+                            judge.assert_not_awaited()
+                            asyncio.run(gate.next_pending(store, settings))
+                            self.assertEqual(decision('healthy')['kind'], 'pure_promotion')
+                            self.assertEqual(decision('broken'), entry)
+                        now.return_value = entry['next'] + 1
+                    asyncio.run(gate.next_pending(store, settings))
+                    self.assertEqual(decision('broken'), entry)
+                    self.assertIsNone(decision('danger'))
+                    judge.assert_awaited_once()
 
 
 class DirectionAndFallback(unittest.TestCase):

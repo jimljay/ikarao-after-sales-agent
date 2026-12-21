@@ -537,6 +537,21 @@ class AfterSalesAgentRunner:
         campaign = ad_decision == 'pure_promotion'
         triage, sop, plan = assess_turn(turns, latest_customer_text, subject, self.settings.support_email, campaign=campaign)
         sop_audit = {k:sop[k] for k in ('version','ids','disposition')}
+        rating = None
+        if thread_ctx.get('thread_id') and customer_turns:
+            from app.mail_sync import archive_path
+            from app.mail_priority import local_rating
+            rating = await asyncio.to_thread(local_rating, archive_path(), self.settings.support_email,
+                                             thread_ctx['thread_id'], customer_turns[-1].get('id'))
+        if rating and rating.get('priority_safety') == 'active':
+            downgraded = rating.get('priority_source') == 'manual' and (rating.get('business_priority') or 0) < 5
+            if not downgraded:
+                from app.turn_priority import POLICY
+                rank, reason, action = POLICY['danger']
+                plan = dict(plan, priority_safety='active', priority_transport=False, priority_code='danger',
+                            priority=rank, priority_reason=reason, priority_action=action)
+                if SAFETY_RISK not in triage.business_risks:
+                    triage = replace(triage, business_risks=[*triage.business_risks, SAFETY_RISK])
         if sop['disposition'] == 'no_reply' and SAFETY_RISK not in triage.business_risks:
             reason = '建议不回复，请人工确认是否仍有待办。原邮件和草稿保持不变。'
             return dict(processing_error=False, draft_reply='', status_label='AI-Escalation',
@@ -1012,22 +1027,9 @@ class AfterSalesAgentRunner:
                 guarded['status_label']='AI-Escalation'
                 focus_verdict={'status':'blocked','reason':reason}
                 outgoing=''
-        if thread_ctx.get('thread_id') and customer_turns:
-            from app.mail_sync import archive_path
-            from app.mail_priority import local_rating
-            rating=await asyncio.to_thread(local_rating,archive_path(),self.settings.support_email,
-                                           thread_ctx['thread_id'],customer_turns[-1].get('id'))
-            if rating:
-                manual=rating.get('priority_source')=='manual'
-                downgraded=manual and (rating.get('business_priority') or 0)<5
-                if rating.get('priority_safety')=='active' and not downgraded:
-                    from app.turn_priority import POLICY
-                    rank,reason,action=POLICY['danger']
-                    plan={**plan,'priority_safety':'active','priority_transport':False,'priority_code':'danger',
-                          'priority':rank,'priority_reason':reason,'priority_action':action}
-                if manual:
-                    plan={**plan,'priority':rating['business_priority'],'priority_reason':rating['priority_reason'],
-                          'priority_source':'manual'}
+        if rating and rating.get('priority_source') == 'manual':
+            plan = dict(plan, priority=rating['business_priority'], priority_source='manual',
+                        priority_reason=rating.get('priority_reason', plan.get('priority_reason')))
         if plan.get('priority_transport'):
             from app.turn_priority import RETURN_HOLD
             outgoing=RETURN_HOLD[choice]

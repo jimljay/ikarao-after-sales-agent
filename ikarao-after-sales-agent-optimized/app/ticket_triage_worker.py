@@ -1,6 +1,7 @@
 """One leased mirror item per authorized inbox per cycle; no Gmail reads or writes."""
 import asyncio
 import json
+import logging
 import os
 import time
 import uuid
@@ -10,13 +11,15 @@ from app import ticket_triage as triage
 from app.mail_priority import scoped_input
 from app.turn_priority import VERSION
 
+logger = logging.getLogger(__name__)
+
 def claim(store,now,*,after_gate=False):
     # Summary JSON survives service restarts. Only the current mailbox and pending
     # inbound may enter analysis. The lease token also fences a late provider.
     with store.connection() as db:
         db.execute('BEGIN IMMEDIATE')
         row=db.execute("""SELECT id,summary,snapshot FROM mail_threads
-            WHERE mailbox=? AND recent=1 AND state='pending'
+            WHERE mailbox=? AND recent=1 AND state='pending' AND json_valid(summary)
               AND json_extract(summary,'$.priority_version')=?
               AND length(json_extract(summary,'$.triage_input_hash'))>0
               AND (?=0 OR json_extract(summary,'$.ad_input')='' OR
@@ -88,19 +91,26 @@ async def process(store,settings,provider=None,guard=None,*,after_gate=False):
         return await main.run_to_completion(finish, store, tid, mark, result)
 
 
-async def loop():
+async def one():
     from app import mail_sync,mailboxes,main,stability
-    async def one():
-        settings=main.get_settings()
-        if not settings.llm_api_key:return False
-        store=await asyncio.to_thread(mail_sync.store)
-        background=stability.background.set(True)
+    from app.mail_ad_gate import enabled, next_pending
+    settings = main.get_settings()
+    if not settings.llm_api_key:
+        return False
+    store = await asyncio.to_thread(mail_sync.store)
+    background = stability.background.set(True)
+    try:
         try:
-            from app.mail_ad_gate import enabled,next_pending
-            await next_pending(store,settings,guard=mailboxes.recheck)
-            return await process(store,settings,guard=mailboxes.recheck,after_gate=enabled())
-        finally:
-            stability.background.reset(background)
+            await next_pending(store, settings, guard=mailboxes.recheck)
+        except Exception as exc:
+            logger.warning("Ad gate unavailable (%s), continuing ticket triage", type(exc).__name__)
+        return await process(store, settings, guard=mailboxes.recheck, after_gate=enabled())
+    finally:
+        stability.background.reset(background)
+
+
+async def loop():
+    from app import mailboxes, stability
     while True:
         try:
             if os.getenv('TICKET_TRIAGE_ENABLED','true').lower()=='true':

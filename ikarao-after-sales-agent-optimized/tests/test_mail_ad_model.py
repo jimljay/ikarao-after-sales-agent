@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, AsyncMock
-from app import mail_ad_gate as gate, ticket_triage_worker, main
+from app import mail_ad_gate as gate, ticket_triage, ticket_triage_worker, main
 from app.mail_priority import fields
 from app.mail_archive import MailArchive
 from app.mail_ad_backfill import reconcile
@@ -38,6 +38,66 @@ class ModelCampaign(unittest.TestCase):
     def rate(self, data):
         self.provider.generate_with_tools.return_value=SimpleNamespace(raw_text=json.dumps(data))
         return asyncio.run(gate.decide(self.store,'t','m',gate.inputs(self.ctx,BOX),self.settings,self.provider))
+
+    def write_summary(self, summary):
+        with self.store.connection() as db:
+            db.execute("UPDATE mail_threads SET summary=? WHERE mailbox=? AND id='t'", (json.dumps(summary), BOX))
+
+    def test_active_danger_vetoes_cached_and_offline_promotion_until_manual_downgrade(self):
+        self.turn['body'] = NEWS
+        self.save()
+        source = gate.inputs(self.ctx, BOX)
+        self.assertEqual(gate.prior_result(source), 'pure_promotion')
+        base = self.summary()
+        base['ad_decision'] = dict(mid='m', key=source[0], status='ready', kind='pure_promotion')
+        verified = dict(mid='m', schema=ticket_triage.SCHEMA, status='ready',
+                        input_hash=base['triage_input_hash'], kind='active_danger')
+        with patch('app.mail_sync.store', return_value=self.store):
+            for signal in (dict(priority_safety='active'), dict(ticket_triage=verified)):
+                for parent, rank, veto in (('old', 3, True), ('m', 5, True), ('m', 4, False)):
+                    with self.subTest(signal=list(signal), parent=parent, rank=rank):
+                        summary = dict(base, **signal, priority_override=dict(message_id=parent, priority=rank))
+                        self.write_summary(summary)
+                        expected = 'uncertain' if veto else 'pure_promotion'
+                        self.assertEqual(gate.effective_result(summary, 'm'), expected)
+                        self.assertEqual(gate.already_confirmed(self.ctx, BOX, 't'), not veto)
+                        self.assertEqual(gate._offline_result(self.store, 't', 'm', source), expected)
+                        self.assertEqual(gate._claim(self.store, 't', 'm', source[0]),
+                                         (None, 'active_danger' if veto else 'pure_promotion'))
+                        self.assertEqual(asyncio.run(gate.decide(self.store, 't', 'm', source,
+                                                                 self.settings, self.provider)), expected)
+                        ctx = dict(self.ctx, turns=[self.turn, dict(id='draft', role='draft')])
+                        self.assertEqual(asyncio.run(gate.before_draft(ctx, self.settings, self.provider)), expected)
+        self.provider.generate_with_tools.assert_not_awaited()
+
+    def test_danger_verified_during_ad_lease_fences_late_promotion(self):
+        base = self.summary()
+        for rank in (5, 4):
+            with self.subTest(rank=rank):
+                self.write_summary(base)
+                mark, _ = gate._claim(self.store, 't', 'm', base['ad_input'])
+                summary = self.summary()
+                summary['ticket_triage'] = dict(mid='m', schema=ticket_triage.SCHEMA, status='ready',
+                                                input_hash=summary['triage_input_hash'], kind='active_danger')
+                summary['priority_override'] = dict(message_id='m', priority=rank)
+                self.write_summary(summary)
+                self.assertEqual(gate._finish(self.store, 't', mark, 'pure_promotion', 'fixture'), rank < 5)
+                self.assertEqual(gate.cached(self.summary(), 'm'), 'uncertain' if rank == 5 else 'pure_promotion')
+
+    def test_buyer_requests_take_precedence_over_supplier_and_trade_terms(self):
+        pitch = 'Our factory makes speakers. See our wholesale price list.'
+        self.assertTrue(gate._supplier_offer(pitch))
+        self.assertEqual(gate.prior_result(gate.inputs(view(turn(body=pitch)), BOX)), 'pure_promotion')
+        for request in ('Please send us your price list', 'add Ikarao to our catalogue'):
+            for part in ('subject', 'body'):
+                with self.subTest(request=request, part=part):
+                    row = dict(subject='Trade', body=pitch)
+                    row[part] += '. ' + request
+                    self.assertFalse(gate._supplier_offer(row['body'], row['subject']))
+                    data = dict(open_customer_request=True, action='service_action', service_quote=request)
+                    self.assertTrue(gate._grounded_service_request(data, row))
+                    t = {**turn(), **row}
+                    self.assertEqual(gate.prior_result(gate.inputs(view(t), BOX)), 'uncertain')
 
     def test_model_before_priority_and_draft_share_grounded_verdict(self):
         self.assertNotEqual(fields(self.summary(),'m',TIME)['business_priority'],1)

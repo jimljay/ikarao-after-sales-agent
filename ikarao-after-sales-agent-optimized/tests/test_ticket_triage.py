@@ -168,6 +168,24 @@ class TicketTriage(unittest.TestCase):
     def run_worker(self):
         return asyncio.run(worker.process(self.store,self.settings,self.provider))
 
+    def test_ad_gate_exception_still_runs_triage_and_restores_background_context(self):
+        from app import mailboxes, stability
+
+        async def run_cycle():
+            previous = stability.background.get()
+            self.assertTrue(await worker.one())
+            self.assertEqual(stability.background.get(), previous)
+
+        with patch('app.main.get_settings', return_value=self.settings), \
+                patch('app.mail_sync.store', return_value=self.store), \
+                patch('app.mail_ad_gate.enabled', return_value=True), \
+                patch('app.mail_ad_gate.next_pending', side_effect=ValueError('bad input')) as gate, \
+                patch.object(worker, 'process', return_value=True) as process, \
+                self.assertLogs(worker.logger, level='WARNING'):
+            asyncio.run(run_cycle())
+            gate.assert_awaited_once_with(self.store, self.settings, guard=mailboxes.recheck)
+            process.assert_awaited_once_with(self.store, self.settings, guard=mailboxes.recheck, after_gate=True)
+
     def test_double_cancel_during_finish_holds_lock_until_triage_commits(self):
         self.save(msg('Which model did I receive?'))
         operation = worker.process(self.store, self.settings, self.provider)

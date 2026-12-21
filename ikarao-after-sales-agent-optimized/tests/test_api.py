@@ -14,7 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi.testclient import TestClient
 
 from app import main
-from app.agent_runner import SAFETY_HOLDING_REPLIES
+from app.agent_runner import AfterSalesAgentRunner, SAFETY_HOLDING_REPLIES
+from app.llm_providers import LLMGenerationResult
 from app.config import Settings
 from app.mail_display import initial_reply_body
 from app.operations import OperationsStore
@@ -219,6 +220,61 @@ class TestAPI(unittest.TestCase):
             asyncio.run(main.run_one_job())
         self.assertEqual(len(self.gmail.created), 1)
         self.assertTrue(self.processed.is_processed("m-t1"))
+
+    def test_runner_checks_current_danger_before_no_reply_and_skips_intake(self):
+        text = "Daily sales report"
+        ctx = dict(thread_id="t1", subject=text, reply_language="en",
+                   turns=[dict(role="customer", id="m-t1", body=text)])
+        provider = MagicMock(provider_name="fixture", supports_images=False)
+        provider.generate_with_tools = AsyncMock(return_value=LLMGenerationResult(
+            json.dumps(good_result()), "fixture", "fixture", [], []))
+        runner = AfterSalesAgentRunner(self.settings, provider=provider)
+        for source, rank in (("manual", 4), ("manual", 5), ("automatic", 5)):
+            rating = dict(priority_safety="active", priority_source=source,
+                          business_priority=rank, priority_reason="fixture")
+            with self.subTest(source=source, rank=rank), \
+                    patch("app.mail_sync.archive_path", return_value="fixture.db"), \
+                    patch("app.mail_priority.local_rating", return_value=rating) as lookup, \
+                    patch("app.agent_runner.evidence_intake") as intake, \
+                    patch("app.learning.retrieve", return_value=([], 0)), \
+                    patch("app.agent_runner._cached_order_evidence", return_value={"status":"not_needed", "orders":[]}):
+                result = asyncio.run(runner.process_ticket(ctx))
+                lookup.assert_called_once_with("fixture.db", self.settings.support_email, "t1", "m-t1")
+                intake.assert_not_called()
+                self.assertEqual(result["case_sop"]["disposition"], "no_reply")
+                if rank < 5:
+                    self.assertTrue(result["suggested_no_reply"])
+                    self.assertEqual(result["draft_reply"], "")
+                    continue
+                self.assertFalse(result.get("suggested_no_reply"))
+                self.assertFalse(result["processing_error"])
+                self.assertEqual(result["support_plan"]["priority_code"], "danger")
+                self.assertEqual(result["support_plan"]["priority_safety"], "active")
+                self.assertEqual(result["draft_reply"], SAFETY_HOLDING_REPLIES["en"])
+                self.assertEqual(result["status_label"], "AI-Escalation")
+
+    def test_prepare_rechecks_no_reply_before_returning_an_advisory(self):
+        ctx = self.gmail.contexts["t1"]
+        for source, rank in (("manual", 4), ("automatic", 5)):
+            advisory = dict(suggested_no_reply=True, reason="fixture", draft_reply="",
+                            case_sop={"disposition": "no_reply"}, support_plan={"priority_safety": "none"})
+            self.runner.process_ticket.return_value = advisory
+            rating = dict(priority_safety="active", priority_source=source, business_priority=rank)
+            with self.subTest(source=source), patch("app.review_routes.archive") as archive, \
+                    patch("app.mail_priority.local_rating", return_value=rating) as lookup:
+                result = asyncio.run(main._prepare_current_message(ctx, "t1", "m-t1", False, None, "en"))
+                self.assertEqual(lookup.call_args.args[1:], (self.settings.support_email, "t1", "m-t1"))
+                if rank < 5:
+                    self.assertEqual(result["action"], "needs_manual")
+                    self.assertTrue(result["suggested_no_reply"])
+                    self.assertEqual(self.gmail.created, [])
+                    self.assertFalse(self.processed.is_processed("m-t1"))
+                    continue
+                self.assertEqual(result["action"], "draft_created")
+                self.assertFalse(archive.return_value.save_generated.call_args.args[1]["suggested_no_reply"])
+                self.assertEqual(len(self.gmail.created), 1)
+                self.assertIn(SAFETY_HOLDING_REPLIES["en"], self.gmail.created[0]["reply_body"])
+                self.assertEqual(self.gmail.created[0]["status_label"], "AI-Escalation")
 
     def _prepare_with_late_rating(self, workbench_prepare, rating):
         tid = "t1"

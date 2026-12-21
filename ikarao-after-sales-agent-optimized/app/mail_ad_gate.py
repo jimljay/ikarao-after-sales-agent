@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 import uuid
 import zlib
@@ -55,7 +56,13 @@ _BUYER = re.compile(
     r"\b(?:i|we) (?:have |just |recently )?(?:purchased|bought|ordered)\b|"
     r"\b(?:i|we) (?:want|need|would like|plan|hope) to (?:buy|purchase|stock|resell|distribute)\b|"
     r"\b(?:do|can|could|would) you (?:supply|dropship|drop.ship|fulfil+l?|ship directly|sell to)\b|"
-    r"\b(?:stock|carry|resell|distribute|source) (?:your|ikarao) (?:products?|speakers?|devices?|range|machines?)\b|"
+    r"\b(?:stock|carry|resell|distribute|source|add) (?:your|ikarao) (?:products?|speakers?|devices?|range|machines?)\b|"
+    r"\b(?:stock|carry|add) ikarao\b|"
+    r"\b(?:(?:(?:please|(?:can|could|would) you) (?:send|give|provide|share)(?: me| us)?|"
+    r"(?:send|give|provide|share) (?:me|us))|request(?:ing)?(?: for)?|"
+    r"(?:can|could|may) (?:i|we) (?:get|have|receive)|what (?:is|are)|(?:i|we) (?:need|would like)) "
+    r"(?:(?:your|ikarao(?:['’]s)?|a|the) )?(?:wholesale )?(?:price list|pric(?:es?|ing)|quot(?:e|ation)|(?:product )?catalog(?:ue)?)\b|"
+    r"\b(?:can|could|would) you quote (?:me|us)\b|"
     r"\b(?:does|will|would) .{0,65}(?:come with|include) .{0,35}(?:subscription|membership)\b|"
     r"\b(?:is|was) .{0,55}(?:membership|subscription) .{0,20}included\b|"
     r"请问|我的(?:订单|音箱|会员)|(?:我们|我司)(?:想|希望|需要)(?:采购|代理|经销)", re.I)
@@ -139,8 +146,10 @@ def _grounded_service_request(data, row):
             (data.get('exchange') == 'existing_service' and data.get('consequence') == 'service_impact'))
 
 
-def _supplier_offer(body):
-    from app.priority_evidence import low_priority
+def _supplier_offer(body, subject=''):
+    from app.priority_evidence import customer_request, low_priority
+    if _BUYER.search(subject + '\n' + body) or customer_request(subject):
+        return False
     return bool(low_priority(body) == 'promotion' and _SELLER_DIRECTION.search(body) and _TRADE_OFFER.search(body))
 
 
@@ -193,7 +202,7 @@ def inputs(ctx, mailbox):
     # Internal-only corroboration: the narrow rule that was accepted in 1.8.41.
     # Bind it to this envelope and content; never transmit the prior verdict to the model.
     rows[-1]['_prior_rule'] = bool(safe and (campaign_only(ctx,mailbox)
-        or all(_supplier_offer(row['body']) for row in rows)))
+        or all(_supplier_offer(row['body'], row['subject']) for row in rows)))
     key = hashlib.sha256(json.dumps([SCHEMA, mailbox.casefold(), [t.get('id') for t in turns[-8:]],
                                      author_ids, safe, rows], sort_keys=True).encode()).hexdigest()
     return key, rows, safe
@@ -286,7 +295,20 @@ def preserved(summary, mid):
                 and summary.get('ad_prior_key') == summary['ad_input'])
 
 
+def _has_active_danger(summary, mid):
+    if not isinstance(summary, dict) or not mid:
+        return False
+    override = summary.get('priority_override') or {}
+    if (override.get('message_id') == mid and override.get('priority') is not None
+            and override['priority'] < 5):
+        return False
+    return ((summary.get('priority_message_id') == mid and summary.get('priority_safety') == 'active')
+            or ticket_triage.verified_kind(summary, mid) == 'active_danger')
+
+
 def effective_result(summary, mid):
+    if _has_active_danger(summary, mid):
+        return 'uncertain'
     kind=cached(summary,mid) if enabled() else None
     if kind and kind!='uncertain':
         return kind
@@ -304,11 +326,15 @@ def cached(summary, mid):
 def _claim(store, tid, mid, key):
     with store.connection() as db:
         db.execute('BEGIN IMMEDIATE')
-        row = db.execute("SELECT summary FROM mail_threads WHERE mailbox=? AND id=? AND state='pending'",
+        row = db.execute("SELECT summary,state FROM mail_threads WHERE mailbox=? AND id=?",
                          (store.mailbox,tid)).fetchone()
         if not row:
             return None, None
         summary = json.loads(row[0])
+        if _has_active_danger(summary, mid):
+            return None, 'active_danger'
+        if row[1] != 'pending':
+            return None, None
         if summary.get('latest_customer_message_id') != mid:
             return None, 'stale'
         if summary.get('ad_input') and summary['ad_input'] != key:
@@ -342,10 +368,17 @@ def _finish(store, tid, mark, kind, model):
     result.update(kind=kind or 'uncertain',model=model,status='ready' if kind else ('exhausted' if mark['attempts']>=3 else 'retry'),
                   next=0 if kind else time.time()+120*mark['attempts'])
     with store.connection() as db:
+        # Triage may have verified danger while the provider held the lease.
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute("SELECT summary FROM mail_threads WHERE mailbox=? AND id=?",
+                         (store.mailbox, tid)).fetchone()
+        veto = row and _has_active_danger(json.loads(row[0]), mark['mid'])
+        if veto:
+            result.update(kind='uncertain', status='ready', next=0)
         return bool(db.execute("""UPDATE mail_threads SET summary=json_set(summary,'$.ad_decision',json(?))
             WHERE mailbox=? AND id=? AND state='pending' AND json_extract(summary,'$.latest_customer_message_id')=?
             AND json_extract(summary,'$.ad_input')=? AND json_extract(summary,'$.ad_decision.lease')=?""",
-            (json.dumps(result),store.mailbox,tid,mark['mid'],mark['key'],mark['lease'])).rowcount)
+            (json.dumps(result),store.mailbox,tid,mark['mid'],mark['key'],mark['lease'])).rowcount) and not veto
 
 
 def _offline_result(store, tid, mid, source):
@@ -356,7 +389,7 @@ def _offline_result(store, tid, mid, source):
                          (store.mailbox,tid)).fetchone()
     if row:
         summary = json.loads(row[0])
-        if (row[1] != 'pending' or summary.get('latest_customer_message_id') != mid
+        if (_has_active_danger(summary, mid) or row[1] != 'pending' or summary.get('latest_customer_message_id') != mid
                 or summary.get('ad_input') not in (None, '', source[0])):
             return 'uncertain'
         if summary.get('ad_input') == source[0] and enabled():
@@ -382,7 +415,7 @@ async def decide(store, tid, mid, source, settings, provider=None, guard=None, *
             mark, prior = await asyncio.to_thread(_claim,store,tid,mid,source[0])
             if prior != 'in_progress':
                 break
-    if prior == 'stale':
+    if prior in ('stale', 'active_danger'):
         return 'uncertain'
     if prior:
         return prior_result(source) if prior in ('uncertain','in_progress') and prior_result(source)=='pure_promotion' else prior
@@ -400,36 +433,83 @@ async def decide(store, tid, mid, source, settings, provider=None, guard=None, *
     return prior_result(source) if kind in (None,'uncertain') else kind
 
 
+def _quarantine(store, tid, summary_dict, reason='invalid'):
+    """Back off this input only. Never displace a newer decision or a live lease."""
+    with store.connection() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute("""SELECT json_extract(summary,'$.latest_customer_message_id'),
+                                   json_extract(summary,'$.ad_input'),json_extract(summary,'$.ad_decision')
+                            FROM mail_threads WHERE mailbox=? AND id=? AND state='pending'
+                            AND recent=1 AND json_valid(summary)""", (store.mailbox, tid)).fetchone()
+        if not row:
+            return
+        mid, key, entry = row
+        if (summary_dict.get('latest_customer_message_id', mid) != mid
+                or summary_dict.get('ad_input', key) != key or not key):
+            return
+        prior = json.loads(entry) if isinstance(entry, str) and entry.startswith('{') else {}
+        if prior.get('mid') != mid or prior.get('key') != key:
+            prior = {}
+        now = time.time()
+        if prior.get('status') in ('ready', 'exhausted') or prior.get('next', 0) > now:
+            return
+        attempts = prior.get('attempts', 0) + 1
+        decision = dict(mid=mid, key=key, attempts=attempts, kind='uncertain', reason=reason,
+                        status='exhausted' if attempts >= 3 else 'retry', next=now + 120 * attempts)
+        db.execute("UPDATE mail_threads SET summary=json_set(summary,'$.ad_decision',json(?)) "
+                   "WHERE mailbox=? AND id=?", (json.dumps(decision), store.mailbox, tid))
+
+
 async def next_pending(store, settings, guard=None):
-    from app.mail_priority import scoped_input
     if not enabled() or not settings.llm_api_key:
         return
     from app.mail_ad_backfill import reconcile
-    def prepare():
-        with store.connection() as db:
-            reconcile(db,apply=True,mailbox=store.mailbox,limit=4)
-    await asyncio.to_thread(prepare)
     def read():
         with store.connection() as db:
-            return db.execute("""SELECT id,summary,snapshot FROM mail_threads WHERE mailbox=? AND state='pending' AND recent=1
+            try:
+                reconcile(db,apply=True,mailbox=store.mailbox,limit=4)
+            except sqlite3.OperationalError as exc:
+                # Legacy backfill uses json_type before we can filter unreadable summaries.
+                if 'malformed JSON' not in str(exc):
+                    raise
+            candidates = db.execute("""SELECT id,summary,snapshot FROM mail_threads
+                WHERE mailbox=? AND state='pending' AND recent=1 AND json_valid(summary)
                 AND length(json_extract(summary,'$.ad_input'))>0
-                AND coalesce(json_extract(summary,'$.ad_decision.status'),'') != 'ready'
+                AND coalesce(json_extract(summary,'$.ad_decision.status'),'') NOT IN ('ready','exhausted')
                 AND coalesce(json_extract(summary,'$.ad_decision.next'),0)<=?
                 AND (coalesce(json_extract(summary,'$.ad_decision.attempts'),0)<3
                      OR json_extract(summary,'$.ad_decision.status')='running')
-                ORDER BY latest_ms DESC,id LIMIT 1""",(store.mailbox,time.time())).fetchone()
-    row=await asyncio.to_thread(read)
-    if row:
-        tid,summary,packed=row
-        mid=json.loads(summary)['latest_customer_message_id']
-        ctx=score_context(json.loads(zlib.decompress(packed)),mid,store.mailbox)
-        if ctx:
-            await decide(store,tid,mid,inputs(ctx,store.mailbox),settings,guard=guard)
+                ORDER BY latest_ms DESC,id""", (store.mailbox, time.time()))
+            for tid, raw, packed in candidates:
+                summary = {}
+                try:
+                    summary = json.loads(raw)
+                    mid = summary.get('latest_customer_message_id')
+                    if _has_active_danger(summary, mid):
+                        continue
+                    view = json.loads(zlib.decompress(packed))
+                    ctx = score_context(view, mid, store.mailbox)
+                    source = inputs(ctx, store.mailbox) if ctx else None
+                    if source and source[0] == summary.get('ad_input'):
+                        return tid, summary, source
+                except Exception:
+                    pass
+                return tid, summary, None
+
+    row = await asyncio.to_thread(read)
+    if not row:
+        return
+    tid, summary, source = row
+    if not source:
+        if guard:
+            await asyncio.to_thread(guard)
+        await asyncio.to_thread(_quarantine, store, tid, summary)
+        return
+    await decide(store, tid, summary['latest_customer_message_id'], source, settings, guard=guard)
 
 
 def already_confirmed(ctx, mailbox, tid):
     from app.mail_sync import store
-    from app.mail_priority import scoped_input
     turns = [t for t in ctx.get('turns',[]) if not t.get('is_draft') and t.get('role')!='draft']
     if not turns:
         return False
@@ -447,7 +527,7 @@ def already_confirmed(ctx, mailbox, tid):
     if not row:
         return False
     summary=json.loads(row[0])
-    if summary.get('latest_customer_message_id') != mid:
+    if summary.get('latest_customer_message_id') != mid or _has_active_danger(summary, mid):
         return False
     if 'ad_input' not in summary and summary.get('priority_message_id') == mid:
         return summary.get('priority_code') == 'promotion' and prior_result(source) == 'pure_promotion'
@@ -464,4 +544,5 @@ async def before_draft(ctx,settings,provider):
     archive=await asyncio.to_thread(mail_sync.store)
     if getattr(archive, 'mailbox', '') != settings.support_email.lower():
         return 'uncertain'
-    return await decide(archive,ctx['thread_id'],ctx['turns'][-1]['id'],source,settings,provider,guard=mailboxes.recheck,detached=True)
+    mid = next(t['id'] for t in reversed(ctx['turns']) if not t.get('is_draft') and t.get('role') != 'draft')
+    return await decide(archive,ctx['thread_id'],mid,source,settings,provider,guard=mailboxes.recheck,detached=True)
