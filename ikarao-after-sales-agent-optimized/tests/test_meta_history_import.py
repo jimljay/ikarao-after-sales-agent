@@ -45,6 +45,32 @@ class HistoryImport(unittest.TestCase):
                 self.assertEqual(store._conn.execute('select count(*) from operations where kind=?',
                                                      ('social-messages:'+thread_id,)).fetchone()[0],3)
 
+    def test_facebook_history_without_delivery_preserves_standby_only(self):
+        store = OperationsStore('sqlite', ':memory:')
+        self.addCleanup(store.close)
+        tid = digest('facebook', '123', 'visitor')
+        key = 'social-thread:' + tid
+        save_message(store, dict(channel='page', asset_id='123', peer_id='visitor', direction='inbound',
+                                 message_id='live', timestamp_ms=1_790_000_000_000, delivery='standby'))
+        self.assertIs(store.get(key)['standby_only'], True)
+
+        # Newer than the standby event, but still before the import cutoff.
+        message = {'id': 'history', 'from': {'id': 'visitor'}, 'to': {'data': [{'id': '123'}]},
+                   'created_time': '2026-12-14T10:00:00+00:00', 'message': 'historical question'}
+        def http(request):
+            return httpx.Response(200, json={'data': [{'id': 'conv', 'messages': {'data': [message]}}]})
+
+        counts = Counter()
+        with httpx.Client(base_url='https://graph.facebook.com/v27.0/', transport=httpx.MockTransport(http)) as client:
+            collect(client, 'facebook', '123', '123', '123', HistoricalRecords(store), counts, 1_800_000_000_000)
+        self.assertEqual(counts['processed'], 1)
+        imported = store.get('social-message:' + digest(tid, 'history'))
+        self.assertEqual(imported['direction'], 'inbound')
+        self.assertIsNone(imported.get('delivery'))
+        thread = store.get(key)
+        self.assertEqual(thread['last_mid'], 'history')
+        self.assertIs(thread['standby_only'], True)
+
     def test_history_write_boundaries(self):
         store = OperationsStore('sqlite', ':memory:')
         self.addCleanup(store.close)

@@ -30,17 +30,17 @@ def candidates(rows, now):
             continue
         echo = [r for r in items if r.get('delivery') in ('primary','standby')]
         receipt = [r for r in items if not r.get('delivery')]
+        counts = Counter(r['text'] for r in echo)
         if (not echo or len(echo)!=len(receipt) or len(items)!=len(echo)+len(receipt)
-                or Counter(r['text'] for r in echo)!=Counter(r['text'] for r in receipt)):
+                or counts!=Counter(r['text'] for r in receipt)):
             continue
         raw = sorted((r['id'],r['timestamp_ms'],r['text'],r.get('delivery','')) for r in items)
         fingerprint = hashlib.sha256(json.dumps(raw,separators=(',',':')).encode()).hexdigest()
         # Keep only IDs from the fingerprinted snapshot. An unsend may erase the
         # source text while the platform verification is in flight.
-        by_text = defaultdict(list)
-        for r in receipt:
-            by_text[r['text']].append(r['id'])
-        matches = {e['id']: sorted(by_text[e['text']]) for e in echo}
+        # Equal multisets verify the minute, but only singletons identify a counterpart.
+        by_text = {r['text']: r['id'] for r in receipt if counts[r['text']] == 1}
+        matches = {e['id']: [by_text[e['text']]] for e in echo if e['text'] in by_text}
         result[str(minute)] = dict(fingerprint=fingerprint,echo=sorted(r['id'] for r in echo),
                                    receipt=sorted(r['id'] for r in receipt), matches=matches)
     return result
@@ -135,26 +135,26 @@ def confirmed_receipts(store,thread_id):
             AND json_extract(data,'$.thread_id')=?""",(thread_id,))}
 
 
-def _merge_pairs(previous, matches):
-    # Identical sends in one minute are ambiguous. Retain every verified link
-    # for withdrawal propagation, even after the display proof expires.
-    echoes = dict(previous.get('echo', {}))
-    receipts = dict(previous.get('receipt', {}))
-    for echo, mids in matches.items():
-        echoes[echo] = sorted(set(echoes.get(echo, ())).union(mids))
-        for mid in mids:
-            receipts[mid] = sorted(set(receipts.get(mid, ())) | {echo})
-    return {'echo': echoes, 'receipt': receipts}
+def strict_pairs(previous, matches=None, replaced=()):
+    """Discard ambiguous legacy links, including conflicts in the reverse index."""
+    edges = {(e, r) for e, mids in previous.get('echo', {}).items() for r in mids}
+    edges.update((e, r) for r, mids in previous.get('receipt', {}).items() for e in mids)
+    if replaced:
+        edges = {(e, r) for e, r in edges if e not in replaced and r not in replaced}
+    edges.update((e, r) for e, mids in (matches or {}).items() for r in mids)
+    degree = Counter(mid for edge in edges for mid in edge)
+    unique = [(e, r) for e, r in edges if degree[e] == degree[r] == 1]
+    return {'echo': {e: [r] for e, r in unique}, 'receipt': {r: [e] for e, r in unique}}
 
 
 def _repair_withdrawals(store, thread, pairs):
     from app.social_inbox import digest, is_withdrawn, save_message
-    for echo in pairs.get('echo', {}):
-        if is_withdrawn(store.get('social-message:' + digest(thread['id'], echo))):
+    for mid in (*pairs['echo'], *pairs['receipt']):
+        if is_withdrawn(store.get('social-message:' + digest(thread['id'], mid))):
             # Replaying the unsend rechecks the links and updates the preview atomically.
             save_message(store, dict(channel='instagram', asset_id=thread['asset_id'],
                                      peer_id=thread['peer_id'], direction='outbound',
-                                     message_id=echo, withdrawn=True))
+                                     message_id=mid, withdrawn=True))
 
 
 def reconcile(store,thread,plans, *, force=False):
@@ -164,7 +164,7 @@ def reconcile(store,thread,plans, *, force=False):
         return {}
     key = 'ig-outbound-display:'+thread['id']
     # Withdrawn minutes no longer qualify as candidates, even on a forced check.
-    _repair_withdrawals(store, thread, (store.get(key) or {}).get('pairs', {}))
+    _repair_withdrawals(store, thread, strict_pairs((store.get(key) or {}).get('pairs', {})))
     if not plans:
         return {}
     now = time.time()
@@ -192,11 +192,16 @@ def reconcile(store,thread,plans, *, force=False):
             for minute in plans:
                 previous.pop(minute,None)
             previous.update({minute:{'fingerprint':value,'checked_at':now} for minute,value in verified.items()})
-            pairs = _merge_pairs(old.get('pairs', {}), matches)
+            pairs = strict_pairs(old.get('pairs', {}), matches, message_keys)
             writes = {key: dict(old, verified=previous, checked_at=now, pairs=pairs)}
             # A concurrent unsend either sees the committed links or is visible here.
-            withdrawn = {mid for echo, mids in matches.items()
-                         if is_withdrawn(rows[message_keys[echo]]) for mid in mids}
+            withdrawn = set()
+            for echo in matches:
+                for receipt in pairs['echo'].get(echo, ()):
+                    if is_withdrawn(rows[message_keys[echo]]):
+                        withdrawn.add(receipt)
+                    if is_withdrawn(rows[message_keys[receipt]]):
+                        withdrawn.add(echo)
             current = rows[thread_key]
             if redact_receipts(rows, writes, thread['id'], current, withdrawn) and current:
                 writes[thread_key] = dict(current, message_version=current.get('message_version', 0) + 1)
@@ -208,15 +213,60 @@ def reconcile(store,thread,plans, *, force=False):
         return {}
 
 
-def older_verified_window(store,kind,minute):
+def minute_rows(store, kind, minute, limit=None):
+    # HistoricalRecords restricts writes and wraps the same message collection.
+    store = getattr(store, 'store', store)
     lo = int(minute)*MINUTE
     if store.backend=='firestore':
         q = store._collection.where('kind','==',kind).where('created_at','>=',lo).where('created_at','<',lo+MINUTE)
-        return [d.to_dict() for d in q.order_by('created_at',direction='DESCENDING').limit(PREFIX+1).stream()]
+        q = q.order_by('created_at',direction='DESCENDING')
+        if limit is not None:
+            q = q.limit(limit)
+        return [d.to_dict() for d in q.stream()]
     with store._lock:
         return [json.loads(data) for data, in store._conn.execute("""SELECT data FROM operations WHERE kind=?
                    AND json_extract(data,'$.created_at')>=? AND json_extract(data,'$.created_at')<?
-                   ORDER BY json_extract(data,'$.created_at') DESC,key DESC LIMIT ?""",(kind,lo,lo+MINUTE,PREFIX+1))]
+                   ORDER BY json_extract(data,'$.created_at') DESC,key DESC LIMIT ?""",
+                   (kind, lo, lo+MINUTE, limit if limit is not None else -1))]
+
+
+def unpaired_counterpart(store, source):
+    """Find a single opposite-side candidate, counting even already withdrawn copies."""
+    from app.social_inbox import message_text_sha
+    if source.get('direction') != 'outbound':
+        return None
+    sha = message_text_sha(source)
+    if not sha:
+        return None
+    minute = source['timestamp_ms'] // MINUTE
+    others = [r for r in minute_rows(store, source['kind'], minute)
+              if r['id'] != source['id'] and r.get('direction') == 'outbound'
+              and message_text_sha(r) == sha]
+    if len(others) != 1:
+        return None
+    other = others[0]
+    echo, receipt = (source, other) if source.get('delivery') else (other, source)
+    if echo.get('delivery') in ('primary', 'standby') and not receipt.get('delivery'):
+        return other['id']
+    return None
+
+
+def _masked_receipts(rows, paired):
+    """Allocate each unpaired withdrawn echo once, in stable history order."""
+    from app.social_inbox import is_withdrawn, message_text_sha
+    counts = Counter()
+    receipts = defaultdict(list)
+    for row in rows:
+        if row['id'] in paired or row.get('direction') != 'outbound':
+            continue
+        sha = message_text_sha(row)
+        if not sha:
+            continue
+        if is_withdrawn(row) and row.get('delivery') in ('primary', 'standby'):
+            counts[sha] += 1
+        elif not is_withdrawn(row) and not row.get('delivery'):
+            receipts[sha].append(row['id'])
+    return {mid for sha, count in counts.items() for mid in receipts[sha][:count]}
 
 
 def display_page(store,thread,limit,offset,background):
@@ -226,7 +276,7 @@ def display_page(store,thread,limit,offset,background):
     now = time.time()
     plans = candidates(prefix,now*1000)
     proofs = store.get('ig-outbound-display:'+thread['id']) or {}
-    pairs = proofs.get('pairs', {})
+    pairs = strict_pairs(proofs.get('pairs', {}))
     stored = proofs.get('verified',{})
     verified = {m:v['fingerprint'] for m,v in stored.items() if v.get('checked_at',0)>now-86400}
     all_rows = list(prefix)
@@ -236,24 +286,41 @@ def display_page(store,thread,limit,offset,background):
         boundary = prefix[-1]['timestamp_ms']//MINUTE
         for minute in stored:
             if int(minute)<=boundary:
-                group = older_verified_window(store,kinds[0],minute)
+                group = minute_rows(store,kinds[0],minute,PREFIX+1)
                 plans.update(candidates(group,now*1000))
                 all_rows.extend(group)
     if (background is not None and any(verified.get(m)!=p['fingerprint'] or
-            any(e not in pairs.get('echo', {}) for e in p['echo']) for m,p in plans.items())
+            any(pairs['echo'].get(e) != mids for e, mids in p['matches'].items()) for m,p in plans.items())
             and proofs.get('retry_at',0)<=now):
         background.add_task(reconcile,store,thread,plans)
 
     def redact_page(items):
         # Markers have no history kind and a linked echo can be on another page.
         withdrawn = {r['id']: is_withdrawn(r) for r in all_rows}
-        def removed(echo):
-            if echo not in withdrawn:
-                withdrawn[echo] = is_withdrawn(store.get('social-message:' + digest(thread['id'], echo)))
-            return withdrawn[echo]
-        reverse = pairs.get('receipt', {})
-        return [redacted_message(r) if any(removed(e) for e in reverse.get(r['id'], ())) else r
-                for r in items]
+        paired = {**pairs['echo'], **pairs['receipt']}
+        masked = set()
+        minutes = set()
+        for row in items:
+            mid = row['id']
+            if mid in paired:
+                other, = paired[mid]
+                if other not in withdrawn:
+                    withdrawn[other] = is_withdrawn(store.get('social-message:' + digest(thread['id'], other)))
+                if withdrawn[other]:
+                    masked.add(mid)
+            elif row.get('direction') == 'outbound' and not row.get('delivery') and not is_withdrawn(row):
+                minutes.add(row['timestamp_ms'] // MINUTE)
+
+        # Allocate masks over whole minutes, never once per page. The prefix's
+        # final minute may be partial, as may any older pagination window.
+        groups = defaultdict(list)
+        for row in prefix:
+            groups[row['timestamp_ms'] // MINUTE].append(row)
+        for minute in minutes:
+            if len(prefix) > PREFIX and minute <= prefix[-1]['timestamp_ms'] // MINUTE:
+                groups[minute] = minute_rows(store, kinds[0], minute)
+            masked.update(_masked_receipts(groups[minute], paired))
+        return [redacted_message(r) if r['id'] in masked else r for r in items]
 
     hidden = {mid for minute,p in plans.items() if verified.get(minute)==p['fingerprint'] for mid in p['echo']}
     visible = [r for r in prefix if r['id'] not in hidden]

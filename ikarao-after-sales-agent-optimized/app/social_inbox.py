@@ -15,6 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import instagram_connection as ig
+from app import instagram_outbound_history as ig_history
 from app.instagram_content import label as content_label
 from app.instagram_contacts import valid_username
 from app.meta_messaging import ASSETS, secret
@@ -92,8 +93,17 @@ def thread_kind(channel, asset):
     return f'social-thread:{channel}:{asset}'
 
 
+def message_text_sha(row):
+    text = (row.get('text') or '').strip()
+    return row.get('text_sha') or (digest(text) if text and not row.get('withdrawn') else '')
+
+
 def redacted_message(row):
-    return dict(row, withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[], content_types=[])
+    redacted = dict(row, withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[], content_types=[])
+    text_sha = message_text_sha(row) if row.get('direction') == 'outbound' else ''
+    if text_sha:
+        redacted['text_sha'] = text_sha
+    return redacted
 
 
 def is_withdrawn(row):
@@ -139,6 +149,7 @@ def _merge_message(old, row, withdrawn, channel):
         or (received == 'primary' and old.get('delivery') == 'standby')
     ):
         old = dict(old, delivery=received)
+        return old, False, True
     return old, False, enriched
 
 
@@ -155,13 +166,28 @@ def _clear_dispatch(thread):
     thread.pop('dispatch_started_at', None)
 
 
-def _resolves_unknown(dispatch, msg):
-    if not isinstance(dispatch, dict) or dispatch.get('state') != 'unknown':
+def _resolves_unknown(dispatch, msg, inserted):
+    if inserted is not True or not isinstance(dispatch, dict) or dispatch.get('state') != 'unknown':
         return False
     if msg['direction'] == 'outbound':
-        return msg['timestamp_ms'] >= int(dispatch.get('at', 0) * 1000) - 60000
+        return (msg['id'] != dispatch.get('pre_last_mid')
+                and msg['timestamp_ms'] >= dispatch.get('at', 0) * 1000 - 5000
+                and (msg.get('text_sha') or digest((msg.get('text') or '').strip())) == dispatch.get('text_sha'))
     claimed = int(dispatch.get('inbound_ms') or 0), str(dispatch.get('inbound_mid') or '')
-    return (msg['timestamp_ms'], msg['id']) > claimed
+    return msg['direction'] == 'inbound' and (msg['timestamp_ms'], msg['id']) > claimed
+
+
+def _recent_reply_target(thread, msg):
+    text_sha = msg.get('text_sha') or digest((msg.get('text') or '').strip())
+    recent = thread.get('recent_replies', [])
+    for entry in reversed(recent):
+        if entry.get('mid') == msg['id']:
+            return entry['inbound_ms'], entry['inbound_mid']
+    for entry in reversed(recent):
+        if (not entry.get('mid') and entry.get('text_sha') == text_sha
+                and abs(msg['timestamp_ms'] - entry.get('at_ms', 0)) <= 120_000):
+            return entry['inbound_ms'], entry['inbound_mid']
+    return None
 
 
 def _update_thread(thread, msg, reply_to_inbound):
@@ -169,12 +195,13 @@ def _update_thread(thread, msg, reply_to_inbound):
     inbound = msg['direction'] == 'inbound'
     if inbound:
         last = _inbound_position(thread)
-        if (stamp, mid) > last:
-            thread.update(last_inbound_ms=stamp, last_inbound_mid=mid)
-            if msg.get('delivery') != 'graph_sync':
-                thread['standby_only'] = msg.get('delivery') == 'standby'
-        elif (stamp, mid) == last and msg.get('delivery') in ('primary', 'standby'):
-            thread['standby_only'] = msg['delivery'] == 'standby'
+        delivery = msg.get('delivery')
+        if thread['channel'] == 'instagram' or delivery in ('primary', 'standby', 'graph_sync'):
+            if (stamp, mid) > last:
+                thread['last_inbound_mid'] = mid
+            if (stamp, mid) >= last and delivery in ('primary', 'standby'):
+                thread['standby_only'] = delivery == 'standby'
+        thread['last_inbound_ms'] = max(last[0], stamp)
     else:
         thread['last_outbound_ms'] = max(thread.get('last_outbound_ms', 0), stamp)
         if reply_to_inbound is not None and _inbound_position(thread) > reply_to_inbound:
@@ -199,6 +226,8 @@ def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None)
     if record.get('delivery') in ('primary', 'standby', 'graph_sync'):
         row['delivery'] = record['delivery']
     if channel == 'instagram':
+        if row['direction'] == 'outbound' and (row['text'] or '').strip():
+            row['text_sha'] = digest(row['text'].strip())
         types = record.get('content_types') or []
         if types or (not row['text'] and not row['attachment_types']):
             row['content_types'] = types or ['unknown']
@@ -210,31 +239,31 @@ def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None)
         keys.append('social-preview:' + release_dispatch)
     check_pairs = channel == 'instagram' and (withdrawn or row['direction'] == 'outbound')
 
-    def linked_mids(display):
-        pairs = (display or {}).get('pairs', {})
-        return pairs.get('echo' if withdrawn else 'receipt', {}).get(mid, [])
-
     if check_pairs:
         keys.append(display_key)
-        keys.extend('social-message:' + digest(thread_id, other)
-                    for other in linked_mids(store.get(display_key)))
 
     def merge(rows):
-        linked = linked_mids(rows[display_key]) if check_pairs else []
-        linked_keys = ['social-message:' + digest(thread_id, other) for other in linked]
-        if any(k not in rows for k in linked_keys):
-            # Reconciliation added a pair since the pre-read. Retry before writing anything.
-            return None, None
+        thread = rows[thread_key]
         msg, inserted, changed = _merge_message(rows[key], row, withdrawn, channel)
-        if not withdrawn and any(is_withdrawn(rows[k]) for k in linked_keys):
-            redacted = redacted_message(msg)
-            changed |= redacted != msg
-            msg = redacted
+        linked = []
+        if check_pairs:
+            pairs = ig_history.strict_pairs((rows[display_key] or {}).get('pairs', {}))
+            linked = pairs['echo'].get(mid, []) + pairs['receipt'].get(mid, [])
+            if not linked:
+                # Validate the minute scan against the transaction before trusting its count.
+                if (thread or {}).get('message_version', 0) != scanned_version:
+                    return None, None
+                if other and other not in pairs['echo'] and other not in pairs['receipt']:
+                    linked = [other]
+            if not is_withdrawn(msg) and any(
+                    is_withdrawn(rows['social-message:' + digest(thread_id, linked_mid)])
+                    for linked_mid in linked):
+                msg = redacted_message(msg)
+                changed = True
         writes = {}
         if msg != rows[key]:
             writes[key] = msg
-        thread = rows[thread_key]
-        if withdrawn:
+        if is_withdrawn(msg):
             changed |= redact_receipts(rows, writes, thread_id, thread, linked)
             if thread and thread.get('last_mid') == mid:
                 changed |= not thread.get('last_withdrawn', False)
@@ -257,26 +286,38 @@ def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None)
             if intent and intent.get('thread_id') == thread_id:
                 writes[intent_key] = dict(intent, state='sent', mid=mid, text='')
         if release_dispatch and _dispatch_nonce(dispatch) == release_dispatch:
+            if thread.get('recent_replies'):
+                thread['recent_replies'][-1]['mid'] = mid
             _clear_dispatch(thread)
             changed = True
-        elif not withdrawn and _resolves_unknown(dispatch, msg):
+        elif not withdrawn and _resolves_unknown(dispatch, msg, inserted):
             _clear_dispatch(thread)
             changed = True
         if changed:
             thread['message_version'] = thread.get('message_version', 0) + 1
         # A replay of a delayed receipt must not promote it above the next complaint.
-        if inserted or msg['direction'] == 'inbound' or mid == thread.get('last_mid') or reply_to_inbound is not None:
-            _update_thread(thread, msg, reply_to_inbound)
+        target = reply_to_inbound
+        if msg['direction'] == 'outbound' and target is None:
+            target = _recent_reply_target(thread, msg)
+        if (changed or rows[thread_key] is None or not thread.get('status')
+                or 'last_message' not in thread or not thread.get('last_mid')):
+            _update_thread(thread, msg, target)
         writes[thread_key] = thread
         return writes, (msg, inserted)
 
-    result = store._atomic_multi(list(dict.fromkeys(keys)), merge)
-    if result is None:
-        keys.extend('social-message:' + digest(thread_id, other)
-                    for other in linked_mids(store.get(display_key)))
-        result = store._atomic_multi(list(dict.fromkeys(keys)), merge)
-        if result is None:
-            raise RuntimeError('Instagram receipt links changed during retry')
+    for _ in range(3):
+        if check_pairs:
+            # Range queries run outside the store lock. Every message insertion or
+            # withdrawal advances this version atomically with the message rows.
+            scanned_version = (store.get(thread_key) or {}).get('message_version', 0)
+            original = store.get(key)
+            source = original if original and original.get('id') else row
+            other = ig_history.unpaired_counterpart(store, source)
+        result = store._atomic_multi(keys, merge)
+        if result is not None:
+            break
+    else:
+        raise RuntimeError('Instagram message history changed during withdrawal check')
     msg, inserted = result
     if msg and msg['direction'] == 'inbound' and not withdrawn and record.get('delivery') != 'graph_sync':
         mark_evidence(store, channel, asset, 'last_inbound_ms', msg['timestamp_ms'])
@@ -515,17 +556,22 @@ def reply(thread_id: str, body: Confirm, actor: str = Depends(reviewer), backgro
         if row.get('dispatch'):
             raise HTTPException(409, '会话已更新或有发送待核实，请刷新。')
         claimed_inbound = _inbound_position(row)
-        return dict(row, dispatch=nonce, dispatch_started_at=time.time()), claimed_inbound
+        now = time.time()
+        entry = dict(at_ms=int(now * 1000), inbound_ms=claimed_inbound[0], inbound_mid=claimed_inbound[1],
+                     text_sha=digest(intent['text'].strip()), mid='')
+        recent = row.get('recent_replies', [])[-7:] + [entry]
+        claimed = dict(row, dispatch=nonce, dispatch_started_at=now, recent_replies=recent)
+        return claimed, (claimed_inbound, entry['text_sha'], row.get('last_mid', ''))
 
     def consume(rows):
         old = rows[intent_key]
         if not old or old['state'] != 'ready' or old['expires_at'] <= time.time():
             raise HTTPException(409, '此预览已过期或已提交。')
-        claimed, position = claim(rows[thread_key])
-        return {intent_key: dict(old, state='dispatching'), thread_key: claimed}, position
+        claimed, context = claim(rows[thread_key])
+        return {intent_key: dict(old, state='dispatching'), thread_key: claimed}, context
 
     keys = [intent_key, thread_key]
-    claimed_inbound = store._atomic_multi(keys, consume)
+    claimed_inbound, text_sha, pre_last_mid = store._atomic_multi(keys, consume)
 
     def finish_failure(state):
         def finish(rows):
@@ -537,7 +583,10 @@ def reply(thread_id: str, body: Confirm, actor: str = Depends(reviewer), backgro
                 _clear_dispatch(row)
                 if state == 'unknown':
                     row['dispatch'] = dict(nonce=nonce, state='unknown', at=time.time(),
+                                           text_sha=text_sha, pre_last_mid=pre_last_mid,
                                            inbound_ms=claimed_inbound[0], inbound_mid=claimed_inbound[1])
+                elif row.get('recent_replies'):
+                    row['recent_replies'].pop()
                 writes[thread_key] = row
             return writes, None
         store._atomic_multi(keys, finish)

@@ -196,9 +196,10 @@ class MetaConnection(unittest.TestCase):
         params['hub.verify_token'] = 'incorrect'
         self.assertEqual(self.client.get(ENDPOINT, params=params).status_code, 403)
 
-    def deliver(self, channel='page', asset='page1', peer='visitor', echo=False, signature=True, recipient=None, mid='fixture-mid', stamp=12345):
+    def deliver(self, channel='page', asset='page1', peer='visitor', echo=False, signature=True,
+                recipient=None, mid='fixture-mid', stamp=12345, text='fixture-inbox'):
         event = {'sender': {'id': asset if echo else peer}, 'recipient': {'id': recipient or (peer if echo else asset)},
-                 'message': {'mid': mid, 'is_echo': echo, 'text': 'fixture-inbox'}, 'timestamp': stamp}
+                 'message': {'mid': mid, 'is_echo': echo, 'text': text}, 'timestamp': stamp}
         body = json.dumps({'object': channel, 'entry': [{'id': asset, 'messaging': [event]}]}).encode()
         digest = hmac.digest(self.key, body, 'sha256').hex() if signature else '0' * 64
         return self.client.post(ENDPOINT, content=body, headers={'x-hub-signature-256': 'sha256=' + digest})
@@ -316,13 +317,15 @@ class MetaConnection(unittest.TestCase):
             self.user['id'] = 'operator'
             self.assertEqual(self.client.get(root).status_code, 403)
 
+    reply_time = 1_800_000_000
+
     def start_reply(self):
         self.enterContext(patch.dict(os.environ, META_GRAPH_VERSION='v27.0',
                                      META_PAGE_TOKEN_FILE=os.environ['META_VERIFY_TOKEN_FILE'],
                                      META_FACEBOOK_TEST_PEERS='visitor'))
         self.sender = self.enterContext(patch.object(si, 'graph_send', return_value='T3'))
         self.clock = self.enterContext(patch.object(si, 'time', wraps=time))
-        self.clock.time.return_value = 1_800_000_000
+        self.clock.time.return_value = self.reply_time
         self.t1 = self.clock.time() * 1000 - 2000
         self.assertEqual(self.deliver(mid='T1', stamp=self.t1).status_code, 200)
         self.tid = si.digest('facebook', 'page1', 'visitor')
@@ -366,6 +369,45 @@ class MetaConnection(unittest.TestCase):
                           thread['created_at'], thread['last_timestamp_ms']),
                          ('pending', 'new question', 'T2', t2, t2))
 
+        # The receipt itself is newer than T2, even when replayed without reply_to_inbound.
+        self.assert_reply_echo_preserves_complaint(t2)
+
+    def assert_reply_echo_preserves_complaint(self, t2):
+        stamp = self.clock.time() * 1000 + 2000
+        self.assertEqual(self.deliver(echo=True, mid='T3', stamp=stamp, text='my reply').status_code, 200)
+        receipt = self.db.get('social-message:' + si.digest(self.tid, 'T3'))
+        self.assertEqual(receipt['delivery'], 'primary')
+        thread = self.thread()
+        self.assertEqual((thread['status'], thread['last_message'], thread['last_mid'],
+                          thread['created_at'], thread['last_timestamp_ms']),
+                         ('pending', 'new question', 'T2', t2, t2))
+        self.sender.assert_called_once()
+
+    def test_independent_reply_echo_after_new_complaint_keeps_it_pending(self):
+        token = self.start_reply()
+        sent = self.client.post(self.route + '/reply', json=token)
+        self.assertEqual(sent.json(), {'status': 'sent', 'message_id': 'T3'})
+        self.assertEqual(self.thread()['status'], 'replied')
+        t2 = self.clock.time() * 1000 + 1000
+        self.assertEqual(self.deliver(mid='T2', stamp=t2, text='new question').status_code, 200)
+        self.assertEqual(self.thread()['last_mid'], 'T2')
+        self.assert_reply_echo_preserves_complaint(t2)
+
+    def test_outbound_replay_repairs_partial_thread_summary(self):
+        tid = si.digest('facebook', 'page1', 'visitor')
+        key = 'social-thread:' + tid
+        msg = dict(channel='page', asset_id='page1', peer_id='visitor', direction='outbound',
+                   message_id='out', timestamp_ms=12345, text='my reply', delivery='primary')
+        self.assertIs(si.save_message(self.db, msg), True)
+        complete = self.db.get(key)
+        self.assertEqual((complete['status'], complete['last_message'], complete['last_mid']),
+                         ('replied', 'my reply', 'out'))
+        partial = {k: v for k, v in complete.items() if k not in ('status', 'last_message', 'last_mid')}
+        self.db._atomic(key, lambda _: (partial, None))
+        self.assertEqual(self.db.get(key), partial)
+        self.assertIs(si.save_message(self.db, msg), False)
+        self.assertEqual(self.db.get(key), complete)
+
     def ambiguous_reply(self):
         token = self.start_reply()
         self.sender.side_effect = httpx.ReadTimeout('fixture')
@@ -378,11 +420,21 @@ class MetaConnection(unittest.TestCase):
         return dispatch
 
     def test_unknown_dispatch_echo_cutoff_is_inclusive(self):
+        # A matching outbound already stored before T1 is inside the five-second window.
+        replay = dict(echo=True, mid='replay', stamp=self.reply_time * 1000 - 3000, text='my reply')
+        self.assertEqual(self.deliver(**replay).status_code, 200)
         dispatch = self.ambiguous_reply()
-        cutoff = int(dispatch['at'] * 1000) - 60000
-        self.assertEqual(self.deliver(echo=True, mid='old', stamp=cutoff-1).status_code, 200)
-        self.assertEqual(self.thread()['dispatch'], dispatch)
-        self.assertEqual(self.deliver(echo=True, mid='boundary', stamp=cutoff).status_code, 200)
+        cutoff = int(dispatch['at'] * 1000) - 5000
+        self.assertEqual(dispatch['text_sha'], si.digest('my reply'))
+        self.assertEqual(dispatch['pre_last_mid'], 'T1')
+        self.assertFalse(si._resolves_unknown(dispatch, dict(direction='outbound', id='T1',
+                                                            timestamp_ms=cutoff, text='my reply'), True))
+        for event in (replay, dict(echo=True, mid='different', stamp=cutoff, text='another reply'),
+                      dict(echo=True, mid='old', stamp=cutoff - 1, text='my reply')):
+            with self.subTest(mid=event['mid']):
+                self.assertEqual(self.deliver(**event).status_code, 200)
+                self.assertEqual(self.thread()['dispatch'], dispatch)
+        self.assertEqual(self.deliver(echo=True, mid='boundary', stamp=cutoff, text='my reply').status_code, 200)
         self.assertNotIn('dispatch', self.thread())
         self.sender.assert_called_once()
 
