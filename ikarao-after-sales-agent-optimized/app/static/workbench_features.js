@@ -105,6 +105,15 @@ function captureRecord(kind,field=null){
     storageFailures.delete(kind);noteRecord(r);scheduleRecord(r.key);return true;
   }catch{recordFailure(kind);return false}
 }
+function applyReplyRecordToEditor(view,r){
+  if(!view?.localReply||!r.partialFields||r.partialFields.includes('body'))$('editor').value=r.fields?.body??'';
+  seedHandwrittenSignature=false;
+  for(const k of copyFields){$(k).value=r.fields?.[k]||'';editedCopies.add(k)}
+  renderReplyCopies();
+  if(view?.localReply)view.localEdited=!r.partialFields||r.partialFields.includes('body');
+  if(composerState&&r.files){composerState.uploads=[...r.files];composerState.tracking=r.tracking;renderComposer()}
+  count();noteRecord(r);
+}
 function restoreReply(view){
   const key=resourceKey(journalOwner(),replyResource(view));replyRecord=null;
   if(!key||view.stale||view.disposition?.active)return;
@@ -133,11 +142,8 @@ function restoreReply(view){
       writeRecordData(r);
     }
     replyRecord=r;
-    if(!view.localReply||!r.partialFields||r.partialFields.includes('body'))$('editor').value=r.fields.body;seedHandwrittenSignature=false;
-    for(const k of copyFields){$(k).value=r.fields[k]||'';editedCopies.add(k)}
-    renderReplyCopies();if(view.localReply)view.localEdited=!r.partialFields||r.partialFields.includes('body');
-    if(composerState&&r.files){composerState.uploads=r.files;composerState.tracking=r.tracking;renderComposer()}
-    count();noteRecord(r);scheduleRecord(r.key);
+    applyReplyRecordToEditor(view,r);
+    scheduleRecord(r.key);
   }catch{recordFailure('reply')}
 }
 function restoreWrite(){
@@ -818,6 +824,7 @@ $('opening-use-edited').onclick=async()=>{
     if(expectedEditId&&r.editId!==expectedEditId){
       if(!r.paused){r.paused=true;writeRecordData(r)}
       replyRecord=r;
+      applyReplyRecordToEditor(selected,r);
       notify('另一标签页已有新的本机编辑，请先核对后再恢复。');
       openDraftChoice();
       return;

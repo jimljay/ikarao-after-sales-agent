@@ -439,10 +439,12 @@ async function openDraft(extra={}){
   assert.equal(element('tabB:opening-conflict').open,true);
   assert.equal(element('tabB:opening-edited').textContent,pausedEdit.fields.body);
   const restoreTimer=vm.runInContext('autosaveState().timer',tabB);
-  const replacement={...sharedEdit,editId:'E2',paused:false,fields:{...sharedEdit.fields,body:'Tab A replacement'}};
+  const replacement={...sharedEdit,editId:'E2',paused:false,fields:{...sharedEdit.fields,body:'Tab A replacement',cc:'team@example.com'}};
   context.localStorage.setItem(primaryKey,JSON.stringify(replacement));
   const beforeRestore=calls.length;
   await element('tabB:opening-use-edited').onclick();
+  assert.equal(editorB.value,replacement.fields.body);
+  assert.equal(element('tabB:cc').value,'team@example.com');
   assert.equal(storage.getItem(primaryKey),JSON.stringify({...replacement,paused:true}));
   assert.equal(vm.runInContext('autosaveState().record.editId',tabB),'E2');
   assert.equal(vm.runInContext('autosaveState().timer',tabB),restoreTimer);
@@ -453,6 +455,11 @@ async function openDraft(extra={}){
   assert.equal(element('tabB:opening-conflict').open,true);
   assert.equal(element('tabB:opening-edited').textContent,replacement.fields.body);
   element('tabB:opening-cancel').onclick();
+  editorB.value+=' + Tab B';editorB.oninput();
+  const afterCancel=JSON.parse(storage.getItem(primaryKey));
+  assert.equal(afterCancel.fields.body,'Tab A replacement + Tab B');
+  assert.equal(afterCancel.fields.cc,'team@example.com');
+  assert.equal(afterCancel.paused,true);
   tabB.setTimeout=tabBTimeout;
 
   // 3B P1: fire the actual autosave timer, then freeze the view before the PUT settles.
