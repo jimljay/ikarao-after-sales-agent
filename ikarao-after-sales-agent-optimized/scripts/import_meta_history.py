@@ -22,15 +22,41 @@ FIELDS = 'id,created_time,from{id},to{id},message,attachments{mime_type}'
 
 class HistoricalRecords:
     """Reuse the live model while keeping history out of webhook delivery evidence."""
+    _WRITABLE = ('social-message:', 'social-thread:')
+    _READABLE = _WRITABLE + ('ig-outbound-display:',)
+
     def __init__(self, store):
         self.store = store
+
+    def get(self, key):
+        if not key.startswith(self._READABLE):
+            raise ValueError('Unexpected read category')
+        return self.store.get(key)
 
     def _atomic(self, key, update):
         if key.startswith('social-evidence:'):
             return None
-        if not key.startswith(('social-message:', 'social-thread:')):
+        if not key.startswith(self._WRITABLE):
             raise ValueError('Unexpected write category')
         return self.store._atomic(key, update)
+
+    def _atomic_multi(self, keys, update):
+        keys = list(keys)
+        if all(key.startswith('social-evidence:') for key in keys):
+            return None
+        if not all(key.startswith(self._READABLE) for key in keys):
+            raise ValueError('Unexpected write category')
+
+        def checked_update(rows):
+            # Keep the transaction's lazy lookup for linked Instagram messages.
+            new_map, result = update(rows)
+            if new_map is not None:
+                for key, value in new_map.items():
+                    if value is not None and not key.startswith(self._WRITABLE):
+                        raise ValueError('Unexpected write category')
+            return new_map, result
+
+        return self.store._atomic_multi(keys, checked_update)
 
 
 class GraphFailure(Exception):

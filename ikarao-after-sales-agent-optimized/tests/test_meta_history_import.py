@@ -2,7 +2,6 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
-from unittest.mock import patch
 
 import httpx
 from app.operations import OperationsStore
@@ -45,6 +44,42 @@ class HistoryImport(unittest.TestCase):
                 self.assertEqual(store.get(evidence_key),evidence)
                 self.assertEqual(store._conn.execute('select count(*) from operations where kind=?',
                                                      ('social-messages:'+thread_id,)).fetchone()[0],3)
+
+    def test_history_write_boundaries(self):
+        store = OperationsStore('sqlite', ':memory:')
+        self.addCleanup(store.close)
+        history = HistoricalRecords(store)
+        evidence = 'social-evidence:asset'
+        display = 'ig-outbound-display:thread'
+        message = 'social-message:mid'
+        self.assertIsNone(history._atomic_multi([evidence], lambda _: self.fail('evidence update ran')))
+        with self.assertRaisesRegex(ValueError, 'Unexpected read category'):
+            history.get(evidence)
+        with self.assertRaisesRegex(ValueError, 'Unexpected write category'):
+            history._atomic_multi([message, evidence], lambda _: (None, None))
+        for key in (evidence, display, 'social-preview:intent'):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'Unexpected write category'):
+                history._atomic_multi([message, display], lambda _: ({message: {}, key: {}}, None))
+            self.assertIsNone(store.get(key))
+            self.assertIsNone(store.get(message))
+
+    def test_instagram_history_reads_pairs_and_redacts_linked_receipt(self):
+        store = OperationsStore('sqlite', ':memory:')
+        self.addCleanup(store.close)
+        history = HistoricalRecords(store)
+        thread = digest('instagram', 'brand', 'visitor')
+        display = 'ig-outbound-display:' + thread
+        receipt = 'social-message:' + digest(thread, 'r')
+        pairs = {'pairs': {'echo': {'e': ['r']}, 'receipt': {'r': ['e']}}}
+        store._atomic(display, lambda _: (pairs, None))
+        outbound = dict(channel='instagram', asset_id='brand', peer_id='visitor', direction='outbound')
+        save_message(history, dict(outbound, message_id='r', text='sample', timestamp_ms=1000))
+        self.assertEqual(history.get(receipt)['text'], 'sample')
+        save_message(history, dict(outbound, message_id='e', withdrawn=True))
+        # Index the linked receipt without preloading it in the transaction.
+        linked = history._atomic_multi([display], lambda rows: ({display: None}, rows[receipt]))
+        self.assertTrue(linked['withdrawn'])
+        self.assertEqual(history.get(display), pairs)
 
     def test_pagination_never_follows_foreign_host(self):
         with self.assertRaises(GraphFailure):
