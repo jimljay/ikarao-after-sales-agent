@@ -186,6 +186,7 @@ def _recent_reply_target(thread, msg):
             return entry['inbound_ms'], entry['inbound_mid']
     for entry in reversed(recent):
         distinct_echo = (msg.get('delivery') in ('primary', 'standby', 'graph_sync')
+                         and thread.get('channel') == 'instagram'
                          and msg['id'] != entry.get('mid'))
         if ((not entry.get('mid') or distinct_echo) and entry.get('text_sha') == text_sha
                 and abs(msg['timestamp_ms'] - entry.get('at_ms', 0)) <= 120_000):

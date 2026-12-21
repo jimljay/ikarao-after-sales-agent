@@ -253,6 +253,25 @@ class TestAPI(unittest.TestCase):
                 self.assertEqual(result["draft_reply"], SAFETY_HOLDING_REPLIES["en"])
                 self.assertEqual(result["status_label"], "AI-Escalation")
 
+    def test_runner_preserves_deferred_manual_priority_for_active_fire(self):
+        ctx = dict(thread_id="t1", subject="Speaker", reply_language="en",
+                   turns=[dict(role="customer", id="m-t1", body="My speaker is on fire right now.")])
+        provider = MagicMock(provider_name="fixture", supports_images=False)
+        provider.generate_with_tools = AsyncMock(return_value=LLMGenerationResult(
+            json.dumps(good_result()), "fixture", "fixture", [], []))
+        runner = AfterSalesAgentRunner(self.settings, provider=provider, mail_intake=None)
+        rating = dict(priority_safety="active", priority_source="manual",
+                      business_priority=3, priority_reason="人工核对")
+        with patch("app.mail_priority.local_rating", return_value=rating), \
+                patch("app.learning.retrieve", return_value=([], 0)), \
+                patch("app.agent_runner._cached_order_evidence", return_value={"status": "not_needed", "orders": []}):
+            result = asyncio.run(runner.process_ticket(ctx))
+        plan = result["support_plan"]
+        self.assertEqual(plan["priority_safety"], "active")
+        self.assertTrue(plan["priority_fire"])
+        self.assertEqual((plan["priority"], plan.get("priority_source"), plan["priority_reason"]),
+                         (3, "manual", "人工核对"))
+
     def test_runner_replaces_generated_reply_when_danger_appears_during_generation(self):
         ctx = dict(thread_id="t1", subject="Speaker question", reply_language="en",
                    turns=[dict(role="customer", id="m-t1", body="Which cable should I use?")])

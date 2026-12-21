@@ -393,6 +393,20 @@ class MetaConnection(unittest.TestCase):
         self.assertEqual(self.thread()['last_mid'], 'T2')
         self.assert_reply_echo_preserves_complaint(t2)
 
+    def test_native_facebook_reply_with_identical_text_answers_followup(self):
+        token = self.start_reply()
+        self.sender.return_value = 'R1'
+        sent = self.client.post(self.route + '/reply', json=token)
+        self.assertEqual(sent.json(), {'status': 'sent', 'message_id': 'R1'})
+        t2 = self.reply_time * 1000 + 1000
+        self.assertEqual(self.deliver(mid='T2', stamp=t2, text='new question').status_code, 200)
+        self.assertEqual(self.thread()['status'], 'pending')
+        r2 = t2 + 1000
+        self.assertEqual(self.deliver(echo=True, mid='R2', stamp=r2, text='my reply').status_code, 200)
+        thread = self.thread()
+        self.assertEqual((thread['status'], thread['last_mid'], thread['last_message'], thread['last_timestamp_ms']),
+                         ('replied', 'R2', 'my reply', r2))
+
     def instagram_followup_after_receipt(self):
         self.enterContext(patch.object(si.ig_history, 'after_receipt'))
         token = self.start_reply('instagram', 'ig1')
