@@ -259,7 +259,7 @@ class TestAPI(unittest.TestCase):
         provider = MagicMock(provider_name="fixture", supports_images=False)
         provider.generate_with_tools = AsyncMock(return_value=LLMGenerationResult(
             json.dumps(good_result()), "fixture", "fixture", [], []))
-        runner = AfterSalesAgentRunner(self.settings, provider=provider)
+        runner = AfterSalesAgentRunner(self.settings, provider=provider, mail_intake=AsyncMock(return_value="uncertain"))
         reads = []
 
         def current_rating(path, mailbox, tid, mid):

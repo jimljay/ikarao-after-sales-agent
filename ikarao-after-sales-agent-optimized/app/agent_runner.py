@@ -550,15 +550,17 @@ class AfterSalesAgentRunner:
                 triage = replace(triage, business_risks=[*triage.business_risks, SAFETY_RISK])
             return plan, triage
 
-        rating = await current_rating()
+        rating = None
         ad_decision = 'uncertain'
-        if self.mail_intake and not thread_ctx.get('followup_instruction') and not needs_safety_hold(rating):
-            ad_decision = await self.mail_intake(thread_ctx, self.settings, self.provider)
-            if ad_decision in ('in_progress', 'pure_promotion'):
-                # Classification may have waited for another worker before suppressing the draft.
-                rating = await current_rating()
-                if needs_safety_hold(rating):
-                    ad_decision = 'uncertain'
+        if self.mail_intake and not thread_ctx.get('followup_instruction'):
+            rating = await current_rating()
+            if not needs_safety_hold(rating):
+                ad_decision = await self.mail_intake(thread_ctx, self.settings, self.provider)
+                if ad_decision in ('in_progress', 'pure_promotion'):
+                    # Classification may have waited for another worker before suppressing the draft.
+                    rating = await current_rating()
+                    if needs_safety_hold(rating):
+                        ad_decision = 'uncertain'
         if ad_decision == 'in_progress':
             return dict(processing_error=True, status_label='AI-Escalation', draft_reply='',
                         reason='广告分类仍在处理，请稍后重试。')
@@ -567,6 +569,10 @@ class AfterSalesAgentRunner:
         sop_audit = {k:sop[k] for k in ('version','ids','disposition')}
         if needs_safety_hold(rating):
             plan, triage = promote_safety(plan, triage)
+        elif sop['disposition'] == 'no_reply' and SAFETY_RISK not in triage.business_risks and rating is None:
+            rating = await current_rating()
+            if needs_safety_hold(rating):
+                plan, triage = promote_safety(plan, triage)
         if sop['disposition'] == 'no_reply' and SAFETY_RISK not in triage.business_risks:
             reason = '建议不回复，请人工确认是否仍有待办。原邮件和草稿保持不变。'
             return dict(processing_error=False, draft_reply='', status_label='AI-Escalation',
