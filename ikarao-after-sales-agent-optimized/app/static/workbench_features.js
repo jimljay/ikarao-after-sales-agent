@@ -76,13 +76,14 @@ function captureRecord(kind,field=null){
     const viewRev=v?.revision||'';
     const baseRev=old?.draft?.revision||viewRev;
     const persistedRev=persisted?.draft?.revision||'';
-    const latestRev=persistedRev||(synced?.draftId===(old?.draft?.id||v?.id)?synced?.revision:'')||'';
-    const latestEditId=persisted?.editId||synced?.editId||'';
+    const supersededBySynced=!persisted&&!!synced&&synced.draftId===(old?.draft?.id||v?.id)&&
+      synced.editId!==old?.editId&&!!baseRev&&baseRev!==synced.revision&&
+      Array.isArray(synced.prevRevisions)&&synced.prevRevisions.includes(baseRev);
     const fork=(!!persisted&&persisted.editId!==old?.editId&&(
       persisted.pending||
       (!!persistedRev&&!!baseRev&&persistedRev!==baseRev)||
       (!old&&!!persisted.editId&&(!persistedRev||persistedRev!==viewRev))
-    ))||(!persisted&&!!synced&&latestEditId!==old?.editId&&!!latestRev&&!!baseRev&&latestRev!==baseRev);
+    ))||supersededBySynced;
     const ownCopy=old?.key?.startsWith(key+'/');
     // A new fork inherits only this tab's draft, falling back to the open view below.
     const r=fork&&!ownCopy?
@@ -189,6 +190,12 @@ function journalEligible(r){
      r.key===writeRecord?.key&&(write?.busy||write?.preview)){scheduleRecord(r.key,2000);return false}
   return true;
 }
+function isStaleReplyKey(key){return key===replyRecord?.key&&!!selected?.stale}
+function pauseStaleReply(key){
+  patchRecord(key,{paused:true,retryAt:0});
+  clearTimeout(journalTimers.get(key));
+  updateSend();
+}
 async function syncRecord(key){
   if(activeSync.has(key))return activeSync.get(key);
   const run=async()=>{
@@ -206,11 +213,14 @@ async function syncRecord(key){
           draft_id:r.draft?.id,thread_id:r.resource[0]==='reply'?r.resource[1]:'',message_id:r.resource[0]==='reply'?r.resource[2]:''};
         patchRecord(key,{shadowSlot:slot,shadowAttempt:snapshot});
         const receipt=await call('/review/working-text/'+slot,'PUT',snapshot);
+        const latest=readRecord(key);
+        if(!latest||latest.terminal||latest.paused)return;
+        if(isStaleReplyKey(key)){pauseStaleReply(key);return}
         if(receipt.edit_id!==snapshot.edit_id)throw Error('工作台草稿版本尚未确认。');
         r=patchRecord(key,{shadowEdit:snapshot.edit_id,shadowAttempt:null});
         if(!r)return;
         if(r.editId!==snapshot.edit_id){scheduleRecord(key);return}
-        if(incomplete){noteRecord(patchRecord(key,{message:'已保存到工作台 · 填全邮件后同步到邮箱'}));return}
+        if(incomplete){noteRecord(patchRecord(key,{message:'已保存到工作台，发送前请点击保存草稿或直接预览发送'}));return}
       }
       if(!r.draft){
         let result;
@@ -289,10 +299,14 @@ async function syncRecord(key){
       if(r.shadowSlot&&r.shadowEdit)void call('/review/working-text/'+r.shadowSlot+'?edit='+encodeURIComponent(r.shadowEdit),'DELETE').catch(()=>{});
       const latest=readRecord(key);if(!latest||latest.terminal)return;
       if(kind==='reply'&&v.id&&v.revision){
-        writeSyncedMarker(key,{editId:r.editId,draftId:v.id,revision:v.revision,updated:Date.now(),resource:r.resource});
+        const prevMarker=readSyncedMarker(key);
+        const prevRevisions=prevMarker?.draftId===v.id?[...(prevMarker.prevRevisions||[])]:[];
+        if(r.draft?.revision&&r.draft.revision!==v.revision&&!prevRevisions.includes(r.draft.revision))
+          prevRevisions.push(r.draft.revision);
+        writeSyncedMarker(key,{editId:r.editId,draftId:v.id,revision:v.revision,prevRevisions:prevRevisions.slice(-20),updated:Date.now(),resource:r.resource});
       }
       // A visible-row refresh can freeze this view while the PUT is in flight.
-      if(key===replyRecord?.key&&selected?.stale){updateSend();return}
+      if(isStaleReplyKey(key)){updateSend();return}
       if(latest.paused)return;
       const pending=latest.editId!==r.editId;
       const updated=patchRecord(key,{draft:{id:v.id,revision:v.revision,thread_revision:v.thread_revision},pending,shadowEdit:null,shadowSlot:null,retryAt:0,failures:0,message:''});
@@ -314,6 +328,7 @@ async function syncRecord(key){
     }catch(e){
       const existing=readRecord(key);
       if(!existing||existing.terminal||existing.paused)return;
+      if(isStaleReplyKey(key)){pauseStaleReply(key);return}
       const stop=[401,403,404,409,410].includes(e.status)&&!String(e.message).includes('该资源正在处理中'),invalid=e.status===422||e.status===413;
       if(e.status===422&&r.draft&&!r.shadowAttempt&&r.invalidEdit!==r.editId){
         patchRecord(key,{invalidEdit:r.editId,retryAt:0});scheduleRecord(key,0);return;
@@ -513,6 +528,7 @@ function originalReady(target){
 updateSend=()=>{
   originalUpdateSend();renderDelivery();renderPersonalTail();
   $('editor').readOnly=busy||!!selected?.verifying||!!selected?.stale;
+  if(selected?.stale&&replyRecord&&!replyRecord.paused&&!replyRecord.terminal)clearTimeout(journalTimers.get(replyRecord.key));
   if(mailboxDirectory&&(automation.health?.ai_paused||automation.last_status==='failed'||automation.last_failed>0||automation.enabled&&!automation.ready))renderOperational();
   $('verify-draft').classList.toggle('hidden',!selected?.verificationError);
   $('verify-draft').disabled=busy||!!selected?.verificationBusy;

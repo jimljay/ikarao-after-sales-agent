@@ -2,7 +2,14 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict'),path=require('path');
 const html=fs.readFileSync(path.join(__dirname,'../app/static/workbench.html'),'utf8');
 const features=fs.readFileSync(path.join(__dirname,'../app/static/workbench_features.js'),'utf8');
-const script=html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1].replace('/*__FEATURES__*/',features).replace(/\ninit\(\);/,'\n');
+// Read-only probes for block-scoped autosave state in the synthetic tabs.
+const observedFeatures=features.replace(/}\s*$/, `
+  globalThis.autosaveState=()=>({
+    record:replyRecord,timer:journalTimers.get(replyRecord?.key),
+    scheduled:journalTimers.has(replyRecord?.key),pending:activeSync.get(replyRecord?.key)
+  });
+}`);
+const script=html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1].replace('/*__FEATURES__*/',observedFeatures).replace(/\ninit\(\);/,'\n');
 const elements=new Map();
 function element(id){
   if(!elements.has(id)){
@@ -341,6 +348,39 @@ async function openDraft(extra={}){
   assert.equal(continued.fields.body,editor.value);
   assert.deepEqual(JSON.parse(storage.getItem(forkKey)),conflict);
 
+  // 3B P2-1: rev2 supersedes rev1, but a fresh server rev3 is not stale.
+  assert.deepEqual(receipt.prevRevisions,['rev1']);
+  const newer={id:'newer-draft',thread_id:'newer',revision:'rev3'};
+  tabB.view={...initial,...newer,revision:'rev1'};
+  vm.runInContext('showDraft(view)',tabB);
+  await tick();
+  const mainKey=vm.runInContext('resourceKey(journalOwner(),replyResource())',tabB);
+  storage.setItem(mainKey.replace(journal,marker),JSON.stringify({
+    ...receipt,draftId:newer.id,resource:vm.runInContext('replyResource()',tabB)
+  }));
+  await openDraft(newer);
+  assert.equal(run('selected.revision'),'rev3');
+  assert.equal(run('autosaveState().record'),null);
+  assert.equal(storage.getItem(mainKey),null);
+  // Type in B first so only the marker can cause the fork.
+  assert.equal(vm.runInContext('selected.revision',tabB),'rev1');
+  editorB.value='Stale rev1 edit';editorB.oninput();
+  const staleKey=vm.runInContext('autosaveState().record.key',tabB);
+  assert.ok(staleKey.startsWith(mainKey+'/'));
+  const staleCopy=JSON.parse(storage.getItem(staleKey));
+  assert.equal(staleCopy.paused,true);
+  assert.equal(staleCopy.draft.revision,'rev1');
+  assert.equal(staleCopy.fields.body,editorB.value);
+  assert.equal(storage.getItem(mainKey),null);
+  editor.value='Fresh rev3 edit';editor.oninput();
+  const fresh=JSON.parse(storage.getItem(mainKey));
+  assert.equal(run('autosaveState().record.key'),mainKey);
+  assert.equal(!!fresh.paused,false);
+  assert.equal(fresh.draft.revision,'rev3');
+  assert.equal(fresh.fields.body,editor.value);
+  assert.deepEqual(Object.keys(storage).filter(k=>k.startsWith(mainKey+'/')),[staleKey]);
+  assert.deepEqual(JSON.parse(storage.getItem(staleKey)),staleCopy);
+
   // 3B P1: fire the actual autosave timer, then freeze the view before the PUT settles.
   const originalTimeout=context.setTimeout;
   const timers=[];
@@ -377,6 +417,47 @@ async function openDraft(extra={}){
     assert.equal(timers.length,0,'paused edit must not be rescheduled');
     const committed=JSON.parse(storage.getItem(raceKey.replace(journal,marker)));
     assert.equal(committed?.revision,status===200?'rev2':undefined);
+    context.fetch=previousFetch;
+  }
+  // 3B P1: readOriginal stale + 503, and a late empty-body /working-text/ PUT.
+  for(const empty of [false,true]){
+    const id=empty?'working-text-race':'read-original-race';
+    handler=async url=>url.endsWith('/composer')?{uploads:[],tracking:false}:
+      url==='/review/mailbox/visible'?{items:[{thread_id:id,reply_state:'pending',latest_customer_message_id:'m2'}]}:{};
+    await openDraft({id,thread_id:id,revision:'rev1',latest_customer_message_id:'m1'});
+    let settlePut;
+    context.fetch=(url,options)=>{
+      if(options.method!=='PUT')return previousFetch(url,options);
+      const body=JSON.parse(options.body);
+      assert.equal(url,empty?'/review/working-text/'+run('autosaveState().record.shadowSlot'):'/review/drafts/'+id);
+      assert.equal(body.body,editor.value);
+      return new Promise(resolve=>{
+        settlePut=()=>resolve({ok:empty,status:empty?200:503,json:async()=>empty?
+          {edit_id:body.edit_id}:{detail:'Service unavailable'}});
+      });
+    };
+    editor.value=empty?'':'Edit before readOriginal marked stale';editor.oninput();
+    timers[run('autosaveState().timer')-1]();
+    assert.equal(typeof settlePut,'function');
+    const pending=run('autosaveState().pending');
+    if(empty){
+      await run('syncVisibleRows()');
+      assert.equal(run('autosaveState().record.paused'),true);
+      assert.match(element('save-state').textContent,/对话已有新来信或状态变更/);
+    }else{
+      run('selected.stale=true');
+      assert.ok(!run('autosaveState().record.paused'));
+      assert.ok(!run('readRecord(autosaveState().record.key).paused'));
+    }
+    assert.equal(run('selected.stale'),true);
+    assert.equal(run('autosaveState().scheduled'),false);
+    const hint=element('save-state').textContent;
+    settlePut();await pending;
+    assert.equal(run('autosaveState().record.paused'),true);
+    assert.equal(run('readRecord(autosaveState().record.key).paused'),true);
+    assert.equal(element('save-state').textContent,hint);
+    assert.doesNotMatch(element('save-state').textContent,/待同步，将自动重试/);
+    assert.equal(run('autosaveState().scheduled'),false);
     context.fetch=previousFetch;
   }
   context.setTimeout=originalTimeout;
