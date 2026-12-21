@@ -1,6 +1,6 @@
 """Server-side Zoom Phone media access. Only a workbench-authorized record may call this module."""
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import asyncio
 import base64
 import hashlib
@@ -76,6 +76,59 @@ def _deadline_timer(deadline, close):
         _check_deadline(deadline)
 
 
+def _wait_for_call(remaining, fn, abort, late_close, *, timeout_error):
+    """Bound blocking opens even when closing the transport cannot interrupt DNS."""
+    if remaining <= 0:
+        raise timeout_error
+    deadline = time.monotonic() + remaining
+    done = threading.Event()
+    lock = threading.Lock()
+    abandoned = False
+    outcome = None
+
+    def discard(value):
+        if value is not None and value[1] is None and late_close is not None:
+            with suppress(Exception):
+                late_close(value[0])
+        with suppress(Exception):
+            abort()
+
+    def worker():
+        nonlocal outcome
+        try:
+            value = (fn(), None)
+        except BaseException as exc:
+            value = (None, exc)
+        with lock:
+            if not abandoned:
+                outcome = value
+                done.set()
+                return
+        discard(value)
+
+    threading.Thread(target=worker, daemon=True).start()
+    remaining = deadline - time.monotonic()
+    if done.wait(timeout=max(0.001, remaining)) and time.monotonic() < deadline:
+        result, error = outcome
+        if error is not None:
+            raise error
+        return result
+
+    # The worker may have published between wait() expiring and acquiring the lock.
+    with lock:
+        abandoned = True
+        pending = outcome
+    discard(pending)
+    raise timeout_error
+
+
+def _call_with_deadline(deadline, fn, abort, late_close=None):
+    if deadline is None:
+        return fn()
+    return _wait_for_call(deadline - time.monotonic(), fn, abort, late_close,
+                          timeout_error=HTTPException(504, detail='Zoom 媒体读取超时。'))
+
+
 def request(transport, method, url, headers, body=b'', *, deadline=None, on_timeout=None):
     # Low-level transport avoids HTTP client logs of signed media URLs.
     remaining = 12.0
@@ -83,19 +136,21 @@ def request(transport, method, url, headers, body=b'', *, deadline=None, on_time
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise HTTPException(504, detail='Zoom 媒体读取超时。')
-    timeout = httpx.Timeout(min(12.0, remaining), connect=min(5.0, remaining))
+    timeout = httpx.Timeout(min(12.0, remaining), connect=min(5.0, remaining),
+                            write=min(12.0, remaining), pool=remaining)
     req = httpx.Request(method, url, headers=headers, content=body,
                         extensions={'timeout': timeout.as_dict()})
-    response = None
-    try:
-        with _deadline_timer(deadline, on_timeout or transport.close):
-            response = transport.handle_request(req)
-        return response
-    except HTTPException:
-        # Headers may have arrived just after the transport was closed.
-        if response is not None:
+
+    def late_close(response):
+        try:
             response.close()
-        raise
+        finally:
+            # get_media's cleanup is one-shot. A late connection needs another close.
+            if on_timeout is not None:
+                transport.close()
+
+    return _call_with_deadline(deadline, lambda: transport.handle_request(req),
+                               on_timeout or transport.close, late_close)
 
 
 def _check_deadline(deadline):

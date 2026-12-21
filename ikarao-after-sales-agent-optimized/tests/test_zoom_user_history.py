@@ -5,7 +5,7 @@ import time
 import unittest
 from pathlib import Path
 from datetime import datetime,timezone
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 import httpx
 from app.operations import OperationsStore
 from app import zoom_phone
@@ -248,6 +248,132 @@ class UserHistoryTests(unittest.TestCase):
                 _read_json_stream(client, 'GET', 'https://example.test/', maximum=2, deadline_seconds=0.1)
             self.assertLess(time.monotonic() - start, 1)
             self.assertTrue(transport_closed.wait(1))
+
+    def test_history_open_deadline_exits_late_stream_and_preserves_snapshot(self):
+        from functools import partial
+        from scripts import sync_zoom_user_history as worker
+
+        h.reconcile(lambda *a: dict(call_elements=[self.row(0)]), self.store, self.target, self.now)
+        saved = self.store.get(h.key(self.target))
+        entered = threading.Event()
+        release = threading.Event()
+        cleaned = threading.Event()
+        client = MagicMock()
+        cm = client.stream.return_value
+        late = stream_response(403, {})
+
+        def stalled():
+            entered.set()
+            release.wait(2)
+            return late
+
+        def close():
+            if late.is_closed:
+                cleaned.set()
+
+        cm.__enter__.side_effect = stalled
+        cm.__exit__.side_effect = lambda *args: late.close()
+        client._transport.close.side_effect = close
+        read = partial(worker._read_json_stream, deadline_seconds=0.1)
+        with patch.dict('os.environ', ZOOM_PHONE_EXTENSION='802'), patch.object(worker, '_read_json_stream', read):
+            start = time.monotonic()
+            try:
+                with self.assertRaisesRegex(TimeoutError, 'Zoom response deadline exceeded'):
+                    worker.read_once(client, self.store, self.target, 'synthetic', 'owner802', self.now + 120)
+                elapsed = time.monotonic() - start
+                self.assertGreaterEqual(elapsed, 0.09)
+                self.assertLess(elapsed, 1)
+                self.assertTrue(entered.is_set())
+                client._transport.close.assert_called()
+                cm.__exit__.assert_not_called()
+                self.assertEqual(self.store.get(h.key(self.target)), saved)
+            finally:
+                release.set()
+            self.assertTrue(cleaned.wait(1))
+            cm.__exit__.assert_called_once_with(None, None, None)
+            self.assertTrue(late.is_closed)
+            self.assertEqual(self.store.get(h.key(self.target)), saved)
+
+    def test_host_oauth_fixed_length_eof_closes_socket(self):
+        import socket
+        from http.client import HTTPResponse
+        from scripts.sync_history_host import _read_limited_json
+
+        client, server = socket.socketpair()
+        with client, server:
+            server.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}')
+            with HTTPResponse(client) as response:
+                response.begin()
+                client.close()  # urllib leaves the response file as the last socket owner.
+                self.assertEqual(_read_limited_json(response), {})
+                self.assertTrue(response.isclosed())
+                self.assertEqual(client.fileno(), -1)
+
+    def test_host_oauth_checks_all_encoding_headers(self):
+        from http.client import HTTPMessage
+        from io import BytesIO
+        from scripts.sync_history_host import _read_limited_json
+
+        with BytesIO(b'{}') as response:
+            response.headers = HTTPMessage()
+            response.headers['Content-Encoding'] = 'identity'
+            response.headers['Content-Encoding'] = 'gzip'
+            with self.assertRaisesRegex(ValueError, 'unexpected content encoding'):
+                _read_limited_json(response)
+            self.assertEqual(response.tell(), 0)
+
+    def host_refresh(self):
+        from itertools import cycle
+        from scripts import sync_history_host as host
+
+        grant = json.dumps(dict(scope=h.SCOPE, confidential=True, owner='owner802',
+                                client_id='fixture', refresh_token='fixture'))
+        directory = self.enterContext(patch.object(host, 'DIR'))
+        directory.__truediv__.return_value.read_text.side_effect = cycle([grant, 'synthetic'])
+        opener = self.enterContext(patch.object(host, 'build_opener')).return_value
+        sync = self.enterContext(patch.object(host, 'sync'))
+        save = self.enterContext(patch.object(host, 'save'))
+        return host, opener, sync, save
+
+    def test_host_open_deadline_closes_late_response(self):
+        from io import BytesIO
+
+        host, opener, sync, save = self.host_refresh()
+        release = threading.Event()
+        closed = threading.Event()
+        response = BytesIO(b'{}')
+        self.enterContext(patch.object(response, 'close', side_effect=closed.set))
+
+        def stalled_open(req, timeout):
+            release.wait(2)
+            return response
+
+        opener.open.side_effect = stalled_open
+        with patch.object(host, 'OAUTH_DEADLINE', 0.1):
+            start = time.monotonic()
+            try:
+                with self.assertRaisesRegex(TimeoutError, 'OAuth response deadline exceeded'):
+                    host.run()
+                self.assertLess(time.monotonic() - start, 1)
+                opener.open.assert_called_once()
+            finally:
+                release.set()
+        self.assertTrue(closed.wait(1))
+        sync.assert_not_called()
+        save.assert_not_called()
+
+    def test_host_open_propagates_grant_denial_and_clears_snapshot(self):
+        host, opener, sync, save = self.host_refresh()
+        for code in (400, 401, 403):
+            with self.subTest(code=code):
+                error = host.HTTPError('https://example.test/', code, 'denied', {}, None)
+                opener.open.side_effect = error
+                with self.assertRaises(host.HTTPError) as caught:
+                    host.run()
+                self.assertIs(caught.exception, error)
+                sync.assert_called_once_with('owner802', '')
+                save.assert_not_called()
+                sync.reset_mock()
 
     def test_host_oauth_size_limit(self):
         from io import BytesIO

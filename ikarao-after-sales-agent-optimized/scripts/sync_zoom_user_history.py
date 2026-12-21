@@ -1,6 +1,6 @@
 """Run in a single-writer timer with a provisioned user-grant directory."""
 import base64
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 import fcntl
 import hmac
 import json
@@ -21,38 +21,87 @@ HISTORY_PAGE_MAX_BYTES = 2 * 1024 * 1024
 REQUEST_DEADLINE = 20.0
 
 
+def _close_transport(client):
+    with suppress(Exception):
+        transport = getattr(client, '_transport', None)
+        if transport is not None:
+            transport.close()
+
+
+def _open_stream(client, method, url, kwargs, deadline):
+    """Bound stream entry even when transport.close() cannot interrupt DNS."""
+    done = threading.Event()
+    lock = threading.Lock()
+    abandoned = False
+    outcome = None
+
+    def discard(result):
+        if result is not None and not isinstance(result, BaseException):
+            with suppress(Exception):
+                result[0].__exit__(None, None, None)
+        _close_transport(client)
+
+    def worker():
+        nonlocal outcome
+        try:
+            cm = client.stream(method, url, **kwargs)
+            result = (cm, cm.__enter__())
+        except BaseException as exc:
+            result = exc
+        with lock:
+            if not abandoned:
+                outcome = result
+                done.set()
+                return
+        discard(result)
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError('Zoom response deadline exceeded')
+    if 'timeout' not in kwargs:
+        kwargs['timeout'] = httpx.Timeout(min(15.0, remaining), pool=remaining)
+    threading.Thread(target=worker, daemon=True).start()
+    remaining = deadline - time.monotonic()
+    if remaining > 0 and done.wait(remaining) and time.monotonic() < deadline:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    # Take ownership of any result published between wait expiry and the lock.
+    with lock:
+        abandoned = True
+        pending = outcome
+    discard(pending)
+    raise TimeoutError('Zoom response deadline exceeded')
+
+
 def _read_json_stream(client, method, url, *, maximum, deadline_seconds=REQUEST_DEADLINE,
                       on_status=None, **kwargs):
     headers = httpx.Headers(kwargs.get('headers'))
     headers['Accept-Encoding'] = 'identity'
     kwargs['headers'] = headers
     deadline = time.monotonic() + deadline_seconds
-    if 'timeout' not in kwargs:
-        remaining = deadline - time.monotonic()
-        if remaining < 0:
-            raise TimeoutError('Zoom response deadline exceeded')
-        kwargs['timeout'] = httpx.Timeout(min(15.0, max(0.05, remaining)))
-
     timed_out = threading.Event()
-    response = None
 
     def on_timeout():
         timed_out.set()
-        for resource in (response, getattr(client, '_transport', None)):
-            if resource is not None:
-                with suppress(Exception):
-                    resource.close()
+        with suppress(Exception):
+            response.close()
+        _close_transport(client)
 
     def check_deadline():
-        if timed_out.is_set() or time.monotonic() > deadline:
+        if timed_out.is_set() or time.monotonic() >= deadline:
             raise TimeoutError('Zoom response deadline exceeded')
 
     body = bytearray()
-    timer = threading.Timer(max(0.001, deadline_seconds), on_timeout)
-    timer.daemon = True
-    timer.start()
+    timer = None
     try:
-        with client.stream(method, url, **kwargs) as response:
+        with ExitStack() as stack:
+            cm, response = _open_stream(client, method, url, kwargs, deadline)
+            stack.push(cm)
+            timer = threading.Timer(deadline - time.monotonic(), on_timeout)
+            timer.daemon = True
+            timer.start()
             check_deadline()
             if on_status:
                 on_status(response.status_code)
@@ -71,7 +120,8 @@ def _read_json_stream(client, method, url, *, maximum, deadline_seconds=REQUEST_
             raise TimeoutError('Zoom response deadline exceeded') from exc
         raise
     finally:
-        timer.cancel()
+        if timer is not None:
+            timer.cancel()
     return json.loads(body.decode('utf-8'))
 
 

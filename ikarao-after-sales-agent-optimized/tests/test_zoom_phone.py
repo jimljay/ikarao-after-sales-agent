@@ -89,6 +89,22 @@ class ZoomPhoneEvents(unittest.TestCase):
                                            date_time='2026-12-15T00:00:00Z').status_code, 204)
         self.assertEqual(len(self.rows()), 1)
 
+    def test_denied_webhook_does_not_create_unknown_recording(self):
+        owner = {'type': 'user', 'id': 'target', 'has_access_permission': False}
+        self.assertEqual(self.notification(owner=owner).status_code, 204)
+        self.assertEqual(self.rows(), [])
+
+    def test_denied_webhook_restricts_existing_recording_despite_call_id_conflict(self):
+        owner = {'type': 'user', 'id': 'target', 'has_access_permission': True}
+        self.assertEqual(self.notification(owner=owner).status_code, 204)
+        original, = self.rows()
+        self.assertFalse(original.get('restricted'))
+        for _ in range(2):
+            response = self.notification('phone.recording_transcript_completed', call_id='other',
+                                         owner=dict(owner, has_access_permission=False))
+            self.assertEqual(response.status_code, 204)
+            self.assertEqual(self.rows(), [{**original, 'restricted': True}])
+
     def test_soft_deleted_webhook_only_restricts_existing_record(self):
         owner = {'type': 'user', 'id': 'target', 'extension_number': 802, 'has_access_permission': True}
         self.assertEqual(self.notification(owner=owner, soft_deleted=True).status_code, 204)
@@ -217,6 +233,68 @@ class ZoomPhoneEvents(unittest.TestCase):
             fallback.join()
             if lock.locked():
                 lock.release()
+
+    def test_stalled_oauth_and_audio_open_release_locks_before_late_response(self):
+        self.configure_oauth()
+        self.enterContext(patch.object(media, 'AUDIO_SETUP_DEADLINE', 0.1))
+        slots = self.enterContext(patch.object(media, '_audio_slots', threading.BoundedSemaphore(1)))
+        for method in ('POST', 'GET'):
+            with self.subTest(method=method), patch.object(httpx, 'HTTPTransport') as factory:
+                entered = threading.Event()
+                release = threading.Event()
+                cleaned = threading.Event()
+                late = httpx.Response(200, stream=httpx.ByteStream(b'unread'))
+                transport = factory.return_value
+
+                def stalled(request):
+                    if request.method != method:
+                        data = dict(access_token='synthetic', scope=' '.join(media.SCOPE), expires_in=3600)
+                        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(data).encode()))
+                    entered.set()
+                    release.wait(2)
+                    return late
+
+                def close():
+                    if late.is_closed:
+                        cleaned.set()
+
+                transport.handle_request.side_effect = stalled
+                transport.close.side_effect = close
+                start = time.monotonic()
+                try:
+                    with self.assertRaises(HTTPException) as error:
+                        media.get_media({'audio_file': 'file'}, 'audio')
+                    elapsed = time.monotonic() - start
+                    self.assertEqual((error.exception.status_code, error.exception.detail),
+                                     (504, 'Zoom 媒体读取超时。'))
+                    self.assertGreaterEqual(elapsed, 0.09)
+                    self.assertLess(elapsed, 1)
+                    self.assertTrue(entered.is_set())
+                    transport.close.assert_called()
+                    self.assertFalse(media._token_lock.locked())
+                    self.assertTrue(slots.acquire(blocking=False))
+                    slots.release()
+                    self.assertFalse(late.is_closed)
+                finally:
+                    release.set()
+                self.assertTrue(cleaned.wait(1))
+                self.assertTrue(late.is_closed)
+                self.assertFalse(late.is_stream_consumed)
+
+    def test_request_timeout_budget_and_original_errors(self):
+        with patch.object(media, 'time') as clock, patch.object(httpx, 'HTTPTransport') as factory:
+            clock.monotonic.return_value = 100.0
+            transport = factory.return_value
+            for failure in (HTTPException(403), httpx.ConnectError('failed')):
+                with self.subTest(failure=type(failure)):
+                    transport.handle_request.side_effect = failure
+                    with self.assertRaises(type(failure)) as error:
+                        media.request(transport, 'GET', 'https://example.test/', {}, deadline=120.0)
+                    self.assertIs(error.exception, failure)
+                    request, = transport.handle_request.call_args.args
+                    self.assertEqual(request.extensions['timeout'],
+                                     dict(read=12.0, connect=5.0, write=12.0, pool=20.0))
+            transport.close.assert_not_called()
 
     def test_media_uses_fresh_target_and_zoom_only(self):
         import httpx

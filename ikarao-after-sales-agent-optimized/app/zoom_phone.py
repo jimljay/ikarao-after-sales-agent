@@ -76,7 +76,7 @@ def recording_eligible(item, owner_type, owner_id, extension, cutoff, *, end=Non
     return started is not None and started >= cutoff and (end is None or started <= end)
 
 
-def store_events(account, owner_type, owner_id, field, recordings, cutoff):
+def store_events(account, owner_type, owner_id, field, recordings, cutoff, *, allow_create_restricted=False):
     from app.main import base_operations
     extension = os.environ.get('ZOOM_PHONE_EXTENSION', '')
 
@@ -106,7 +106,8 @@ def store_events(account, owner_type, owner_id, field, recordings, cutoff):
         if not isinstance(recording_id, str) or not recording_id or (call_id is not None and not isinstance(call_id, str)):
             raise HTTPException(400)
         key = recording_key(recording_id)
-        if item.get('soft_deleted') is True:
+        if item.get('soft_deleted') is True or (
+                owner.get('has_access_permission') is False and not allow_create_restricted):
             base_operations()._atomic(key, restrict)
             continue
 

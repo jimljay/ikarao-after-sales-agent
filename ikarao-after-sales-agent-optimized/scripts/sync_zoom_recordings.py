@@ -137,7 +137,7 @@ def reconcile(get, store, target, start, end, check_details, new_from):
             if media_id(row.get(url), kind):
                 fields.append(field)
         for field in fields or ['recording_listed']:
-            store_events(*target, field, [item], start)
+            store_events(*target, field, [item], start, allow_create_restricted=True)
         current = store.get(key)
         counts['new' if previous is None else 'changed' if current != previous else 'matched'] += 1
         if current.get('restricted'):
