@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -18,6 +19,8 @@ from app.instagram_content import label as content_label
 from app.instagram_contacts import valid_username
 from app.meta_messaging import ASSETS, secret
 from app.review_routes import access, require_send
+
+log = logging.getLogger(__name__)
 
 CHANNELS = {'page': 'facebook', 'instagram': 'instagram'}
 DAY_MS = 86_400_000
@@ -89,7 +92,102 @@ def thread_kind(channel, asset):
     return f'social-thread:{channel}:{asset}'
 
 
-def save_message(store, record):
+def redacted_message(row):
+    return dict(row, withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[], content_types=[])
+
+
+def is_withdrawn(row):
+    return bool(row and (row.get('withdrawn') or row.get('kind') == 'social-withdrawal'))
+
+
+def redact_receipts(rows, writes, thread_id, thread, receipts):
+    """Apply linked withdrawals without advancing the thread's timeline."""
+    changed = False
+    for mid in receipts:
+        key = 'social-message:' + digest(thread_id, mid)
+        linked = rows[key]
+        if not linked:
+            writes[key] = {'kind': 'social-withdrawal'}
+        elif linked['kind'] != 'social-withdrawal':
+            redacted = redacted_message(linked)
+            if redacted != linked:
+                writes[key] = redacted
+                changed = True
+    if thread and thread.get('last_mid') in receipts:
+        changed |= not thread.get('last_withdrawn') or thread.get('last_message') != WITHDRAWN_TEXT
+        thread.update(last_message=WITHDRAWN_TEXT, last_withdrawn=True)
+    return changed
+
+
+def _merge_message(old, row, withdrawn, channel):
+    """Keep the first copy, including a withdrawal that preceded the original."""
+    if not old or old['kind'] == 'social-withdrawal':
+        if withdrawn:
+            return {'kind': 'social-withdrawal'}, False, False
+        return redacted_message(row) if old else row, True, True
+    if withdrawn or old.get('withdrawn'):
+        return redacted_message(old), False, not old.get('withdrawn')
+
+    enriched = (not old.get('text') and not old.get('attachment_types')
+                and old.get('content_types') in (None, [], ['unknown'])
+                and row.get('content_types') not in (None, [], ['unknown']))
+    if enriched:
+        old = dict(old, content_types=row['content_types'])
+    received = row.get('delivery')
+    if received in ('primary', 'standby') and (
+        old.get('delivery') == 'graph_sync' or (channel == 'facebook' and not old.get('delivery'))
+        or (received == 'primary' and old.get('delivery') == 'standby')
+    ):
+        old = dict(old, delivery=received)
+    return old, False, enriched
+
+
+def _inbound_position(thread):
+    return int(thread.get('last_inbound_ms') or 0), str(thread.get('last_inbound_mid') or '')
+
+
+def _dispatch_nonce(dispatch):
+    return dispatch.get('nonce') if isinstance(dispatch, dict) else dispatch
+
+
+def _clear_dispatch(thread):
+    thread.pop('dispatch', None)
+    thread.pop('dispatch_started_at', None)
+
+
+def _resolves_unknown(dispatch, msg):
+    if not isinstance(dispatch, dict) or dispatch.get('state') != 'unknown':
+        return False
+    if msg['direction'] == 'outbound':
+        return msg['timestamp_ms'] >= int(dispatch.get('at', 0) * 1000) - 60000
+    claimed = int(dispatch.get('inbound_ms') or 0), str(dispatch.get('inbound_mid') or '')
+    return (msg['timestamp_ms'], msg['id']) > claimed
+
+
+def _update_thread(thread, msg, reply_to_inbound):
+    stamp, mid = msg['timestamp_ms'], msg['id']
+    inbound = msg['direction'] == 'inbound'
+    if inbound:
+        last = _inbound_position(thread)
+        if (stamp, mid) > last:
+            thread.update(last_inbound_ms=stamp, last_inbound_mid=mid)
+            if msg.get('delivery') != 'graph_sync':
+                thread['standby_only'] = msg.get('delivery') == 'standby'
+        elif (stamp, mid) == last and msg.get('delivery') in ('primary', 'standby'):
+            thread['standby_only'] = msg['delivery'] == 'standby'
+    else:
+        thread['last_outbound_ms'] = max(thread.get('last_outbound_ms', 0), stamp)
+        if reply_to_inbound is not None and _inbound_position(thread) > reply_to_inbound:
+            thread['status'] = 'pending'
+            return
+    if (stamp, mid) >= (thread.get('created_at', -1), thread.get('last_mid', '')):
+        preview = msg['text'] or content_label(msg.get('content_types', [])) or ('[附件]' if msg['attachment_types'] else '')
+        thread.update(last_withdrawn=bool(msg.get('withdrawn')), last_timestamp_ms=stamp,
+                      created_at=stamp, last_mid=mid, last_message=preview,
+                      status='pending' if inbound else 'replied')
+
+
+def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None):
     channel, asset, peer = CHANNELS[record['channel']], record['asset_id'], record['peer_id']
     thread_id = digest(channel, asset, peer)
     mid = record['message_id']
@@ -104,67 +202,84 @@ def save_message(store, record):
         types = record.get('content_types') or []
         if types or (not row['text'] and not row['attachment_types']):
             row['content_types'] = types or ['unknown']
-    # A webhook retry repairs a partially applied write, retaining the first copy.
     withdrawn = channel == 'instagram' and record.get('withdrawn') is True
+    thread_key = 'social-thread:' + thread_id
+    display_key = 'ig-outbound-display:' + thread_id
+    keys = [key, thread_key]
+    if release_dispatch:
+        keys.append('social-preview:' + release_dispatch)
+    check_pairs = channel == 'instagram' and (withdrawn or row['direction'] == 'outbound')
 
-    def merge_message(old):
-        if withdrawn and (not old or old['kind'] == 'social-withdrawal'):
-            # The original may arrive later via webhook replay or history sync.
-            return {'kind': 'social-withdrawal'}, (None, False, False)
-        if old and old['kind'] != 'social-withdrawal':
-            if withdrawn and not old.get('withdrawn'):
-                redacted = dict(old, withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[], content_types=[])
-                return redacted, (redacted, False, True)
-            enriched = (not old.get('withdrawn') and not old.get('text') and not old.get('attachment_types')
-                        and old.get('content_types') in (None, [], ['unknown'])
-                        and row.get('content_types') not in (None, [], ['unknown']))
-            if enriched:
-                old = dict(old, content_types=row['content_types'])
-            received = row.get('delivery')
-            if not withdrawn and received in ('primary', 'standby') and (
-                old.get('delivery') == 'graph_sync' or (channel == 'facebook' and not old.get('delivery'))
-                or (received == 'primary' and old.get('delivery') == 'standby')
-            ):
-                updated = dict(old, delivery=received)
-                return updated, (updated, False, enriched)
-            return old if enriched else None, (old, False, enriched)
-        if old:
-            row.update(withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[], content_types=[])
-        return row, (row, True, True)
+    def linked_mids(display):
+        pairs = (display or {}).get('pairs', {})
+        return pairs.get('echo' if withdrawn else 'receipt', {}).get(mid, [])
 
-    msg, inserted, changed = store._atomic(key, merge_message)
-    if msg is None:
-        return
-    inbound = msg['direction'] == 'inbound'
-    stamp = msg['timestamp_ms']
+    if check_pairs:
+        keys.append(display_key)
+        keys.extend('social-message:' + digest(thread_id, other)
+                    for other in linked_mids(store.get(display_key)))
 
-    def merge(old):
-        thread = old or dict(id=thread_id, kind=thread_kind(channel, asset), channel=channel,
-                             asset_id=asset, peer_id=peer, last_inbound_ms=0)
+    def merge(rows):
+        linked = linked_mids(rows[display_key]) if check_pairs else []
+        linked_keys = ['social-message:' + digest(thread_id, other) for other in linked]
+        if any(k not in rows for k in linked_keys):
+            # Reconciliation added a pair since the pre-read. Retry before writing anything.
+            return None, None
+        msg, inserted, changed = _merge_message(rows[key], row, withdrawn, channel)
+        if not withdrawn and any(is_withdrawn(rows[k]) for k in linked_keys):
+            redacted = redacted_message(msg)
+            changed |= redacted != msg
+            msg = redacted
+        writes = {}
+        if msg != rows[key]:
+            writes[key] = msg
+        thread = rows[thread_key]
+        if withdrawn:
+            changed |= redact_receipts(rows, writes, thread_id, thread, linked)
+            if thread and thread.get('last_mid') == mid:
+                changed |= not thread.get('last_withdrawn', False)
+                thread.update(last_message=WITHDRAWN_TEXT, last_withdrawn=True)
+
+        if msg['kind'] == 'social-withdrawal':
+            # An unsend alone must not create a conversation or advance its clock.
+            if thread and changed:
+                thread['message_version'] = thread.get('message_version', 0) + 1
+                writes[thread_key] = thread
+            return writes, (None, None)
+
+        thread = thread or dict(id=thread_id, kind=thread_kind(channel, asset), channel=channel,
+                                asset_id=asset, peer_id=peer, last_inbound_ms=0)
+        dispatch = thread.get('dispatch')
+        if release_dispatch:
+            # Commit the idempotent receipt before any follow-up evidence writes.
+            intent_key = 'social-preview:' + release_dispatch
+            intent = rows[intent_key]
+            if intent and intent.get('thread_id') == thread_id:
+                writes[intent_key] = dict(intent, state='sent', mid=mid, text='')
+        if release_dispatch and _dispatch_nonce(dispatch) == release_dispatch:
+            _clear_dispatch(thread)
+            changed = True
+        elif not withdrawn and _resolves_unknown(dispatch, msg):
+            _clear_dispatch(thread)
+            changed = True
         if changed:
             thread['message_version'] = thread.get('message_version', 0) + 1
-        if inbound and (channel == 'instagram' or msg.get('delivery') in ('primary','standby','graph_sync')):
-            last = (thread['last_inbound_ms'], thread.get('last_inbound_mid', ''))
-            if (stamp, mid) > last:
-                thread['last_inbound_mid'] = mid
-                if msg.get('delivery') != 'graph_sync':
-                    thread['standby_only'] = msg.get('delivery') == 'standby'
-            elif (stamp, mid) == last and msg.get('delivery') in ('primary', 'standby'):
-                thread['standby_only'] = msg['delivery'] == 'standby'
-        if inbound:
-            thread['last_inbound_ms'] = max(thread['last_inbound_ms'], stamp)
-        if (stamp, mid) >= (thread.get('created_at', -1), thread.get('last_mid', '')):
-            # An original write may reach this transaction after its withdrawal.
-            if mid == thread.get('last_mid') and thread.get('last_withdrawn'):
-                return thread, None
-            thread.update(last_withdrawn=bool(msg.get('withdrawn')), last_timestamp_ms=stamp, created_at=stamp, last_mid=mid,
-                          last_message=msg['text'] or content_label(msg.get('content_types', [])) or ('[附件]' if msg['attachment_types'] else ''),
-                          status='pending' if inbound else 'replied')
-        return thread, None
+        # A replay of a delayed receipt must not promote it above the next complaint.
+        if inserted or msg['direction'] == 'inbound' or mid == thread.get('last_mid') or reply_to_inbound is not None:
+            _update_thread(thread, msg, reply_to_inbound)
+        writes[thread_key] = thread
+        return writes, (msg, inserted)
 
-    store._atomic('social-thread:' + thread_id, merge)
-    if inbound and not withdrawn and record.get('delivery') != 'graph_sync':
-        mark_evidence(store, channel, asset, 'last_inbound_ms', stamp)
+    result = store._atomic_multi(list(dict.fromkeys(keys)), merge)
+    if result is None:
+        keys.extend('social-message:' + digest(thread_id, other)
+                    for other in linked_mids(store.get(display_key)))
+        result = store._atomic_multi(list(dict.fromkeys(keys)), merge)
+        if result is None:
+            raise RuntimeError('Instagram receipt links changed during retry')
+    msg, inserted = result
+    if msg and msg['direction'] == 'inbound' and not withdrawn and record.get('delivery') != 'graph_sync':
+        mark_evidence(store, channel, asset, 'last_inbound_ms', msg['timestamp_ms'])
     if inserted and channel == 'facebook':
         facebook_changed()
     return inserted
@@ -399,37 +514,104 @@ def reply(thread_id: str, body: Confirm, actor: str = Depends(reviewer), backgro
         check_reply_state(row)
         if row.get('dispatch'):
             raise HTTPException(409, '会话已更新或有发送待核实，请刷新。')
-        return dict(row, dispatch=nonce), None
+        claimed_inbound = _inbound_position(row)
+        return dict(row, dispatch=nonce, dispatch_started_at=time.time()), claimed_inbound
 
-    def consume(old):
-        if old['state'] != 'ready' or old['expires_at'] <= time.time():
+    def consume(rows):
+        old = rows[intent_key]
+        if not old or old['state'] != 'ready' or old['expires_at'] <= time.time():
             raise HTTPException(409, '此预览已过期或已提交。')
-        return dict(old, state='dispatching'), None
+        claimed, position = claim(rows[thread_key])
+        return {intent_key: dict(old, state='dispatching'), thread_key: claimed}, position
 
-    store._atomic(intent_key, consume)
-    store._atomic(thread_key, claim)
-    def release(row):
-        if row.get('dispatch') != nonce:
-            return None, None
-        row.pop('dispatch')
-        return row, None
+    keys = [intent_key, thread_key]
+    claimed_inbound = store._atomic_multi(keys, consume)
+
+    def finish_failure(state):
+        def finish(rows):
+            old, row = rows[intent_key], rows[thread_key]
+            writes = {}
+            if old and old.get('state') == 'dispatching':
+                writes[intent_key] = dict(old, state=state, text='')
+            if row and _dispatch_nonce(row.get('dispatch')) == nonce:
+                _clear_dispatch(row)
+                if state == 'unknown':
+                    row['dispatch'] = dict(nonce=nonce, state='unknown', at=time.time(),
+                                           inbound_ms=claimed_inbound[0], inbound_mid=claimed_inbound[1])
+                writes[thread_key] = row
+            return writes, None
+        store._atomic_multi(keys, finish)
 
     try:
         mid = graph_send(thread, intent['text'])
     except HTTPException:
-        store._atomic(intent_key, lambda old: (dict(old, state='rejected', text=''), None))
-        store._atomic(thread_key, release)
+        finish_failure('rejected')
         raise
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        finish_failure('unknown')
         raise HTTPException(502, '发送结果待核实，请勿重复发送。') from None
+    except Exception:
+        finish_failure('unknown')
+        raise
+
     stamp = int(time.time() * 1000)
     obj = 'page' if thread['channel'] == 'facebook' else 'instagram'
-    save_message(store, dict(channel=obj, asset_id=thread['asset_id'], peer_id=thread['peer_id'],
-                             direction='outbound', message_id=mid, text=intent['text'], timestamp_ms=stamp))
-    mark_evidence(store, thread['channel'], thread['asset_id'], 'last_reply_ms', stamp)
-    store._atomic(intent_key, lambda old: (dict(old, state='sent', mid=mid, text=''), None))
-    store._atomic(thread_key, release)
+    try:
+        save_message(store, dict(channel=obj, asset_id=thread['asset_id'], peer_id=thread['peer_id'],
+                                 direction='outbound', message_id=mid, text=intent['text'], timestamp_ms=stamp),
+                     reply_to_inbound=claimed_inbound, release_dispatch=nonce)
+    except Exception:
+        finish_failure('unknown')
+        raise HTTPException(502, '发送结果待核实，请勿重复发送。') from None
+    try:
+        mark_evidence(store, thread['channel'], thread['asset_id'], 'last_reply_ms', stamp)
+    except Exception:
+        # The receipt and lock release are durable. Do not invite another send.
+        log.warning('Social reply evidence update failed thread_id=%s', thread_id)
     if obj=='instagram' and background_tasks is not None:
         from app.instagram_outbound_history import after_receipt
         background_tasks.add_task(after_receipt,thread_id)
     return dict(status='sent', message_id=mid)
+
+
+@router.post('/threads/{thread_id}/resolve-dispatch')
+def resolve_dispatch(thread_id: str, actor: str = Depends(reviewer)):
+    thread = get_thread(thread_id)
+    expected = thread.get('dispatch')
+    expected_nonce = _dispatch_nonce(expected)
+    thread_key = 'social-thread:' + thread_id
+    audit_key = 'social-audit:' + secrets.token_hex(16)
+    keys = [thread_key, audit_key]
+    if expected_nonce:
+        keys.append('social-preview:' + expected_nonce)
+
+    def resolve(rows):
+        row = rows[thread_key]
+        if not row or row.get('asset_id') != thread['asset_id']:
+            raise HTTPException(404)
+        dispatch = row.get('dispatch')
+        now = time.time()
+        # Allow legacy orphaned nonces, but protect a live Graph request.
+        unknown = isinstance(dispatch, dict) and dispatch.get('state') == 'unknown'
+        active = not unknown and now - row.get('dispatch_started_at', 0) < 60
+        if not dispatch or dispatch != expected or active:
+            return None, dict(resolved=False, view_version=view_version(row))
+        _clear_dispatch(row)
+        row['message_version'] = row.get('message_version', 0) + 1
+        audit = dict(kind='social-audit', action='resolve-dispatch', actor=actor,
+                     thread_id=thread_id, created_at=now)
+        writes = {thread_key: row, audit_key: audit}
+        nonce = _dispatch_nonce(dispatch)
+        if nonce and nonce == expected_nonce:
+            intent_key = 'social-preview:' + nonce
+            intent = rows.get(intent_key)
+            if intent and intent.get('thread_id') == thread_id and intent.get('state') == 'dispatching':
+                writes[intent_key] = dict(intent, state='unknown', text='')
+        return writes, dict(resolved=True, view_version=view_version(row))
+
+    result = db()._atomic_multi(keys, resolve)
+    if result['resolved']:
+        log.info('Social dispatch resolved thread_id=%s actor=%s', thread_id, actor)
+        if thread['channel'] == 'facebook':
+            facebook_changed()
+    return result

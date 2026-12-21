@@ -35,8 +35,14 @@ def candidates(rows, now):
             continue
         raw = sorted((r['id'],r['timestamp_ms'],r['text'],r.get('delivery','')) for r in items)
         fingerprint = hashlib.sha256(json.dumps(raw,separators=(',',':')).encode()).hexdigest()
+        # Keep only IDs from the fingerprinted snapshot. An unsend may erase the
+        # source text while the platform verification is in flight.
+        by_text = defaultdict(list)
+        for r in receipt:
+            by_text[r['text']].append(r['id'])
+        matches = {e['id']: sorted(by_text[e['text']]) for e in echo}
         result[str(minute)] = dict(fingerprint=fingerprint,echo=sorted(r['id'] for r in echo),
-                                   receipt=sorted(r['id'] for r in receipt))
+                                   receipt=sorted(r['id'] for r in receipt), matches=matches)
     return result
 
 
@@ -129,11 +135,38 @@ def confirmed_receipts(store,thread_id):
             AND json_extract(data,'$.thread_id')=?""",(thread_id,))}
 
 
+def _merge_pairs(previous, matches):
+    # Identical sends in one minute are ambiguous. Retain every verified link
+    # for withdrawal propagation, even after the display proof expires.
+    echoes = dict(previous.get('echo', {}))
+    receipts = dict(previous.get('receipt', {}))
+    for echo, mids in matches.items():
+        echoes[echo] = sorted(set(echoes.get(echo, ())).union(mids))
+        for mid in mids:
+            receipts[mid] = sorted(set(receipts.get(mid, ())) | {echo})
+    return {'echo': echoes, 'receipt': receipts}
+
+
+def _repair_withdrawals(store, thread, pairs):
+    from app.social_inbox import digest, is_withdrawn, save_message
+    for echo in pairs.get('echo', {}):
+        if is_withdrawn(store.get('social-message:' + digest(thread['id'], echo))):
+            # Replaying the unsend rechecks the links and updates the preview atomically.
+            save_message(store, dict(channel='instagram', asset_id=thread['asset_id'],
+                                     peer_id=thread['peer_id'], direction='outbound',
+                                     message_id=echo, withdrawn=True))
+
+
 def reconcile(store,thread,plans, *, force=False):
-    """Explicit maintenance or response background task. Never send, delete or rewrite messages."""
-    if not plans or thread.get('channel')!='instagram':
+    """Verify display evidence and propagate withdrawals. Never send messages."""
+    from app.social_inbox import digest, is_withdrawn, redact_receipts
+    if thread.get('channel')!='instagram':
         return {}
     key = 'ig-outbound-display:'+thread['id']
+    # Withdrawn minutes no longer qualify as candidates, even on a forced check.
+    _repair_withdrawals(store, thread, (store.get(key) or {}).get('pairs', {}))
+    if not plans:
+        return {}
     now = time.time()
     def claim(old):
         old = old or {'kind':'ig-outbound-display'}
@@ -146,16 +179,30 @@ def reconcile(store,thread,plans, *, force=False):
         sent = confirmed_receipts(store,thread['id'])
         eligible = {m:p for m,p in plans.items() if set(p['receipt'])<=sent}
         verified = verify_accounted_history(store,thread,eligible,sent) if eligible else {}
-        def complete(old):
-            if old.get('attempt')!=now:
-                return None,None
+        matches = {echo: mids for minute in verified for echo, mids in plans[minute]['matches'].items()}
+        thread_key = 'social-thread:' + thread['id']
+        message_keys = {mid: 'social-message:' + digest(thread['id'], mid)
+                        for minute in verified for mid in plans[minute]['echo'] + plans[minute]['receipt']}
+
+        def complete(rows):
+            old = rows[key]
+            if not old or old.get('attempt')!=now:
+                return None, {}
             previous = dict(old.get('verified',{}))
             for minute in plans:
                 previous.pop(minute,None)
             previous.update({minute:{'fingerprint':value,'checked_at':now} for minute,value in verified.items()})
-            return {**old,'verified':previous,'checked_at':now},None
-        store._atomic(key,complete)
-        return verified
+            pairs = _merge_pairs(old.get('pairs', {}), matches)
+            writes = {key: dict(old, verified=previous, checked_at=now, pairs=pairs)}
+            # A concurrent unsend either sees the committed links or is visible here.
+            withdrawn = {mid for echo, mids in matches.items()
+                         if is_withdrawn(rows[message_keys[echo]]) for mid in mids}
+            current = rows[thread_key]
+            if redact_receipts(rows, writes, thread['id'], current, withdrawn) and current:
+                writes[thread_key] = dict(current, message_version=current.get('message_version', 0) + 1)
+            return writes, verified
+
+        return store._atomic_multi([key, thread_key, *message_keys.values()], complete)
     except Exception:
         log.warning('Instagram outbound history could not be verified')
         return {}
@@ -173,12 +220,13 @@ def older_verified_window(store,kind,minute):
 
 
 def display_page(store,thread,limit,offset,background):
-    from app.social_inbox import digest,query_rows
+    from app.social_inbox import digest,is_withdrawn,query_rows,redacted_message
     kinds = ['social-messages:'+thread['id']]
     prefix = query_rows(store,kinds,'history',PREFIX+1,0)
     now = time.time()
     plans = candidates(prefix,now*1000)
     proofs = store.get('ig-outbound-display:'+thread['id']) or {}
+    pairs = proofs.get('pairs', {})
     stored = proofs.get('verified',{})
     verified = {m:v['fingerprint'] for m,v in stored.items() if v.get('checked_at',0)>now-86400}
     all_rows = list(prefix)
@@ -191,13 +239,26 @@ def display_page(store,thread,limit,offset,background):
                 group = older_verified_window(store,kinds[0],minute)
                 plans.update(candidates(group,now*1000))
                 all_rows.extend(group)
-    if (background is not None and any(verified.get(m)!=p['fingerprint'] for m,p in plans.items())
+    if (background is not None and any(verified.get(m)!=p['fingerprint'] or
+            any(e not in pairs.get('echo', {}) for e in p['echo']) for m,p in plans.items())
             and proofs.get('retry_at',0)<=now):
         background.add_task(reconcile,store,thread,plans)
+
+    def redact_page(items):
+        # Markers have no history kind and a linked echo can be on another page.
+        withdrawn = {r['id']: is_withdrawn(r) for r in all_rows}
+        def removed(echo):
+            if echo not in withdrawn:
+                withdrawn[echo] = is_withdrawn(store.get('social-message:' + digest(thread['id'], echo)))
+            return withdrawn[echo]
+        reverse = pairs.get('receipt', {})
+        return [redacted_message(r) if any(removed(e) for e in reverse.get(r['id'], ())) else r
+                for r in items]
+
     hidden = {mid for minute,p in plans.items() if verified.get(minute)==p['fingerprint'] for mid in p['echo']}
     visible = [r for r in prefix if r['id'] not in hidden]
     if offset+limit<=len(visible) or len(prefix)<=PREFIX:
-        return visible[offset:offset+limit]
+        return redact_page(visible[offset:offset+limit])
     # Offsets count visible messages. Fetch at the requested raw offset, then account
     # for already hidden rows ahead of that position (document/key breaks date ties).
     window = query_rows(store,kinds,'history',limit+len(hidden),offset)
@@ -207,7 +268,8 @@ def display_page(store,thread,limit,offset,background):
         return row['created_at'],digest(thread['id'],row['id'])
     first = order(window[0])
     skipped = len({r['id'] for r in all_rows if r['id'] in hidden and order(r)>first})
-    return [r for r in window if r['id'] not in hidden][skipped:skipped+limit]
+    all_rows.extend(window)
+    return redact_page([r for r in window if r['id'] not in hidden][skipped:skipped+limit])
 
 
 
@@ -221,8 +283,7 @@ async def after_receipt(thread_id):
         thread = get_thread(thread_id)
         rows = query_rows(store,['social-messages:'+thread_id],'history',PREFIX+1,0)
         plans = candidates(rows,time.time()*1000)
-        if plans:
-            reconcile(store,thread,plans)
+        reconcile(store,thread,plans)
     try:
         await asyncio.to_thread(verify)
     except Exception:

@@ -1,16 +1,17 @@
 import hmac
 import json
 import os
+import sqlite3
 import tempfile
 import time
 
 import httpx
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
-from app import main, review_routes
+from app import main, review_routes, social_inbox as si
 from app.meta_messaging import ENDPOINT
 from app.operations import OperationsStore
 
@@ -84,21 +85,109 @@ class MetaConnection(unittest.TestCase):
                          '[消息已撤回]')
 
     def test_delayed_original_preview_cannot_restore_withdrawn_text(self):
-        from app.social_inbox import save_message
-        original = self.db._atomic
-        pending = []
-        def delay_preview(key, update):
-            if key.startswith('social-thread:') and not pending:
-                pending.append((key, update))
-                return None
-            return original(key, update)
+        tid = si.digest('instagram', 'ig1', 'visitor')
+        message_key = 'social-message:' + si.digest(tid, 'x')
+        thread_key = 'social-thread:' + tid
+        # History replay skips the independent webhook evidence counter.
         msg = dict(channel='instagram', asset_id='ig1', peer_id='visitor', direction='inbound',
-                   message_id='x', text='private', timestamp_ms=25)
-        with patch.object(self.db, '_atomic', side_effect=delay_preview):
-            save_message(self.db, msg)
+                   message_id='x', text='private', timestamp_ms=25, delivery='graph_sync')
+        with patch.object(self.db, '_atomic_multi', wraps=self.db._atomic_multi) as multi, \
+             patch.object(self.db, '_atomic', wraps=self.db._atomic) as single:
+            self.assertTrue(si.save_message(self.db, msg))
+        multi.assert_called_once()
+        single.assert_not_called()
+        keys, original_update = multi.call_args.args
+        self.assertCountEqual(keys, [message_key, thread_key])
+        self.assertEqual(self.db.get(thread_key)['last_message'], 'private')
         self.withdraw('x')
-        original(*pending[0])
         self.assertNotIn('private', str(self.records()))
+        # Retry the captured updater with the post-unsend rows, then replay the event.
+        self.db._atomic_multi(keys, original_update)
+        self.assertNotIn('private', str(self.records()))
+        si.save_message(self.db, msg)
+        self.assertNotIn('private', str(self.records()))
+        self.assertTrue(self.db.get(message_key)['withdrawn'])
+        self.assertEqual(self.db.get(thread_key)['last_message'], '[消息已撤回]')
+
+    def test_sqlite_message_and_thread_version_rollback_and_commit_together(self):
+        tid = si.digest('facebook', 'page1', 'visitor')
+        thread_key = 'social-thread:' + tid
+        message_key = 'social-message:' + si.digest(tid, 'next')
+        msg = dict(channel='page', asset_id='page1', peer_id='visitor', direction='inbound',
+                   message_id='next', text='new text', timestamp_ms=20, delivery='graph_sync')
+        si.save_message(self.db, dict(msg, message_id='first', text='old text', timestamp_ms=10))
+        before = self.db.get(thread_key)
+        conn = self.db._conn
+
+        def fail_update(rows):
+            rows[thread_key]['message_version'] += 1
+            rows[message_key] = msg
+            raise RuntimeError('updater failed')
+
+        with self.assertRaisesRegex(RuntimeError, 'updater failed'):
+            self.db._atomic_multi([message_key, thread_key], fail_update)
+        self.assertFalse(conn.in_transaction)
+        self.assertIsNone(self.db.get(message_key))
+        self.assertEqual(self.db.get(thread_key), before)
+
+        # Reject COMMIT after SQLite has executed the writes, leaving ROLLBACK enabled.
+        def deny_commit(action, operation, *_):
+            if action == sqlite3.SQLITE_TRANSACTION and operation == 'COMMIT':
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        conn.set_authorizer(deny_commit)
+        try:
+            with self.assertRaises(sqlite3.DatabaseError):
+                si.save_message(self.db, msg)
+        finally:
+            conn.set_authorizer(None)
+        self.assertFalse(conn.in_transaction)
+        self.assertIsNone(self.db.get(message_key))
+        self.assertEqual(self.db.get(thread_key), before)
+
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            self.assertTrue(si.save_message(self.db, msg))
+        finally:
+            conn.set_trace_callback(None)
+        self.assertEqual([sql.split()[0] for sql in statements
+                          if sql.startswith(('BEGIN', 'INSERT', 'COMMIT', 'ROLLBACK'))],
+                         ['BEGIN', 'INSERT', 'INSERT', 'COMMIT'])
+        self.assertEqual(self.db.get(message_key)['text'], 'new text')
+        thread = self.db.get(thread_key)
+        self.assertEqual((thread['last_mid'], thread['last_message']), ('next', 'new text'))
+        self.assertEqual(thread['message_version'], before['message_version'] + 1)
+
+    def test_firestore_atomic_multi_reads_linked_rows_before_any_set(self):
+        cloud = Mock()
+        cloud.firestore.transactional = lambda fn: fn
+        client = cloud.firestore.Client.return_value
+        tx = client.transaction.return_value
+        events = []
+
+        def document(key):
+            def read(*, transaction):
+                self.assertIs(transaction, tx)
+                events.append(('get', key))
+                return Mock(exists=True, to_dict=lambda: {'linked': 'receipt'})
+            return Mock(key=key, get=read)
+
+        client.collection.return_value.document.side_effect = document
+        tx.set.side_effect = lambda ref, value: events.append(('set', ref.key))
+
+        def update(rows):
+            linked = rows['echo']['linked']
+            return {'echo': rows['echo'], 'thread': rows['thread'], linked: rows[linked]}, 'saved'
+
+        with patch.dict('sys.modules', {'google.cloud': cloud}):
+            store = OperationsStore('firestore', '')
+            self.addCleanup(store.close)
+            self.assertEqual(store._atomic_multi(['echo', 'thread'], update), 'saved')
+        keys = ['echo', 'thread', 'receipt']
+        self.assertCountEqual(events[:3], [('get', key) for key in keys])
+        self.assertCountEqual(events[3:], [('set', key) for key in keys])
 
     def test_verify_exact_token(self):
         params = {'hub.mode': 'subscribe', 'hub.challenge': '123', 'hub.verify_token': 'fixture-verify'}
@@ -226,6 +315,156 @@ class MetaConnection(unittest.TestCase):
                 self.assertEqual(self.client.get(root).json()['items'], [])
             self.user['id'] = 'operator'
             self.assertEqual(self.client.get(root).status_code, 403)
+
+    def start_reply(self):
+        self.enterContext(patch.dict(os.environ, META_GRAPH_VERSION='v27.0',
+                                     META_PAGE_TOKEN_FILE=os.environ['META_VERIFY_TOKEN_FILE'],
+                                     META_FACEBOOK_TEST_PEERS='visitor'))
+        self.sender = self.enterContext(patch.object(si, 'graph_send', return_value='T3'))
+        self.clock = self.enterContext(patch.object(si, 'time', wraps=time))
+        self.clock.time.return_value = 1_800_000_000
+        self.t1 = self.clock.time() * 1000 - 2000
+        self.assertEqual(self.deliver(mid='T1', stamp=self.t1).status_code, 200)
+        self.tid = si.digest('facebook', 'page1', 'visitor')
+        self.route = '/review/social/threads/' + self.tid
+        return self.preview_reply()
+
+    def preview_reply(self):
+        version = self.client.get(self.route).json()['view_version']
+        response = self.client.post(self.route + '/preview', json={'text': 'my reply', 'view_version': version})
+        self.assertEqual(response.status_code, 200, response.text)
+        return {'token': response.json()['token']}
+
+    def thread(self):
+        return self.db.get('social-thread:' + self.tid)
+
+    def test_late_reply_saves_receipt_without_displacing_newer_inbound(self):
+        token = self.start_reply()
+        t2 = self.t1 + 1000
+
+        def send(thread, text):
+            self.assertEqual(thread['last_mid'], 'T1')
+            si.save_message(self.db, dict(channel='page', asset_id='page1', peer_id='visitor',
+                                         direction='inbound', text='new question', message_id='T2',
+                                         timestamp_ms=t2, delivery='primary'))
+            self.assertTrue(self.thread()['dispatch'])
+            self.assertEqual(self.thread()['message_version'], 2)
+            return 'T3'
+
+        self.sender.side_effect = send
+        result = self.client.post(self.route + '/reply', json=token)
+        self.assertEqual(result.json(), {'status': 'sent', 'message_id': 'T3'})
+        self.sender.assert_called_once()
+        receipt = self.db.get('social-message:' + si.digest(self.tid, 'T3'))
+        self.assertEqual((receipt['direction'], receipt['text']), ('outbound', 'my reply'))
+        self.assertGreater(receipt['timestamp_ms'], t2)
+        thread = self.thread()
+        self.assertEqual(thread['message_version'], 3)
+        self.assertNotIn('dispatch', thread)
+        self.assertNotIn('dispatch_started_at', thread)
+        self.assertEqual((thread['status'], thread['last_message'], thread['last_mid'],
+                          thread['created_at'], thread['last_timestamp_ms']),
+                         ('pending', 'new question', 'T2', t2, t2))
+
+    def ambiguous_reply(self):
+        token = self.start_reply()
+        self.sender.side_effect = httpx.ReadTimeout('fixture')
+        self.assertEqual(self.client.post(self.route + '/reply', json=token).status_code, 502)
+        self.sender.assert_called_once()
+        dispatch = self.thread()['dispatch']
+        self.assertEqual(dispatch['state'], 'unknown')
+        self.assertEqual((dispatch['inbound_ms'], dispatch['inbound_mid']), (self.t1, 'T1'))
+        self.assertEqual(dispatch['at'], self.clock.time())
+        return dispatch
+
+    def test_unknown_dispatch_echo_cutoff_is_inclusive(self):
+        dispatch = self.ambiguous_reply()
+        cutoff = int(dispatch['at'] * 1000) - 60000
+        self.assertEqual(self.deliver(echo=True, mid='old', stamp=cutoff-1).status_code, 200)
+        self.assertEqual(self.thread()['dispatch'], dispatch)
+        self.assertEqual(self.deliver(echo=True, mid='boundary', stamp=cutoff).status_code, 200)
+        self.assertNotIn('dispatch', self.thread())
+        self.sender.assert_called_once()
+
+    def test_unknown_dispatch_requires_strictly_newer_inbound_position(self):
+        dispatch = self.ambiguous_reply()
+        for mid, stamp in [('Z', self.t1-1), ('T0', self.t1), ('T1', self.t1)]:
+            self.assertEqual(self.deliver(mid=mid, stamp=stamp).status_code, 200)
+            self.assertEqual(self.thread()['dispatch'], dispatch)
+        self.assertEqual(self.deliver(mid='T2', stamp=self.t1).status_code, 200)
+        self.assertNotIn('dispatch', self.thread())
+        self.sender.assert_called_once()
+
+    def test_unknown_dispatch_later_inbound_wins_even_with_smaller_mid(self):
+        self.ambiguous_reply()
+        self.assertEqual(self.deliver(mid='A', stamp=self.t1+1).status_code, 200)
+        self.assertNotIn('dispatch', self.thread())
+        self.sender.assert_called_once()
+
+    def test_receipt_save_failure_replaces_live_nonce_with_unknown_dispatch(self):
+        token = self.start_reply()
+        with patch.object(si, 'save_message', side_effect=sqlite3.OperationalError('fixture')) as save:
+            self.assertEqual(self.client.post(self.route + '/reply', json=token).status_code, 502)
+        save.assert_called_once()
+        self.assertEqual(save.call_args.args[1]['message_id'], 'T3')
+        nonce = si.digest(token['token'])
+        thread = self.thread()
+        self.assertEqual(thread['dispatch']['state'], 'unknown')
+        self.assertEqual(thread['dispatch']['nonce'], nonce)
+        self.assertNotIn('dispatch_started_at', thread)
+        self.assertEqual(self.db.get('social-preview:' + nonce)['state'], 'unknown')
+        self.assertEqual(self.client.post(self.route + '/reply', json=token).status_code, 409)
+        self.sender.assert_called_once()
+
+    def test_resolve_unknown_requires_reviewer_audits_and_invalidates_old_preview(self):
+        dispatch = self.ambiguous_reply()
+        route = self.route + '/resolve-dispatch'
+        previous = self.client.get(self.route).json()['view_version']
+        stale = self.preview_reply()
+        with patch.dict(self.user, role='viewer'):
+            self.assertEqual(self.client.post(route).status_code, 403)
+        self.assertEqual(self.thread()['dispatch'], dispatch)
+        self.assertFalse(any(r['kind'] == 'social-audit' for r in self.records()))
+
+        result = self.client.post(route)
+        self.assertEqual(result.status_code, 200)
+        self.assertNotIn('dispatch', self.thread())
+        current = self.client.get(self.route).json()['view_version']
+        self.assertNotEqual(current, previous)
+        self.assertEqual(result.json(), {'resolved': True, 'view_version': current})
+        self.assertEqual(self.client.post(route).json(), {'resolved': False, 'view_version': current})
+        audits = [r for r in self.records() if r['kind'] == 'social-audit']
+        self.assertEqual([(a['action'], a['actor'], a['thread_id']) for a in audits],
+                         [('resolve-dispatch', self.user['id'], self.tid)])
+        self.assertEqual(self.client.post(self.route + '/reply', json=stale).status_code, 409)
+        self.sender.assert_called_once()
+        self.sender.side_effect = None
+        sent = self.client.post(self.route + '/reply', json=self.preview_reply())
+        self.assertEqual(sent.json(), {'status': 'sent', 'message_id': 'T3'})
+        self.assertEqual(self.sender.call_count, 2)
+
+    def test_resolve_refuses_live_dispatch_during_graph_send(self):
+        token = self.start_reply()
+        intent_key = 'social-preview:' + si.digest(token['token'])
+        version = self.client.get(self.route).json()['view_version']
+
+        def send(thread, text):
+            self.clock.time.return_value += 59
+            self.assertEqual(self.db.get(intent_key)['state'], 'dispatching')
+            claimed = self.thread()
+            self.assertTrue(claimed['dispatch'])
+            result = self.client.post(self.route + '/resolve-dispatch')
+            self.assertEqual(result.json(), {'resolved': False, 'view_version': version})
+            self.assertEqual(self.thread(), claimed)
+            self.assertEqual(self.db.get(intent_key)['state'], 'dispatching')
+            self.assertFalse(any(r['kind'] == 'social-audit' for r in self.records()))
+            return 'T3'
+
+        self.sender.side_effect = send
+        sent = self.client.post(self.route + '/reply', json=token)
+        self.assertEqual(sent.json(), {'status': 'sent', 'message_id': 'T3'})
+        self.assertNotIn('dispatch', self.thread())
+        self.sender.assert_called_once()
 
     def test_readonly_subscription_check_is_specific_to_app_object_and_page(self):
         from scripts.check_meta_subscriptions import verify

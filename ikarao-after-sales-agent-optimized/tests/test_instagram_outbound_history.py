@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,6 +36,83 @@ class OutboundHistory(unittest.TestCase):
     def ids(self,limit=100,offset=0):
         thread=self.store.get('social-thread:'+self.tid)
         return [r['id'] for r in hist.display_page(self.store,thread,limit,offset,None)]
+
+    def message_key(self,mid):
+        return 'social-message:'+si.digest(self.tid,mid)
+
+    def pair(self):
+        self.add('e',echo=True)
+        self.add('r',sent=True,stamp=60002)
+        self.assertTrue(self.check({'1':{'r'}}))
+
+    def withdraw_echo(self):
+        si.save_message(self.store,dict(channel='instagram',asset_id='brand',peer_id='visitor',
+            direction='outbound',message_id='e',withdrawn=True))
+
+    def assert_pair_redacted(self):
+        for mid in ('e','r'):
+            row=self.store.get(self.message_key(mid))
+            self.assertIs(row['withdrawn'],True)
+            self.assertEqual(row['text'],'[消息已撤回]')
+        thread=self.store.get('social-thread:'+self.tid)
+        self.assertEqual(thread['last_mid'],'r')
+        self.assertEqual(thread['last_message'],'[消息已撤回]')
+
+    def test_reconcile_persists_bidirectional_pairs(self):
+        self.pair()
+        display=self.store.get('ig-outbound-display:'+self.tid)
+        self.assertEqual(display['pairs'],{'echo':{'e':['r']},'receipt':{'r':['e']}})
+
+    def test_echo_withdrawal_commits_both_rows_and_latest_preview_atomically(self):
+        self.pair()
+        # Fail the preview write and verify neither message was committed separately.
+        conn=self.store._conn
+        conn.execute("""CREATE TEMP TRIGGER fail_preview BEFORE INSERT ON operations
+            WHEN NEW.key LIKE 'social-thread:%' BEGIN SELECT RAISE(ABORT,'preview failed'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError,'preview failed'):
+            self.withdraw_echo()
+        conn.execute('DROP TRIGGER fail_preview')
+        for mid in ('e','r'):
+            self.assertEqual(self.store.get(self.message_key(mid))['text'],'same')
+        self.assertEqual(self.store.get('social-thread:'+self.tid)['last_message'],'same')
+        self.withdraw_echo()
+        self.assert_pair_redacted()
+
+    def test_display_redacts_stale_receipt_when_echo_is_withdrawn(self):
+        self.pair()
+        key=self.message_key('r')
+        stale=self.store.get(key)
+        self.withdraw_echo()
+        self.store._atomic(key,lambda _:(stale,None))
+        self.assertEqual(self.store.get(key)['text'],'same')
+        thread=self.store.get('social-thread:'+self.tid)
+        page=hist.display_page(self.store,thread,100,0,None)
+        self.assertIn('r',[row['id'] for row in page])
+        for row in page:
+            self.assertIs(row['withdrawn'],True)
+            self.assertEqual(row['text'],'[消息已撤回]')
+
+    def test_echo_withdrawn_during_platform_check_before_pair_commit(self):
+        self.add('e',echo=True)
+        self.add('r',sent=True,stamp=60002)
+        thread=self.store.get('social-thread:'+self.tid)
+        rows=si.query_rows(self.store,['social-messages:'+self.tid],'history',201,0)
+        plans=hist.candidates(rows,1_000_000)
+        def verify(_):
+            self.withdraw_echo()
+            return {'1':{'r'}}
+        with patch.object(hist,'authoritatives',side_effect=verify):
+            self.assertTrue(hist.reconcile(self.store,thread,plans,force=True))
+        self.assert_pair_redacted()
+
+    def test_late_receipt_checks_already_withdrawn_echo(self):
+        self.add('e',echo=True)
+        self.withdraw_echo()
+        pairs={'echo':{'e':['r']},'receipt':{'r':['e']}}
+        self.store._atomic('ig-outbound-display:'+self.tid,
+            lambda _:(dict(kind='ig-outbound-display',pairs=pairs),None))
+        self.add('r',sent=True,stamp=60002)
+        self.assert_pair_redacted()
 
     def test_one_real_send_plus_echo_only_hidden_after_set_and_confirmed_receipt_agree(self):
         self.add('r',sent=True);self.add('e',echo=True)
