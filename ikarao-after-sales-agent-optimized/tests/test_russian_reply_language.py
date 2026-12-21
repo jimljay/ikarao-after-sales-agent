@@ -61,6 +61,10 @@ class RussianReplyLanguage(unittest.TestCase):
         self.assertFalse(claims_video_received('Мы хотели бы, чтобы вы повторно прислали нам запись.'))
         self.assertFalse(claims_video_received('Если вы отправили нам запись, сообщите дату.'))
 
+    def test_gratitude_for_received_video_is_distinct_from_request(self):
+        self.assertTrue(claims_video_received('Мы хотели бы поблагодарить вас за то, что вы прислали видео.'))
+        self.assertFalse(claims_video_received('Мы хотели бы, чтобы вы прислали нам запись.'))
+
     def test_only_current_video_evidence_counts(self):
         turn = customer(MESSAGE)
         for iid, ext, pending in [('old','mp4',True),('test','png',True),('test','mov',False)]:

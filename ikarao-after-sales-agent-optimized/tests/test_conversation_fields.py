@@ -154,6 +154,48 @@ class ConversationFields(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('channel', summary)
         self.assertNotIn('channel', sources)
 
+    def test_manual_order_correction_excludes_persisted_and_legacy_receipt_channels(self):
+        self.add('My Break X1 is defective.')
+        self.view['attachment_readings'] = [image_evidence.local(dict(
+            kind='image', status='read', engine='tesseract', confidence=.96,
+            message_id='0', index=0, filename='receipt.jpg',
+            text='Order number: ABC12345\nPurchase Platform: Amazon'))]
+        customer_profiles.ingest_enriched(self.view, self.store)
+        profile = self.store.customer(self.buyer)
+        records = profile['purchases'] + profile['product_clues']
+        channel = next(row['sources']['channel'] for row in records if row.get('channel') == 'Amazon')
+        self.assertEqual(channel['method'], 'attachment_ocr')
+        self.assertEqual(channel.get('attachment_index'), 0)
+        self.assertEqual(self.summary()[0]['order_number'], 'ABC12345')
+
+        legacy = dict(channel)
+        legacy.pop('attachment_index')
+        customer_profiles.merge_customer(self.store, self.buyer, [legacy], 'current')
+        profile = self.store.customer(self.buyer)
+        self.assertIn(legacy, [c for row in profile['purchases'] + profile['product_clues']
+                               for c in row['evidence']])
+        current = customer_inquiry.ensure(self.store, self.view, self.buyer)
+        customer_profiles.manual_save(self.store, self.buyer, {'order_number':'IKA22222'},
+            profile['purchases'], profile['revision'], 'Staff', 'current', inquiry_revision=current['revision'])
+        summary, _, sources = self.summary()
+        self.assertEqual(summary['order_number'], 'IKA22222')
+        self.assertNotIn('channel', summary)
+        self.assertNotIn('channel', sources)
+
+    def test_receipt_channel_survives_order_case_difference(self):
+        self.add('My Break X1 is defective.')
+        self.view['attachment_readings'] = [image_evidence.local(dict(
+            kind='image', status='read', engine='tesseract', confidence=.96,
+            message_id='0', index=0, filename='receipt.jpg',
+            text='Order number: ika11111\nPurchase Platform: Amazon'))]
+        current = customer_inquiry.ensure(self.store, self.view, self.buyer)
+        customer_profiles.manual_save(self.store, self.buyer, {'order_number':'IKA11111'},
+            [], 0, 'Staff', 'current', inquiry_revision=current['revision'])
+        summary, _, sources = self.summary()
+        self.assertEqual(summary['order_number'], 'IKA11111')
+        self.assertEqual(summary.get('channel'), 'Amazon')
+        self.assertEqual(sources['channel']['method'], 'attachment_ocr')
+
     def test_ocr_channel_checks_order_on_same_attachment_only(self):
         receipt = image_evidence.local(dict(kind='image', status='read', confidence=.96,
             message_id='m', index=0, text='Order number: IKA11111\nPurchase Platform: Amazon'))

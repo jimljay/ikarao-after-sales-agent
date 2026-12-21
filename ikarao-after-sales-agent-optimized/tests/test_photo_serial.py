@@ -292,6 +292,37 @@ class SerialPhoto(unittest.TestCase):
         self.assertEqual(ocr.call_count,2)
         self.assertTrue(row['barcode_conflict'])
 
+    def test_tallest_fourth_band_prevents_barcode_verification(self):
+        import io
+        import zxingcpp as zx
+        token='GDS02a123456789001'
+        other='GDS02a123456789002'
+        image=self.barcode_photo(token,0)
+        code,=zx.read_barcodes(image,formats=zx.BarcodeFormat.Code128)
+        box=docs._barcode_strip_box(image,code.position)
+        strip=image.crop(box)
+        draw=ImageDraw.Draw(strip)
+        draw.rectangle((0,1,strip.width,strip.height),fill=255)
+        # Give each synthetic line a distinct shade so OCR follows the actual crop.
+        labels={20:'SN: '+token,40:'Model',60:'Date',80:'SN: '+other}
+        for shade,top,height in [(20,4,10),(40,17,7),(60,27,7),(80,37,20)]:
+            draw.rectangle((40,top,strip.width-40,top+height-1),fill=shade)
+        image.paste(strip,box)
+        self.assertEqual(len(docs._strip_text_bands(strip)),4)
+
+        def recognize(args,*,input,**kwargs):
+            with Image.open(io.BytesIO(input)) as line:
+                shade=line.getpixel((line.width//2,line.height//2))
+            return subprocess.CompletedProcess(args,0,stdout=labels[shade].encode())
+
+        with patch.object(docs.shutil,'which',return_value='tesseract'), \
+             patch.object(docs.subprocess,'run',side_effect=recognize):
+            self.assertEqual(docs._printed_serial(strip).splitlines(),['SN: '+token,'Model','SN: '+other])
+            self.assertIsNone(docs._barcode_label(image))
+            row=docs._with_barcode(image,dict(text='SN: '+token,engine='tesseract'))
+        self.assertTrue(row['barcode_conflict'])
+        self.assertNotIn('verified_code128',row)
+
     def test_later_band_timeout_preserves_printed_serial_conflict(self):
         token='GDS02a123456789001'
         other='GDS02a123456789002'

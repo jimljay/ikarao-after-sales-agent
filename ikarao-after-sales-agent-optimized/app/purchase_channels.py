@@ -25,15 +25,19 @@ def valid_edit(value):
     return value == '' or all(part in OPTIONS for part in value.split('、'))
 
 
+def _norm_order(val):
+    return (val or '').strip().casefold()
+
+
 def project(summary, sources, ambiguous, candidates, inquiry, view):
     """Combine only evidence for this conversation and order. Preserve the underlying statements."""
     source = sources.get('channel', {})
     original = summary.get('channel', '')
     if source.get('method') == 'manual' and not original:
         return
-    order = summary.get('order_number')
+    order = _norm_order(summary.get('order_number'))
     if original and source.get('method') != 'manual':
-        source_order = source.get('purchase_order')
+        source_order = _norm_order(source.get('purchase_order'))
         if source_order and source_order != order:
             original, source = '', {}
     ocr_channel = bool(original) and source.get('method') == 'attachment_ocr'
@@ -44,9 +48,17 @@ def project(summary, sources, ambiguous, candidates, inquiry, view):
             'channel' in ambiguous or ocr_channel or any(c.get('method') == 'attachment_ocr' for c in rows)):
         from app.image_evidence import for_inquiry
         images = for_inquiry(view, inquiry)
-        mismatches = [f for f in images['facts'] if f['field'] == 'order_number' and f['value'] != order]
+        mismatches = [f for f in images['facts']
+                      if f['field'] == 'order_number' and _norm_order(f['value']) != order]
         mismatched_attachments = {(f['message_id'], f['index']) for f in mismatches}
-        mismatched_filenames = {(f['message_id'], f['filename']) for f in mismatches if f.get('filename')}
+        # Older profile evidence identifies attachments by filename only.
+        image_filenames = {(img.get('message_id'), img.get('index')): img.get('filename')
+                           for img in images.get('images', []) if img.get('filename')}
+        mismatched_filenames = set()
+        for f in mismatches:
+            filename = f.get('filename') or image_filenames.get((f['message_id'], f['index']))
+            if filename:
+                mismatched_filenames.add((f['message_id'], filename))
 
         def mismatched_ocr(candidate, index):
             if candidate.get('method') != 'attachment_ocr':
@@ -59,7 +71,7 @@ def project(summary, sources, ambiguous, candidates, inquiry, view):
             original, source = '', {}
         rows = [c for c in rows if not mismatched_ocr(c, c.get('attachment_index'))]
     current = inquiry.get('latest_message_id')
-    distinct_orders = {c['value'] for c in candidates if c.get('field')=='order_number'}
+    distinct_orders = {_norm_order(c['value']) for c in candidates if c.get('field')=='order_number'}
     image_conflict = False
     if 'channel' in ambiguous and images:
         image_conflict = any(f['field'] in {'channel','order_number','product'}
@@ -69,7 +81,7 @@ def project(summary, sources, ambiguous, candidates, inquiry, view):
             or 'order_number' in ambiguous or len(distinct_orders)>1):
         rows = []
     else:
-        rows = [c for c in rows if (order and c.get('purchase_order')==order)
+        rows = [c for c in rows if (order and _norm_order(c.get('purchase_order')) == order)
                 or (current and c.get('message_id')==current and not c.get('purchase_order'))]
     mapped = categories(original, *(row['value'] for row in rows))
     if mapped:

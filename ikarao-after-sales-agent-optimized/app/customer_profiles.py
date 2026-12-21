@@ -278,6 +278,7 @@ def ingest_enriched(context,s=None):
         if origin and reading.get('status')=='read' and reading.get('text'):
             for part in reading_parts(reading):
                 turns.append({**origin,'subject':'','body':part['text'],'profile_file':reading.get('filename') or 'attachment',
+                              'profile_file_index':reading.get('index'),
                               'profile_reading_status':'read','profile_reading_reliability':reliability(part)})
     ingest({**context,'turns':turns},s=s)
 

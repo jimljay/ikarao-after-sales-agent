@@ -173,6 +173,40 @@ class Recognition(unittest.TestCase):
         self.assertTrue(row['retryable'])
         self.assertEqual(archive.message_readings('t1',docs.ENGINE),[row])
 
+    def test_partial_upgrade_demotes_conflicted_legacy_serial(self):
+        from copy import deepcopy
+        serial=dict(field='serial_number',value=TOKEN,method='barcode')
+        product=dict(field='product',value='Break X1',method='ocr')
+        candidate=dict(field='channel',value='Amazon',method='ocr')
+        previous=dict(status='read',image_engine='image-sn-v3',text='SN: '+TOKEN,
+                      verified_code128=TOKEN,barcode_line=0,sn_scores={'0':.99},
+                      image_evidence=dict(facts=[serial,product],candidates=[candidate]))
+        original=deepcopy(previous)
+        for conflict in ('barcode_conflict','serial_conflict'):
+            with self.subTest(conflict=conflict):
+                partial=dict(status='read',retryable=True,text='Model: Break X1',
+                             image_evidence=dict(facts=[product],candidates=[]))
+                partial[conflict]=True
+                row=docs._retry_image(partial,previous)
+                self.assertEqual(row['image_engine'],'image-sn-v3')
+                self.assertTrue(row[conflict])
+                self.assertNotIn('verified_code128',row)
+                self.assertNotIn('barcode_line',row)
+                self.assertEqual(row['sn_scores'],{})
+                self.assertEqual(row['image_evidence']['facts'],[product])
+                self.assertEqual(row['image_evidence']['candidates'],[candidate,serial])
+                self.assertEqual(previous,original)
+
+    def test_partial_upgrade_preserves_vision_block_from_either_reading(self):
+        for old,new in ((False,True),(True,False),(False,False)):
+            with self.subTest(old=old,new=new):
+                previous=dict(status='read',image_engine='image-sn-v3',text='SN: '+TOKEN,vision_blocked=old)
+                partial=dict(status='read',retryable=True,text='Model: Break X1',vision_blocked=new)
+                row=docs._retry_image(partial,previous)
+                self.assertEqual(row['text'],previous['text'])
+                self.assertIs(row['vision_blocked'],old or new)
+                self.assertIs(previous['vision_blocked'],old)
+
     def test_v7_reliable_serial_is_upgraded_for_local_photos_and_drafts(self):
         import asyncio
         file=self.fixture()

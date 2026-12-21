@@ -302,8 +302,12 @@ def _printed_serial(strip):
     if not executable:
         return ocr_image(png(strip))['text'] if platform.system()=='Darwin' else ''
     bands=_strip_text_bands(strip)
+    selected=bands
+    if len(bands)>3:
+        tallest=max(bands,key=lambda b:b[1]-b[0])
+        selected=bands[:3] if tallest in bands[:3] else [*bands[:2],tallest]
     lines=[ImageOps.expand(strip.crop((0,start,strip.width,end)),border=18,fill=255)
-           for start,end in bands[:3]]
+           for start,end in selected]
     printed=[]
     for line in lines or [strip]:
         try:
@@ -661,10 +665,27 @@ def _retry_image(result,previous):
             result['status']!='read' or not new_facts
             or (prev_sns and not prev_sns.issubset(new_sns))
             or (prev_facts and not prev_facts.issubset(new_facts))):
-        result={**previous,'retryable':True,'error':'重新识别暂不可用，已保留上一次结果。'}
-        result.pop('image_upgrade_retry_after',None)
-        if result.get('image_engine')!=IMAGE_ENGINE and attempts>=3:
-            result['image_upgrade_retry_after']=now+IMAGE_UPGRADE_RETRY_SECONDS
+        preserved={**previous,'retryable':True,'error':'重新识别暂不可用，已保留上一次结果。'}
+        if result.get('vision_blocked'):
+            preserved['vision_blocked']=True
+        if result.get('barcode_conflict') or result.get('serial_conflict'):
+            for key in ('barcode_conflict','serial_conflict'):
+                preserved[key]=bool(previous.get(key) or result.get(key))
+            preserved.pop('verified_code128',None)
+            preserved.pop('barcode_line',None)
+            preserved['sn_scores']={}
+            evidence=preserved.get('image_evidence')
+            if evidence:
+                facts=[]
+                candidates=[dict(c) for c in evidence.get('candidates',[])]
+                for fact in evidence.get('facts',[]):
+                    bucket=candidates if fact.get('field')=='serial_number' else facts
+                    bucket.append(dict(fact))
+                preserved['image_evidence']={**evidence,'facts':facts,'candidates':candidates}
+        preserved.pop('image_upgrade_retry_after',None)
+        if preserved.get('image_engine')!=IMAGE_ENGINE and attempts>=3:
+            preserved['image_upgrade_retry_after']=now+IMAGE_UPGRADE_RETRY_SECONDS
+        result=preserved
     else:
         result={**result,'image_engine':IMAGE_ENGINE}
     return {**result,'image_target_engine':IMAGE_ENGINE,'image_attempts':attempts,
