@@ -21,6 +21,9 @@ def claim(store,now,*,after_gate=False):
         row=db.execute("""SELECT id,summary,snapshot FROM mail_threads
             WHERE mailbox=? AND recent=1 AND state='pending' AND json_valid(summary)
               AND json_extract(summary,'$.priority_version')=?
+              AND json_type(summary,'$.latest_customer_message_id')='text'
+              AND length(json_extract(summary,'$.latest_customer_message_id'))>0
+              AND json_type(summary,'$.triage_input_hash')='text'
               AND length(json_extract(summary,'$.triage_input_hash'))>0
               AND (?=0 OR json_extract(summary,'$.ad_input')='' OR
                 (coalesce(json_extract(summary,'$.ad_decision.status'),'') IN ('retry','ready','exhausted')
@@ -33,8 +36,16 @@ def claim(store,now,*,after_gate=False):
         if not row:return None
         tid,raw,snapshot=row
         s=json.loads(raw)
+        mid=s.get('latest_customer_message_id')
+        input_hash=s.get('triage_input_hash')
+        if not isinstance(mid,str) or not mid or not isinstance(input_hash,str) or not input_hash:
+            # Never lease a row if the decoded identity differs from the SQL projection.
+            s['ticket_triage']={'schema':triage.SCHEMA,'status':'exhausted','attempts':3}
+            db.execute('UPDATE mail_threads SET summary=? WHERE mailbox=? AND id=?',
+                       (json.dumps(s,ensure_ascii=False),store.mailbox,tid))
+            return None
         attempts=(s.get('ticket_triage') or {}).get('attempts',0)+1
-        mark={'schema':triage.SCHEMA,'mid':s['latest_customer_message_id'],'input_hash':s['triage_input_hash'],
+        mark={'schema':triage.SCHEMA,'mid':mid,'input_hash':input_hash,
               'lease':uuid.uuid4().hex,'attempts':attempts,'status':'running','next':now+120}
         s['ticket_triage']=mark
         db.execute('UPDATE mail_threads SET summary=? WHERE mailbox=? AND id=?',

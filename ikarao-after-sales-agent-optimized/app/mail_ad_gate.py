@@ -58,9 +58,12 @@ _BUYER = re.compile(
     r"\b(?:do|can|could|would) you (?:supply|dropship|drop.ship|fulfil+l?|ship directly|sell to)\b|"
     r"\b(?:stock|carry|resell|distribute|source|add) (?:your|ikarao) (?:products?|speakers?|devices?|range|machines?)\b|"
     r"\b(?:stock|carry|add) ikarao\b|"
-    r"\b(?:(?:(?:please|(?:can|could|would) you) (?:send|give|provide|share)(?: me| us)?|"
-    r"(?:send|give|provide|share) (?:me|us))|request(?:ing)?(?: for)?|"
-    r"(?:can|could|may) (?:i|we) (?:get|have|receive)|what (?:is|are)|(?:i|we) (?:need|would like)) "
+    # A bare "request a quote" can be the seller's call to action.
+    r"\b(?:(?:please|(?:can|could|would) you) (?:send|give|provide|share)(?: me| us)?|"
+    r"(?:send|give|provide|share) (?:me|us)|(?:send|give|provide|share)(?= (?:your|ikarao)\b)|"
+    r"(?:can|could|may) (?:i|we) (?:get|have|receive|request)|what (?:is|are)|"
+    r"(?:i|we)(?: (?:need|request|want|would like)|['’]d like)(?: to request)?|"
+    r"(?:i am|we are|i['’]m|we['’]re) requesting) "
     r"(?:(?:your|ikarao(?:['’]s)?|a|the) )?(?:wholesale )?(?:price list|pric(?:es?|ing)|quot(?:e|ation)|(?:product )?catalog(?:ue)?)\b|"
     r"\b(?:can|could|would) you quote (?:me|us)\b|"
     r"\b(?:does|will|would) .{0,65}(?:come with|include) .{0,35}(?:subscription|membership)\b|"
@@ -437,24 +440,40 @@ def _quarantine(store, tid, summary_dict, reason='invalid'):
     """Back off this input only. Never displace a newer decision or a live lease."""
     with store.connection() as db:
         db.execute('BEGIN IMMEDIATE')
-        row = db.execute("""SELECT json_extract(summary,'$.latest_customer_message_id'),
-                                   json_extract(summary,'$.ad_input'),json_extract(summary,'$.ad_decision')
-                            FROM mail_threads WHERE mailbox=? AND id=? AND state='pending'
-                            AND recent=1 AND json_valid(summary)""", (store.mailbox, tid)).fetchone()
+        row = db.execute("""SELECT summary FROM mail_threads
+                            WHERE mailbox=? AND id=? AND state='pending' AND recent=1""",
+                         (store.mailbox, tid)).fetchone()
         if not row:
             return
-        mid, key, entry = row
-        if (summary_dict.get('latest_customer_message_id', mid) != mid
-                or summary_dict.get('ad_input', key) != key or not key):
+        try:
+            current = json.loads(row[0])
+        except (ValueError, TypeError):
+            current = None
+        if not isinstance(current, dict):
+            # json_set cannot attach a decision to a corrupt or scalar root.
+            current = {'ad_input': ''}
+        elif not isinstance(summary_dict, dict):
+            return  # The mirror repaired this row while we waited for the lock.
+        mid = current.get('latest_customer_message_id')
+        raw_key = current.get('ad_input')
+        if not isinstance(raw_key, str) or not raw_key or not isinstance(mid, str) or not mid:
+            current['ad_decision'] = dict(status='exhausted', attempts=3, kind='uncertain',
+                                          mid=mid if isinstance(mid, str) else '',
+                                          key=raw_key if isinstance(raw_key, str) else '',
+                                          next=time.time() + 3600)
+            db.execute("UPDATE mail_threads SET summary=? WHERE mailbox=? AND id=?",
+                       (json.dumps(current, ensure_ascii=False), store.mailbox, tid))
             return
-        prior = json.loads(entry) if isinstance(entry, str) and entry.startswith('{') else {}
-        if prior.get('mid') != mid or prior.get('key') != key:
+        if summary_dict.get('latest_customer_message_id') != mid or summary_dict.get('ad_input') != raw_key:
+            return
+        prior = current.get('ad_decision')
+        if not isinstance(prior, dict) or prior.get('mid') != mid or prior.get('key') != raw_key:
             prior = {}
         now = time.time()
         if prior.get('status') in ('ready', 'exhausted') or prior.get('next', 0) > now:
             return
         attempts = prior.get('attempts', 0) + 1
-        decision = dict(mid=mid, key=key, attempts=attempts, kind='uncertain', reason=reason,
+        decision = dict(mid=mid, key=raw_key, attempts=attempts, kind='uncertain', reason=reason,
                         status='exhausted' if attempts >= 3 else 'retry', next=now + 120 * attempts)
         db.execute("UPDATE mail_threads SET summary=json_set(summary,'$.ad_decision',json(?)) "
                    "WHERE mailbox=? AND id=?", (json.dumps(decision), store.mailbox, tid))
@@ -468,13 +487,21 @@ async def next_pending(store, settings, guard=None):
         with store.connection() as db:
             try:
                 reconcile(db,apply=True,mailbox=store.mailbox,limit=4)
-            except sqlite3.OperationalError as exc:
-                # Legacy backfill uses json_type before we can filter unreadable summaries.
-                if 'malformed JSON' not in str(exc):
+            except (sqlite3.OperationalError, AttributeError) as exc:
+                # Legacy backfill expects valid JSON objects before candidate filtering.
+                if isinstance(exc, sqlite3.OperationalError) and 'malformed JSON' not in str(exc):
+                    raise
+                broken = db.execute("""SELECT id FROM mail_threads
+                    WHERE mailbox=? AND state='pending' AND recent=1
+                    AND CASE WHEN json_valid(summary) THEN json_type(summary)!='object' ELSE 1 END
+                    LIMIT 1""", (store.mailbox,)).fetchone()
+                if broken:
+                    return broken[0], None, None
+                if isinstance(exc, AttributeError):
                     raise
             candidates = db.execute("""SELECT id,summary,snapshot FROM mail_threads
                 WHERE mailbox=? AND state='pending' AND recent=1 AND json_valid(summary)
-                AND length(json_extract(summary,'$.ad_input'))>0
+                AND (length(json_extract(summary,'$.ad_input'))>0 OR json_type(summary,'$.ad_input')='null')
                 AND coalesce(json_extract(summary,'$.ad_decision.status'),'') NOT IN ('ready','exhausted')
                 AND coalesce(json_extract(summary,'$.ad_decision.next'),0)<=?
                 AND (coalesce(json_extract(summary,'$.ad_decision.attempts'),0)<3
@@ -485,6 +512,8 @@ async def next_pending(store, settings, guard=None):
                 try:
                     summary = json.loads(raw)
                     mid = summary.get('latest_customer_message_id')
+                    if not isinstance(summary.get('ad_input'), str) or not isinstance(mid, str) or not mid:
+                        return tid, summary, None
                     if _has_active_danger(summary, mid):
                         continue
                     view = json.loads(zlib.decompress(packed))

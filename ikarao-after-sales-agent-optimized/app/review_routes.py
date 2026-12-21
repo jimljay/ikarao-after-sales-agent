@@ -856,9 +856,15 @@ async def rewrite(draft_id: str, payload: Rewrite, request: Request):
                 raise HTTPException(409,detail='本封来信已标为不回复，请先撤销处置。')
             await asyncio.to_thread(main.verify_leases)
             await asyncio.to_thread(archive().save_thread, fresh)
+            mid = score_message(fresh)
+            was_active = (result.get('support_plan') or {}).get('priority_safety') == 'active'
+            await main._refresh_draft_safety(result, before['thread_id'], mid, language)
+            if not was_active and (result.get('support_plan') or {}).get('priority_safety') == 'active':
+                customer_body = result['draft_reply']
+                editor_body = customer_body
             preview_id = await asyncio.to_thread(archive().event, before['thread_id'], draft_id, 'generated_preview',
                                    {**result, 'preview_body':customer_body,'base_revision':before['revision'],
-                                    'parent_message_id':score_message(fresh),'thread_revision':fresh['thread_revision'],
+                                    'parent_message_id':mid,'thread_revision':fresh['thread_revision'],
                                     'requested_language': payload.reply_language, 'actor': request.state.actor['username'],'actor_id':request.state.actor['id']})
         return {'body': customer_body, 'editor_body':editor_body,'reviewed_preview_id':preview_id, 'internal_summary': result.get('internal_summary', ''),
                 'revision': before['revision'], **review_quality({**fresh, 'body': customer_body},payload.reply_language),

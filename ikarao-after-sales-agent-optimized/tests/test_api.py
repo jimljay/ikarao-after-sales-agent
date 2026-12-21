@@ -239,7 +239,7 @@ class TestAPI(unittest.TestCase):
                     patch("app.learning.retrieve", return_value=([], 0)), \
                     patch("app.agent_runner._cached_order_evidence", return_value={"status":"not_needed", "orders":[]}):
                 result = asyncio.run(runner.process_ticket(ctx))
-                lookup.assert_called_once_with("fixture.db", self.settings.support_email, "t1", "m-t1")
+                lookup.assert_any_call("fixture.db", self.settings.support_email, "t1", "m-t1")
                 intake.assert_not_called()
                 self.assertEqual(result["case_sop"]["disposition"], "no_reply")
                 if rank < 5:
@@ -252,6 +252,70 @@ class TestAPI(unittest.TestCase):
                 self.assertEqual(result["support_plan"]["priority_safety"], "active")
                 self.assertEqual(result["draft_reply"], SAFETY_HOLDING_REPLIES["en"])
                 self.assertEqual(result["status_label"], "AI-Escalation")
+
+    def test_runner_replaces_generated_reply_when_danger_appears_during_generation(self):
+        ctx = dict(thread_id="t1", subject="Speaker question", reply_language="en",
+                   turns=[dict(role="customer", id="m-t1", body="Which cable should I use?")])
+        provider = MagicMock(provider_name="fixture", supports_images=False)
+        provider.generate_with_tools = AsyncMock(return_value=LLMGenerationResult(
+            json.dumps(good_result()), "fixture", "fixture", [], []))
+        runner = AfterSalesAgentRunner(self.settings, provider=provider)
+        reads = []
+
+        def current_rating(path, mailbox, tid, mid):
+            self.assertEqual((mailbox, tid, mid), (self.settings.support_email, "t1", "m-t1"))
+            generated = provider.generate_with_tools.await_args is not None
+            reads.append(generated)
+            if generated:
+                return dict(priority_safety="active", priority_source="automatic", business_priority=5)
+            return None
+
+        with patch("app.mail_priority.local_rating", side_effect=current_rating), \
+                patch("app.learning.retrieve", return_value=([], 0)), \
+                patch("app.agent_runner._cached_order_evidence", return_value={"status": "not_needed", "orders": []}):
+            result = asyncio.run(runner.process_ticket(ctx))
+        self.assertIn(False, reads)
+        self.assertIn(True, reads)
+        self.assertFalse(result["processing_error"])
+        self.assertEqual(result["support_plan"]["priority_code"], "danger")
+        self.assertEqual(result["support_plan"]["priority_safety"], "active")
+        self.assertEqual(result["draft_reply"], SAFETY_HOLDING_REPLIES["en"])
+        self.assertEqual(result["status_label"], "AI-Escalation")
+
+    def test_rewrite_refreshes_both_preview_bodies_when_danger_arrives_before_commit(self):
+        from types import SimpleNamespace
+        from app import review_routes
+
+        self.ready()
+        ctx = self.gmail.contexts["t1"]
+        ctx["turns"][-1]["id"] = ctx["latest_message_id"]
+        draft = dict(ctx, thread_id="t1", revision="a" * 64, thread_revision="v1", body="Old draft")
+        payload = review_routes.Rewrite(revision=draft["revision"], reply_language="en", confirmed=True)
+        request = SimpleNamespace(state=SimpleNamespace(actor={"username": "reviewer", "id": 1}))
+
+        def late_rating(path, mailbox, tid, mid):
+            self.assertEqual((mailbox, tid, mid), (self.settings.support_email, "t1", "m-t1"))
+            held = [key for _, key, _, _ in main._held_leases.get()]
+            if f"draft-create:{mailbox}:{tid}" in held:
+                self.runner.process_ticket.assert_awaited()
+                return dict(priority_safety="active", priority_source="automatic", business_priority=5)
+            return None
+
+        with patch.object(review_routes, "gmail", side_effect=[draft, ctx, draft]), \
+                patch("app.mail_disposition.active", return_value=False), \
+                patch("app.mail_priority.local_rating", side_effect=late_rating), \
+                patch.object(review_routes, "archive") as archive:
+            result = asyncio.run(review_routes.rewrite("d1", payload, request))
+        expected = initial_reply_body(SAFETY_HOLDING_REPLIES["en"])
+        self.assertEqual(result["body"], expected)
+        self.assertEqual(result["editor_body"], expected)
+        self.assertFalse(result["saved"])
+        tid, draft_id, kind, preview = archive.return_value.event.call_args.args
+        self.assertEqual((tid, draft_id, kind), ("t1", "d1", "generated_preview"))
+        self.assertEqual(preview["preview_body"], expected)
+        self.assertEqual(preview["draft_reply"], expected)
+        self.assertEqual(preview["status_label"], "AI-Escalation")
+        self.assertFalse(preview["processing_error"])
 
     def test_prepare_rechecks_no_reply_before_returning_an_advisory(self):
         ctx = self.gmail.contexts["t1"]

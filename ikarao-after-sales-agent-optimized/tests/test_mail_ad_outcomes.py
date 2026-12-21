@@ -14,6 +14,31 @@ from test_mail_outreach import BOX, NEWS, TIME, turn, view
 
 
 class PendingCampaigns(unittest.TestCase):
+    def test_object_ad_input_is_exhausted_immediately_and_never_reselected(self):
+        settings = SimpleNamespace(llm_api_key='synthetic', llm_model='fixture')
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MailArchive(str(Path(tmp) / 'archive.db'), BOX)
+            ctx = dict(view(turn('news@example.test', NEWS)), thread_id='broken')
+            store.save(ctx, dict(reply_state='pending', latest_customer_message_id='m'), [])
+            with store.connection() as db:
+                db.execute("""UPDATE mail_threads SET recent=1,
+                              summary=json_set(summary,'$.ad_input',json('{}'))""")
+
+            with patch.object(gate, '_quarantine', wraps=gate._quarantine) as quarantine, \
+                    patch.object(gate, 'decide') as decide, patch('time.time', return_value=1000) as now:
+                asyncio.run(gate.next_pending(store, settings))
+                with store.connection() as db:
+                    summary = json.loads(db.execute('SELECT summary FROM mail_threads').fetchone()[0])
+                entry = summary['ad_decision']
+                self.assertEqual(entry['status'], 'exhausted')
+                self.assertEqual(entry['kind'], 'uncertain')
+                quarantine.reset_mock()
+                for instant in (1001, entry['next'] + 1):
+                    now.return_value = instant
+                    asyncio.run(gate.next_pending(store, settings))
+                quarantine.assert_not_called()
+                decide.assert_not_awaited()
+
     def test_invalid_inputs_back_off_and_exhaust_without_blocking_healthy_rows(self):
         settings = SimpleNamespace(llm_api_key='synthetic', llm_model='fixture')
         for fault in ('corrupt_snapshot', 'mismatched_key'):

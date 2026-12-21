@@ -528,30 +528,45 @@ class AfterSalesAgentRunner:
         from app.reply_focus import context as focus_context,review as review_focus
         focus=focus_context(turns)
         subject = thread_ctx.get("subject") or ""
+
+        async def current_rating():
+            if not thread_ctx.get('thread_id') or not customer_turns:
+                return None
+            from app.mail_sync import archive_path
+            from app.mail_priority import local_rating
+            return await asyncio.to_thread(local_rating, archive_path(), self.settings.support_email,
+                                           thread_ctx['thread_id'], customer_turns[-1].get('id'))
+
+        def needs_safety_hold(rating):
+            return (rating and rating.get('priority_safety') == 'active'
+                    and not (rating.get('priority_source') == 'manual' and (rating.get('business_priority') or 0) < 5))
+
+        def promote_safety(plan, triage):
+            from app.turn_priority import POLICY
+            rank, reason, action = POLICY['danger']
+            plan = dict(plan, priority_safety='active', priority_transport=False, priority_code='danger',
+                        priority=rank, priority_reason=reason, priority_action=action)
+            if SAFETY_RISK not in triage.business_risks:
+                triage = replace(triage, business_risks=[*triage.business_risks, SAFETY_RISK])
+            return plan, triage
+
+        rating = await current_rating()
         ad_decision = 'uncertain'
-        if self.mail_intake and not thread_ctx.get('followup_instruction'):
+        if self.mail_intake and not thread_ctx.get('followup_instruction') and not needs_safety_hold(rating):
             ad_decision = await self.mail_intake(thread_ctx, self.settings, self.provider)
+            if ad_decision in ('in_progress', 'pure_promotion'):
+                # Classification may have waited for another worker before suppressing the draft.
+                rating = await current_rating()
+                if needs_safety_hold(rating):
+                    ad_decision = 'uncertain'
         if ad_decision == 'in_progress':
             return dict(processing_error=True, status_label='AI-Escalation', draft_reply='',
                         reason='广告分类仍在处理，请稍后重试。')
         campaign = ad_decision == 'pure_promotion'
         triage, sop, plan = assess_turn(turns, latest_customer_text, subject, self.settings.support_email, campaign=campaign)
         sop_audit = {k:sop[k] for k in ('version','ids','disposition')}
-        rating = None
-        if thread_ctx.get('thread_id') and customer_turns:
-            from app.mail_sync import archive_path
-            from app.mail_priority import local_rating
-            rating = await asyncio.to_thread(local_rating, archive_path(), self.settings.support_email,
-                                             thread_ctx['thread_id'], customer_turns[-1].get('id'))
-        if rating and rating.get('priority_safety') == 'active':
-            downgraded = rating.get('priority_source') == 'manual' and (rating.get('business_priority') or 0) < 5
-            if not downgraded:
-                from app.turn_priority import POLICY
-                rank, reason, action = POLICY['danger']
-                plan = dict(plan, priority_safety='active', priority_transport=False, priority_code='danger',
-                            priority=rank, priority_reason=reason, priority_action=action)
-                if SAFETY_RISK not in triage.business_risks:
-                    triage = replace(triage, business_risks=[*triage.business_risks, SAFETY_RISK])
+        if needs_safety_hold(rating):
+            plan, triage = promote_safety(plan, triage)
         if sop['disposition'] == 'no_reply' and SAFETY_RISK not in triage.business_risks:
             reason = '建议不回复，请人工确认是否仍有待办。原邮件和草稿保持不变。'
             return dict(processing_error=False, draft_reply='', status_label='AI-Escalation',
@@ -1027,9 +1042,17 @@ class AfterSalesAgentRunner:
                 guarded['status_label']='AI-Escalation'
                 focus_verdict={'status':'blocked','reason':reason}
                 outgoing=''
+        # Triage can finish during generation or review, including a failed model call.
+        # Keep an existing hold or an explicit manual downgrade of that danger.
+        if plan.get('priority_safety') != 'active' and (rating or {}).get('priority_safety') != 'active':
+            rating = await current_rating()
+            if needs_safety_hold(rating):
+                plan, triage = promote_safety(plan, triage)
         if rating and rating.get('priority_source') == 'manual':
             plan = dict(plan, priority=rating['business_priority'], priority_source='manual',
                         priority_reason=rating.get('priority_reason', plan.get('priority_reason')))
+            if 'priority_revision' in rating:
+                plan['priority_revision'] = rating['priority_revision']
         if plan.get('priority_transport'):
             from app.turn_priority import RETURN_HOLD
             outgoing=RETURN_HOLD[choice]

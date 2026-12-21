@@ -84,6 +84,20 @@ class ModelCampaign(unittest.TestCase):
                 self.assertEqual(gate._finish(self.store, 't', mark, 'pure_promotion', 'fixture'), rank < 5)
                 self.assertEqual(gate.cached(self.summary(), 'm'), 'uncertain' if rank == 5 else 'pure_promotion')
 
+    def test_seller_quote_call_to_action_is_not_a_buyer_request(self):
+        pitch = 'Our factory makes speakers. See our wholesale price list. Request a quote today.'
+        self.assertIsNone(gate._BUYER.search(pitch))
+        self.assertEqual(gate.prior_result(gate.inputs(view(turn(body=pitch)), BOX)), 'pure_promotion')
+
+    def test_manufacturer_requesting_our_price_list_is_not_promotion(self):
+        subject = 'Please send us your price list'
+        body = 'We manufacture audio products and would like to add Ikarao to our catalogue.'
+        message = dict(turn(body=body), subject=subject)
+        source = gate.inputs(view(message), BOX)
+        self.assertIsNotNone(source)
+        self.assertFalse(source[2])
+        self.assertNotEqual(gate.prior_result(source), 'pure_promotion')
+
     def test_buyer_requests_take_precedence_over_supplier_and_trade_terms(self):
         pitch = 'Our factory makes speakers. See our wholesale price list.'
         self.assertTrue(gate._supplier_offer(pitch))

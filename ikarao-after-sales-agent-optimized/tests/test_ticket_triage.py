@@ -168,6 +168,23 @@ class TicketTriage(unittest.TestCase):
     def run_worker(self):
         return asyncio.run(worker.process(self.store,self.settings,self.provider))
 
+    def test_claim_skips_newer_rows_missing_message_id_or_input_hash(self):
+        valid = msg('Which cable should I use?')
+        self.save(valid)
+        expected_hash = self.summary()['triage_input_hash']
+        for hour, field in enumerate(('latest_customer_message_id', 'triage_input_hash'), 1):
+            self.save(msg('Which cable should I use?', hour), tid=field)
+            with self.store.connection() as db:
+                db.execute('UPDATE mail_threads SET summary=json_remove(summary, ?) WHERE id=?',
+                           ('$.' + field, field))
+
+        tid, _, mark = worker.claim(self.store, 100)
+        self.assertEqual(tid, 't')
+        self.assertEqual(mark['mid'], valid['id'])
+        self.assertEqual(mark['input_hash'], expected_hash)
+        self.assertEqual(mark['status'], 'running')
+        self.assertIsNone(worker.claim(self.store, 101))
+
     def test_ad_gate_exception_still_runs_triage_and_restores_background_context(self):
         from app import mailboxes, stability
 
