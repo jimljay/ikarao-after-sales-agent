@@ -121,7 +121,9 @@ class Pipeline(unittest.TestCase):
             dict(id='m-t1',role='customer',sender='qa@example.test',body='My Break X1 screen is damaged. Can you help?')],
             attachments=[{k:v for k,v in f.items() if k!='data'} for f in self.files])
         self.gmail.prepare_document_files=MagicMock(return_value=self.files)
-        self.ocr=patch.object(docs,'ocr_image',side_effect=[reading('SN: '+SN),reading('Amazon Order # '+ORDER)])
+        # Supply the exact SN line score produced by the OCR reader before frame merging.
+        serial_reading = docs._ocr_result([dict(text='SN: '+SN, confidence=.99)], 'apple-vision')
+        self.ocr=patch.object(docs,'ocr_image',side_effect=[serial_reading,reading('Amazon Order # '+ORDER)])
         self.ocr.start()
         self.addCleanup(self.ocr.stop)
 
@@ -214,6 +216,48 @@ class Pipeline(unittest.TestCase):
                         [('appearance', 'power light on', 'ocr'), (field, value, 'vision')],
                     )
                     self.assertEqual(image['candidates'], [])
+
+    def test_vision_timeout_preserves_saved_evidence_until_successful_retry(self):
+        archive = mail_sync.store()
+        attachment = self.files[0]
+        source = {key: attachment[key] for key in ('message_id', 'filename', 'index')}
+        result = {'attachment_readings': [row('Power light on', **source)]}
+        original = evidence.decode(json.dumps(dict(kind='fault', observations=[
+            dict(field='symptom', value='cracked screen', clear=True),
+            dict(field='symptom', value='blank screen', clear=False)])))
+        replacement = evidence.decode(json.dumps(dict(kind='accessory', observations=[
+            dict(field='accessory', value='microphone', clear=True)])))
+        now = 1_800_000_000
+        with (
+            patch.object(evidence, 'time', SimpleNamespace(time=lambda: now)),
+            patch.object(evidence, '_vision', side_effect=[original, TimeoutError(), replacement]) as vision,
+        ):
+            asyncio.run(evidence.augment(self.ctx, [attachment], result))
+            saved, = archive.message_readings('t1', docs.ENGINE)
+            self.assertEqual(saved['image_evidence']['kind'], 'fault')
+            self.assertEqual(saved['image_evidence']['facts'][-1]['value'], 'cracked screen')
+            self.assertEqual(saved['image_evidence']['candidates'][0]['value'], 'blank screen')
+
+            now = saved['vision_expires']
+            result = {'attachment_readings': archive.message_readings('t1', docs.ENGINE)}
+            for _ in range(2):  # Timeout, then a cached retry_after response.
+                asyncio.run(evidence.augment(self.ctx, [attachment], result))
+                self.assertEqual(vision.await_count, 2)
+                self.assertEqual(result['attachment_readings'], [saved])
+                self.assertEqual(archive.message_readings('t1', docs.ENGINE), [saved])
+
+            now += 91
+            asyncio.run(evidence.augment(self.ctx, [attachment], result))
+            self.assertEqual(vision.await_count, 3)
+            updated, = archive.message_readings('t1', docs.ENGINE)
+            self.assertEqual(result['attachment_readings'], [updated])
+            self.assertGreater(updated['vision_expires'], now)
+            image = updated['image_evidence']
+            self.assertEqual(image['methods'], ['ocr', 'vision'])
+            self.assertEqual(image['kind'], 'accessory')
+            self.assertCountEqual([(f['method'], f['value']) for f in image['facts']],
+                                  [('ocr', 'power light on'), ('vision', 'microphone')])
+            self.assertEqual(image['candidates'], [])
 
     def test_rewrite_real_provider_interface_snapshots_and_cache(self):
         main._agent_runner=AfterSalesAgentRunner(main.get_settings(),provider=self.provider)

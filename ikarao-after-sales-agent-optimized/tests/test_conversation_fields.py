@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock
 
-from app import customer_inquiry,customer_profiles,inquiry_resolution
+from app import customer_inquiry,customer_profiles,image_evidence,inquiry_resolution,purchase_channels
 from app.workbench_features import FeatureStore,extract_candidates
 
 
@@ -113,6 +113,45 @@ class ConversationFields(unittest.IsolatedAsyncioTestCase):
             with self.subTest(prefix=prefix):
                 self.assertEqual(channels(prefix+order),[])
         self.assertEqual(channels('Amazon Order # pending'),[])
+
+    def test_manual_order_correction_drops_only_mismatched_automatic_channel(self):
+        order = '123-1234567-7654321'
+        self.add('My Break X1 is defective. Amazon Order # ' + order)
+        current = customer_inquiry.ensure(self.store, self.view, self.buyer)
+        summary, _, sources = self.summary()
+        self.assertEqual(summary['channel'], 'Amazon')
+        self.assertEqual(sources['channel']['purchase_order'], order)
+
+        saved = customer_profiles.manual_save(self.store, self.buyer, {'order_number':'IKA22222'},
+            [], 0, 'Staff', 'current', inquiry_revision=current['revision'])
+        summary, _, sources = self.summary()
+        self.assertEqual(summary['order_number'], 'IKA22222')
+        self.assertNotIn('channel', summary)
+        self.assertNotIn('channel', sources)
+
+        customer_profiles.manual_save(self.store, self.buyer, {'channel':'Walmart'},
+            [], saved['revision'], 'Staff', 'current', inquiry_revision=current['revision'])
+        summary, _, sources = self.summary()
+        self.assertEqual(summary['channel'], 'Walmart')
+        self.assertEqual(sources['channel']['method'], 'manual')
+
+    def test_ocr_channel_checks_order_on_same_attachment_only(self):
+        receipt = image_evidence.local(dict(kind='image', status='read', confidence=.96,
+            message_id='m', index=0, text='Order number: IKA11111\nPurchase Platform: Amazon'))
+        self.view['attachment_readings'] = [receipt]
+        inquiry = {'latest_message_id':'m'}
+        for mid, index, order, keep in [('m', 0, 'IKA22222', False), ('m', 0, 'IKA11111', True),
+                                        ('m', 1, 'IKA22222', True), ('other', 0, 'IKA22222', True)]:
+            with self.subTest(mid=mid, index=index, order=order):
+                summary = dict(channel='Amazon', order_number=order)
+                sources = {'channel':dict(method='attachment_ocr', message_id=mid, index=index)}
+                purchase_channels.project(summary, sources, [], [], inquiry, self.view)
+                if keep:
+                    self.assertEqual(summary['channel'], 'Amazon')
+                    self.assertEqual(sources['channel']['method'], 'attachment_ocr')
+                else:
+                    self.assertNotIn('channel', summary)
+                    self.assertNotIn('channel', sources)
 
     def test_amazon_existing_order_reopen_and_manual_override(self):
         order='123-1234567-7654321'

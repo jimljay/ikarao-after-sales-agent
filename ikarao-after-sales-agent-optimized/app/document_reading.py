@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import hashlib
 import io
 import json
+import math
 import os
 import platform
 import re
@@ -283,26 +284,43 @@ def ocr_image(data):
     rows=json.loads(result.stdout)
     return _ocr_result(rows,'apple-vision')
 
+def _strip_text_bands(strip):
+    rows=''.join('1' if sum(px<130 for px in strip.crop((0,y,strip.width,y+1)).getdata())>=6 else '0'
+                 for y in range(strip.height))
+    return [(m.start(),m.end()) for m in re.finditer('1+',rows) if len(m[0])>=6]
+
+
 def _printed_serial(strip):
-    """Read only the line under the code; never trust a bare order barcode."""
-    from PIL import Image
+    """Read up to three printed lines independently of the decoded value."""
+    from PIL import Image,ImageOps
     executable=shutil.which('tesseract')
-    if executable:
-        # A mostly empty strip or remnants of barcode bars confuse page segmentation.
-        # Isolate a single text band without using the decoded value as a hint.
-        from PIL import ImageOps
-        rows=''.join('1' if sum(px<130 for px in strip.crop((0,y,strip.width,y+1)).getdata())>=6 else '0'
-                     for y in range(strip.height))
-        band=max(re.finditer('1+',rows),key=lambda m:len(m[0]),default=None)
-        if band and len(band[0])>=6:
-            strip=ImageOps.expand(strip.crop((0,band.start(),strip.width,band.end())),border=18,fill=255)
-    buf=io.BytesIO()
-    strip.resize((strip.width*2,strip.height*2),Image.Resampling.BICUBIC).save(buf,format='PNG')
+    def png(line):
+        buf=io.BytesIO()
+        line.resize((line.width*2,line.height*2),Image.Resampling.BICUBIC).save(buf,format='PNG')
+        return buf.getvalue()
+
     if not executable:
-        return ocr_image(buf.getvalue())['text'] if platform.system()=='Darwin' else ''
-    result=subprocess.run([executable,'stdin','stdout','-l','eng','--psm','7'],
-                          input=buf.getvalue(),capture_output=True,timeout=5)
-    return result.stdout.decode('utf8','replace') if not result.returncode else ''
+        return ocr_image(png(strip))['text'] if platform.system()=='Darwin' else ''
+    bands=_strip_text_bands(strip)
+    lines=[ImageOps.expand(strip.crop((0,start,strip.width,end)),border=18,fill=255)
+           for start,end in bands[:3]]
+    printed=[]
+    for line in lines or [strip]:
+        result=subprocess.run([executable,'stdin','stdout','-l','eng','--psm','7'],
+                              input=png(line),capture_output=True,timeout=5)
+        if not result.returncode:
+            printed.append(result.stdout.decode('utf8','replace').strip())
+    return '\n'.join(filter(None,printed))
+
+
+def _barcode_strip_box(upright,p):
+    left=min(p.top_left.x,p.bottom_left.x)
+    right=max(p.top_right.x,p.bottom_right.x)
+    width=right-left
+    bottom=max(p.bottom_left.y,p.bottom_right.y)
+    if width<100 or bottom>=upright.height-5:return None
+    return (max(0,left-round(.05*width)),bottom,
+            min(upright.width,right+round(.05*width)),min(upright.height,bottom+round(.135*width)))
 
 
 def _barcode_label(image, *, decoded=None):
@@ -333,15 +351,9 @@ def _barcode_label(image, *, decoded=None):
     upright=frame.rotate(rotation,expand=True,fillcolor=255) if rotation else frame
     for item in zx.read_barcodes(upright,formats=zx.BarcodeFormat.Code128):
         if not item.valid or item.text!=token or item.rotation!=0:continue
-        p=item.position
-        left=min(p.top_left.x,p.bottom_left.x)
-        right=max(p.top_right.x,p.bottom_right.x)
-        width=right-left
-        bottom=max(p.bottom_left.y,p.bottom_right.y)
-        if width<100 or bottom>=upright.height-5:continue
-        strip=upright.crop((max(0,left-round(.05*width)),bottom,
-                            min(upright.width,right+round(.05*width)),min(upright.height,bottom+round(.135*width))))
-        printed=_printed_serial(strip)
+        box=_barcode_strip_box(upright,item.position)
+        if box is None:continue
+        printed=_printed_serial(upright.crop(box))
         labels=set()
         for line in printed.splitlines():
             match=re.search(r'(?i:\b(?:S\s*/?\s*N|Serial\s*(?:Number|No\.?))|序列[号號])\s*[:：#]?\s*'
@@ -366,16 +378,29 @@ def _same_printed_line(image, token, centres):
     if len(codes) != 1:
         return False
     pos = codes[0].position
-    start, end = pos.bottom_left, pos.bottom_right
-    dx, dy = end.x-start.x, end.y-start.y
-    squared = dx*dx + dy*dy
-    if squared < 100**2:
+    x, y = centres[0][0]*frame.width, centres[0][1]*frame.height
+    rotation = codes[0].rotation
+    if rotation:
+        # ZXing's scan edges can swap on quarter turns. Rotate the OCR centre
+        # with the expanded PIL canvas and measure only against the upright scan.
+        x, y = x - frame.width/2, y - frame.height/2
+        frame = frame.rotate(rotation, expand=True, fillcolor=255)
+        angle = math.radians(rotation)
+        c, s = math.cos(angle), math.sin(angle)
+        x, y = frame.width/2 + c*x + s*y, frame.height/2 - s*x + c*y
+        upright = [b for b in zx.read_barcodes(frame, formats=zx.BarcodeFormat.Code128)
+                   if b.valid and b.text == token and b.rotation == 0]
+        if len(upright) != 1:
+            return False
+        pos = upright[0].position
+    box = _barcode_strip_box(frame, pos)
+    if box is None or not pos.bottom_left.x <= x <= pos.bottom_right.x:
         return False
-    x = centres[0][0]*frame.width - start.x
-    y = centres[0][1]*frame.height - start.y
-    along = (x*dx + y*dy)/squared
-    below = (y*dx - x*dy)/squared
-    return 0 <= along <= 1 and -.01 <= below <= .135
+    bands = _strip_text_bands(frame.crop(box))
+    if len(bands) != 1:
+        return False
+    below_px = y - box[1]
+    return bands[0][0] <= below_px < bands[0][1]
 
 
 def _with_barcode(image,reading):
@@ -606,6 +631,35 @@ def _recognition_lock(archive,data):
     return attachment_lock(Path(archive.path).parent/'.image-reads'/digest)
 
 
+def _image_backoff(row,now):
+    if now < row.get('image_upgrade_retry_after',0):
+        return True
+    if row.get('image_target_engine',row.get('image_engine')) != IMAGE_ENGINE:
+        return False
+    if row.get('image_attempts',0) >= 3:
+        # Only a legacy upgrade starts another cycle after its cooldown.
+        return row.get('image_engine') == IMAGE_ENGINE and row.get('retryable',False)
+    return now < row.get('image_retry_at',0)
+
+
+def _retry_image(result,previous):
+    now=time()
+    target=previous.get('image_target_engine',previous.get('image_engine'))
+    attempts=(previous.get('image_attempts',0) if target==IMAGE_ENGINE else 0)+1
+    if 0 < previous.get('image_upgrade_retry_after',0) <= now:
+        attempts=1
+    # Keep the engine that produced the evidence separate from the attempted upgrade.
+    if previous.get('status')=='read' and (not result.get('image_evidence',{}).get('facts') or result['status']!='read'):
+        result={**previous,'retryable':True,'error':'重新识别暂不可用，已保留上一次结果。'}
+        result.pop('image_upgrade_retry_after',None)
+        if result.get('image_engine')!=IMAGE_ENGINE and attempts>=3:
+            result['image_upgrade_retry_after']=now+IMAGE_UPGRADE_RETRY_SECONDS
+    else:
+        result={**result,'image_engine':IMAGE_ENGINE}
+    return {**result,'image_target_engine':IMAGE_ENGINE,'image_attempts':attempts,
+            'image_retry_at':now+(0 if attempts==1 else 120)}
+
+
 def inspect_files(context,files,*,archive=None):
     from app.mail_sync import store
     from app import image_evidence as evidence
@@ -618,8 +672,7 @@ def inspect_files(context,files,*,archive=None):
     for file in files:
         local_image=evidence.is_image(file)
         previous=prior.get(file_key(file),{})
-        if (not context.get('refresh_image_readings') and previous.get('retryable')
-                and previous.get('image_engine')==IMAGE_ENGINE and not _retry_due(previous)):
+        if local_image and not context.get('refresh_image_readings') and _image_backoff(previous,time()):
             readings.append(dict(previous))
             continue
         result=file.get('read_error')
@@ -651,17 +704,18 @@ def inspect_files(context,files,*,archive=None):
                                 result.update(status='retryable_error',error='图片识别暂不可用，可以重试。')
                         if result['status']!='read':result['image_evidence'].update(status='failed',limitations=result.get('error','无法读取图片。'))
                     if result['status']=='read' and not result.get('retryable'):archive.save_reading(data,cache_engine,result)
-        elif evidence.is_image(file) and result.get('status')=='failed':
+        elif local_image and result.get('status')=='failed':
             result={**result,'image_engine':IMAGE_ENGINE}
-        if evidence.is_image(file) and (result['status']=='retryable_error' or result.get('retryable')):
-            attempts=(previous.get('image_attempts',0) if previous.get('image_engine')==IMAGE_ENGINE else 0)+1
-            # A refresh failure cannot erase stronger evidence, including a previous engine's reading.
-            if previous.get('status')=='read' and (not result.get('image_evidence',{}).get('facts') or result['status']!='read'):
-                result={**previous,'retryable':True,'error':'重新识别暂不可用，已保留上一次结果。'}
-            result={**result,'image_engine':IMAGE_ENGINE,'image_attempts':attempts,
-                    'image_retry_at':time()+(0 if attempts==1 else 120)}
+        # Bind fresh evidence to this attachment before retry handling. A saved
+        # reading already has its own evidence and must survive a failed upgrade intact.
         if result.get('image_evidence'):
             result={**result,'image_evidence':evidence.project({**result,**{k:file.get(k) for k in ('message_id','index','filename')}})}
+        if local_image and (result['status']=='retryable_error' or result.get('retryable')):
+            result=_retry_image(result,previous)
+        elif local_image and result['status']=='read':
+            result={**result,'image_engine':IMAGE_ENGINE}
+            for key in ('image_target_engine','image_attempts','image_retry_at','image_upgrade_retry_after'):
+                result.pop(key,None)
         row={**result,'mime_type':file['mime_type'],'filename':file['filename'],'message_id':file.get('message_id',''),
              'index':file['index'],'retryable':result['status']=='retryable_error' or bool(result.get('retryable'))}
         retry_after=time()+IMAGE_UPGRADE_RETRY_SECONDS if local_image and row['status']!='read' and not row['retryable'] else None
@@ -747,8 +801,7 @@ _photo_repairs={}
 
 
 def _retry_due(row):
-    return (row.get('retryable') and row.get('image_attempts',0)<3
-            and row.get('image_retry_at',0)<=time())
+    return row.get('retryable') and not _image_backoff(row,time())
 
 
 def _photos_to_upgrade(latest,readings):
@@ -761,7 +814,9 @@ def _photos_to_upgrade(latest,readings):
         if not item.get('mime_type','').startswith('image/'):
             continue
         row=by_key.get((mid,index,item.get('filename','')),{})
-        if (row.get('image_engine')!=IMAGE_ENGINE or _retry_due(row)) and now>=row.get('image_upgrade_retry_after',0):
+        if _image_backoff(row,now):
+            continue
+        if row.get('image_engine')!=IMAGE_ENGINE or row.get('retryable'):
             yield index,item,row
 
 
@@ -774,8 +829,7 @@ def _local_photos(archive,view,latest,readings):
     files=[];parts=None;size=0
     for index,item,row in _photos_to_upgrade(latest,readings):
         name=item.get('filename','')
-        if (row.get('image_engine')==IMAGE_ENGINE and not _retry_due(row) or
-                not paddle_evidence.enabled() and row.get('image_evidence') and row.get('status')=='read' and row.get('text') and any(
+        if (not paddle_evidence.enabled() and row.get('image_evidence') and row.get('status')=='read' and row.get('text') and any(
                     reliability(part)!='needs_review' and any(matches(part['text'],complete=True))
                     for part in reading_parts(row))):
             continue
@@ -988,7 +1042,8 @@ async def finish_draft_readings(context):
         readings=result.get('attachment_readings',[])
         for index,row in enumerate(readings):
             # Image results and their retry deadlines were saved by inspect_files.
-            if row.get('image_engine')==IMAGE_ENGINE or 'image_upgrade_retry_after' in row:
+            if (row.get('image_engine')==IMAGE_ENGINE or row.get('image_target_engine')==IMAGE_ENGINE
+                    or 'image_upgrade_retry_after' in row):
                 continue
             if row.get('status')!='read':
                 readings[index]=archive.save_message_reading(context['thread_id'],ENGINE,row,local_image=is_image(row))
@@ -1009,7 +1064,8 @@ async def enrich_for_draft(context):
     context={**context,'attachments':files}
     if not files:return {**context,'attachment_readings':[],'attachment_text':''}
     if all(is_image(f) for f in files) and not enabled():
-        # Gmail message IDs and part indexes are immutable within the mailbox.
+        # Only the engine that produced the reading can satisfy the cache check.
+        # A pending upgrade's image_target_engine is not evidence of completion.
         cached=await asyncio.to_thread(available_for_draft,context)
         if all(r.get('image_engine')==IMAGE_ENGINE and not _retry_due(r) and (
                 (r.get('image_evidence') and r.get('status')=='read') or r.get('status')=='retryable_error')

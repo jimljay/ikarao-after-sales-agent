@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import test_api
 from app import main
 from app.agent_runner import AfterSalesAgentRunner
-from app.attachment_reply import promised_video
+from app.attachment_reply import claims_video_received, promised_video
 from app.llm_providers import LLMGenerationResult
 from app.quick_reply import first_reply
 from app.reply_format import format_reply, generated_content
@@ -37,6 +37,22 @@ class RussianReplyLanguage(unittest.TestCase):
         self.assertTrue(mismatched_generated_language(RU + ' Please send the file again.', 'ru'))
         self.assertEqual(first_reply({'turns':[customer('Спасибо!')]})['language'], 'ru')
         self.assertEqual(format_reply(generated_content('Здравствуйте! '+RU),{},'ru').count('Здравствуйте'),1)
+
+    def test_promised_recording_and_positive_claims(self):
+        for text in ('Завтра пришлю запись.', 'Завтра пришлю записи.'):
+            with self.subTest(text=text):
+                self.assertTrue(promised_video({}, customer(text), text))
+        for reply in ('Мы уже просмотрели вашу запись.', 'Мы получили ваши записи.',
+                      'Мы видели эту запись.', 'Спасибо за эти записи.', 'Благодарим за ваше видео.'):
+            with self.subTest(reply=reply):
+                self.assertTrue(claims_video_received(reply))
+
+    def test_negated_and_future_recording_claims(self):
+        for reply in ('Мы пока не получили вашу запись.', 'Когда мы получим вашу запись',
+                      'Мы ещё не видели эти записи.', 'Мы не смогли посмотреть вашу запись.',
+                      'Нам не удалось просмотреть ваше видео.', 'Вы не прислали нам запись.'):
+            with self.subTest(reply=reply):
+                self.assertFalse(claims_video_received(reply))
 
     def test_only_current_video_evidence_counts(self):
         turn = customer(MESSAGE)

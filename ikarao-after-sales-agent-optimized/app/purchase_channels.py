@@ -32,14 +32,26 @@ def project(summary, sources, ambiguous, candidates, inquiry, view):
     if source.get('method') == 'manual' and not original:
         return
     order = summary.get('order_number')
+    if original and source.get('method') != 'manual':
+        source_order = source.get('purchase_order')
+        if source_order and source_order != order:
+            original, source = '', {}
+    ocr_channel = bool(original) and source.get('method') == 'attachment_ocr'
+    images = None
+    if view.get('attachment_readings') and ('channel' in ambiguous or ocr_channel):
+        from app.image_evidence import for_inquiry
+        images = for_inquiry(view, inquiry)
+    if images and ocr_channel:
+        attachment = (source.get('message_id'), source.get('index'))
+        if any(f['field'] == 'order_number' and f['value'] != order
+               and (f['message_id'], f['index']) == attachment for f in images['facts']):
+            original, source = '', {}
     current = inquiry.get('latest_message_id')
     rows = [c for c in candidates if c.get('field')=='channel' and categories(c.get('value'))
             and c.get('thread_id')==view['thread_id'] and not c.get('review_only')]
     distinct_orders = {c['value'] for c in candidates if c.get('field')=='order_number'}
     image_conflict = False
-    if 'channel' in ambiguous and view.get('attachment_readings'):
-        from app.image_evidence import for_inquiry
-        images = for_inquiry(view,inquiry)
+    if 'channel' in ambiguous and images:
         image_conflict = any(f['field'] in {'channel','order_number','product'}
                              for f in images['conflicts']) or any(
             f['field']=='channel' for f in images['facts'])
@@ -58,3 +70,5 @@ def project(summary, sources, ambiguous, candidates, inquiry, view):
             ambiguous.remove('channel')
     else:
         summary.pop('channel',None)
+        if sources.get('channel', {}).get('method') != 'manual':
+            sources.pop('channel', None)

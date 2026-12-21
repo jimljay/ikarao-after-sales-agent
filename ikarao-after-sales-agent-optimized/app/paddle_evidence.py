@@ -140,7 +140,10 @@ def combine(data, reading):
         reading['serial_conflict'] = True
         reading.pop('verified_code128',None)
     for raw in list(dict.fromkeys(original_tokens))[:12]:
+        idx = str(text.count('\n') + 1 if text else 0)
         text += ('\n' if text else '') + 'SN: ' + raw
+        line_scores[idx] = 0
+        sn_scores[idx] = 0
     if text and not reading.get('text'):
         reading.update(kind='image',engine='paddle-local',status='read',confidence=None)
         reading.pop('error', None)

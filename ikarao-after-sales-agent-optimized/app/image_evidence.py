@@ -148,8 +148,15 @@ def local(row):
         for key in ('verified_code128', 'unverified_code128'):
             if row.get(key):
                 values.add(row[key])
-        raw += ''.join('\nSN: ' + v for v in sorted(corrected))
-        row = {**row, 'text': raw, 'serial_conflict': bool(row.get('serial_conflict') or len(values) > 1)}
+        sn_scores = dict(row.get('sn_scores') or {})
+        line_scores = dict(row.get('line_scores') or {})
+        for v in sorted(corrected):
+            idx = str(raw.count('\n') + 1 if raw else 0)
+            raw += ('\n' if raw else '') + 'SN: ' + v
+            sn_scores[idx] = 0
+            line_scores[idx] = 0
+        row = {**row, 'text': raw, 'sn_scores': sn_scores, 'line_scores': line_scores,
+               'serial_conflict': bool(row.get('serial_conflict') or len(values) > 1)}
 
     blocked=bool(row.get('vision_blocked')) or _private(raw)
     # Preserve the original line indices when removing instructions. Never let a
@@ -232,10 +239,17 @@ def local(row):
         field,value=fact['field'],fact['value']
         if field=='serial_number':
             if fact['method']=='barcode' and row.get('verified_code128')==value:barcode_line=len(lines)
-            exact_scores=[v for k,v in row.get('sn_scores',{}).items()
-                          if isinstance(v,(int,float)) and k.isdigit() and int(k)<len(raw_lines)
-                          and any(m[0]==value for m in sn_device.matches(raw_lines[int(k)],complete=True))]
-            scores[str(len(lines))]=max(exact_scores,default=row.get('confidence')) if fact in item['facts'] else None
+            score = None
+            if fact in item['facts']:
+                sn_scores = row.get('sn_scores')
+                if sn_scores is None:
+                    score = row.get('confidence')
+                else:
+                    exact_scores = [v for k,v in sn_scores.items()
+                                    if isinstance(v,(int,float)) and k.isdigit() and int(k)<len(raw_lines)
+                                    and any(m[0]==value for m in sn_device.matches(raw_lines[int(k)],complete=True))]
+                    score = max(exact_scores, default=None)
+            scores[str(len(lines))] = score
         elif fact not in item['facts'] or field not in LABELS:continue
         lines.append(('CODE ' if field=='error_code' else LABELS[field]+': ')+value)
     clean={k:v for k,v in row.items() if k not in ('text','sn_scores','barcode_line','verified_code128','unverified_code128','line_scores')}
@@ -379,16 +393,16 @@ async def augment(context,files,result):
         if key not in tasks:tasks[key]=asyncio.create_task(read(data))
         item=row['image_evidence']
         response=await tasks[key]
-        if 'vision' in item['methods']:
-            item['methods'].remove('vision')
-            item['kind']=row.pop('vision_local_kind','other')
-            for bucket in ('facts','candidates'):
-                item[bucket]=[fact for fact in item[bucket] if fact['method']!='vision']
-            row.pop('vision_engine',None)
-            row.pop('vision_expires',None)
         if response.get('retry_after'):
+            if 'vision' in item['methods']:
+                return
             item.update(status='partial',limitations='整图分析暂不可用，仅使用本地识别结果。')
         else:
+            if 'vision' in item['methods']:
+                item['methods'].remove('vision')
+                item['kind']=row.pop('vision_local_kind','other')
+                for bucket in ('facts','candidates'):
+                    item[bucket]=[fact for fact in item[bucket] if fact['method']!='vision']
             row.update(vision_engine=engine,vision_expires=response['expires'],vision_local_kind=item['kind'])
             item['methods'].append('vision')
             if response['kind']!='other' and item['kind']=='other':item['kind']=response['kind']

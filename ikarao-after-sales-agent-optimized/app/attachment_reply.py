@@ -3,10 +3,15 @@ import json
 import re
 from pathlib import Path
 
+_RU_VIDEO = r"(?:видео\w*|запис[ьи]\w*)"
+
 
 def promised_video(context, turn, authored):
     """A promised recording is separate from any files in earlier turns."""
-    if not re.search(r"\b(?:пришлю|отправлю|направлю|вышлю|запишу|will (?:also )?(?:send|share|record)|(?:i|we)[’']ll (?:also )?(?:send|share))\b[^.!?。！？\n]{0,90}\b(?:видео\w*|запись|video|recording)\b", authored, re.I):
+    if not re.search(
+            r"\b(?:пришлю|отправлю|направлю|вышлю|запишу|will (?:also )?(?:send|share|record)|"
+            r"(?:i|we)[’']ll (?:also )?(?:send|share))\b[^.!?。！？\n]{0,90}"
+            rf"\b(?:{_RU_VIDEO}|video|recording)\b", authored, re.I):
         return False
     mid = turn.get('id')
     files = list(turn.get('attachments') or [])
@@ -24,11 +29,17 @@ def promised_video(context, turn, authored):
 def claims_video_received(reply):
     # Do not turn "we haven't received the video" or "when we receive the video"
     # into a positive assertion merely because the same verbs are present.
-    positive = re.sub(r"(?i)\b(?:not yet|not|never|haven't|haven’t|не|не были)\s+(?:yet\s+)?(?:received|reviewed|получили|посмотрели|просмотрели)\b", '', reply)
+    positive = re.sub(
+        r"\b(?:not yet|not|never|haven't|haven’t)\s+(?:yet\s+)?(?:received|reviewed)\b"
+        r"|\b(?:не|ещ[её]\s+не|пока\s+не|не\s+были|не\s+смогли|не\s+удалось)\s+"
+        r"(?:получили|посмотрели|просмотрели|видели|прислали|отправили|посмотреть|просмотреть|получить)\b",
+        '', reply, flags=re.I)
     return bool(re.search(
         r"\b(?:for (?:sending|sharing|attaching)|(?:received|reviewed|watched|saw))\s+(?:(?:us|the|your|a)\s+){0,3}(?:video|recording)\b"
-        r"|\b(?:спасибо|благодарим)\s+(?:вам\s+)?за\s+(?:присланн\w*\s+|отправленн\w*\s+)?(?:видео\w*|запись)\b"
-        r"|\b(?:получили|посмотрели|просмотрели|прислали|отправили)\s+(?:(?:нам|мы|ваш[уе]?|это)\s+){0,3}видео\w*", positive, re.I))
+        r"|\b(?:(?:спасибо|благодарим)\s+(?:вам\s+)?за\s+(?:присланн\w*\s+|отправленн\w*\s+)?"
+        r"|(?:получили|посмотрели|просмотрели|видели|прислали|отправили)\s+)"
+        r"(?:(?:нам|мы|ваш[уеи]?|эту|это|эти)\s+){0,3}"
+        rf"{_RU_VIDEO}\b", positive, re.I))
 
 
 ACKNOWLEDGEMENTS = {

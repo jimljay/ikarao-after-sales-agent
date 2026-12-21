@@ -244,6 +244,53 @@ class SerialPhoto(unittest.TestCase):
         self.assertTrue(read((x,.90),short)['barcode_conflict'])
         self.assertTrue(read((x,y),short.upper())['barcode_conflict'])
 
+    def test_short_read_requires_one_printed_band_at_the_token_centre(self):
+        token='GDS02a123456789001'
+        short='GDS02a1234567890'
+        image=self.barcode_photo(token,0)
+        def read(page,x,y):
+            with patch.object(docs,'_printed_serial',return_value='SN: '+token):
+                return docs._with_barcode(page,dict(text=short,engine='tesseract',
+                    _serial_centres={short:[(x/page.width,y/page.height)]},sn_scores={'0':.95}))
+
+        rotated=image.rotate(90,expand=True)
+        self.assertEqual(read(rotated,346,image.width-300)['barcode_short_read'],short)
+        def orientations(y):
+            yield image,300,y
+            yield image.transpose(Image.Transpose.ROTATE_90),y,image.width-300
+            yield image.transpose(Image.Transpose.ROTATE_180),image.width-300,image.height-y
+            yield image.transpose(Image.Transpose.ROTATE_270),image.height-y,300
+        for args in orientations(346):
+            self.assertEqual(read(*args)['barcode_short_read'],short)
+        # Still inside the barcode strip, but below the only printed line.
+        self.assertTrue(read(image,300,377)['barcode_conflict'])
+        for y in (342,363,377):
+            for args in orientations(y):
+                self.assertTrue(read(*args)['barcode_conflict'])
+        ImageDraw.Draw(image).text((140,363),short,fill=0,font=ImageFont.load_default(size=22))
+        for y in (346,377):
+            for args in orientations(y):
+                row=read(*args)
+                self.assertTrue(row['barcode_conflict'])
+                self.assertEqual(row['text'],short)
+                self.assertNotIn('barcode_short_read',row)
+        ImageDraw.Draw(image).rectangle((0,330,image.width,400),fill=255)
+        for args in orientations(346):
+            self.assertTrue(read(*args)['barcode_conflict'])
+
+    def test_printed_serial_reads_each_band_for_conflicting_labels(self):
+        from types import SimpleNamespace
+        token='GDS02a123456789001'
+        image=self.barcode_photo(token,0)
+        other='GDS02a123456789002'
+        ImageDraw.Draw(image).text((140,363),'SN: '+other,fill=0,font=ImageFont.load_default(size=22))
+        outputs=[SimpleNamespace(returncode=0,stdout=('SN: '+value+'\n').encode()) for value in (token,other)]
+        with patch.object(docs.shutil,'which',return_value='tesseract'), \
+             patch.object(docs.subprocess,'run',side_effect=outputs) as ocr:
+            row=docs._with_barcode(image,dict(text='SN: '+token,engine='tesseract'))
+        self.assertEqual(ocr.call_count,2)
+        self.assertTrue(row['barcode_conflict'])
+
     def test_v3_empty_reading_to_rotated_barcode_profile_and_draft(self):
         import io
         import base64

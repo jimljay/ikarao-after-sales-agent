@@ -56,6 +56,101 @@ class Recognition(unittest.TestCase):
             docs.inspect_files(self.data,[f])
             self.assertEqual(infer.call_count,6)
 
+    def test_v3_upgrade_preserves_engine_and_retries_after_cooldown_in_draft(self):
+        import asyncio
+        file=self.fixture()
+        original={**file,'data':b'legacy image'}
+        archive=mail_sync.store()
+        legacy=image_evidence.local(dict(**file,status='read',kind='image',text='LOGO',
+                                         engine='tesseract',image_engine='image-sn-v3'))
+        # These markers represent already persisted text. The current closed
+        # schema deliberately drops unstructured OCR words such as LOGO and NEW.
+        legacy['text']='LOGO'
+        archive.save_message_reading('t1',docs.ENGINE,legacy)
+        self.assertEqual(archive.message_readings('t1',docs.ENGINE),[legacy])
+        latest=self.data['turns'][0]
+        context={**self.data,'attachments':[file]}
+        def inspect(ctx):
+            return docs.inspect_files(ctx,[original],archive=archive)
+
+        now=1_700_000_000
+        with patch.object(docs,'time',return_value=now) as clock, \
+             patch.object(paddle_evidence,'enabled',return_value=False), \
+             patch.object(image_evidence,'enabled',return_value=False), \
+             patch.object(docs,'read_document',side_effect=TimeoutError()) as ocr, \
+             patch.object(docs,'enrich',side_effect=inspect) as enrich:
+            for attempt in (1,2,3):
+                if attempt==3:
+                    clock.return_value=now+120
+                row,=inspect(context)['attachment_readings']
+                self.assertEqual(row['image_attempts'],attempt)
+                self.assertEqual(row['image_engine'],'image-sn-v3')
+                self.assertEqual(row['image_target_engine'],docs.IMAGE_ENGINE)
+                self.assertEqual((row['status'],row['text']),('read','LOGO'))
+                self.assertEqual(row['image_evidence'],legacy['image_evidence'])
+                self.assertEqual(row['image_retry_at'],clock.return_value+(0 if attempt==1 else 120))
+                self.assertEqual(archive.message_readings('t1',docs.ENGINE),[row])
+                self.assertEqual(len(list(docs._photos_to_upgrade(latest,[row]))),int(attempt==1))
+                if attempt==1:
+                    continue
+                deadline=now+120
+                if attempt==3:
+                    deadline+=docs.IMAGE_UPGRADE_RETRY_SECONDS
+                    self.assertEqual(row['image_upgrade_retry_after'],deadline)
+                clock.return_value=deadline-1
+                self.assertEqual(docs._local_photos(archive,self.data,latest,[row]),[])
+                self.assertEqual(inspect(context)['attachment_readings'],[row])
+                self.assertEqual(ocr.call_count,attempt)
+
+            clock.return_value=deadline
+            self.assertTrue(list(docs._photos_to_upgrade(latest,[row])))
+            retried,=asyncio.run(docs.enrich_for_draft(context))['attachment_readings']
+            enrich.assert_awaited_once()
+            self.assertEqual(ocr.call_count,4)
+            self.assertEqual(retried['image_engine'],'image-sn-v3')
+            self.assertEqual((retried['status'],retried['text']),('read','LOGO'))
+            self.assertEqual(retried['image_evidence'],legacy['image_evidence'])
+            self.assertEqual(retried['image_attempts'],1)
+            self.assertNotIn('image_upgrade_retry_after',retried)
+
+            ocr.side_effect=None
+            ocr.return_value=dict(status='read',kind='image',text='NEW',engine='tesseract')
+            local=image_evidence.local
+            with patch.object(image_evidence,'local',side_effect=lambda row: {**local(row),'text':row['text']}):
+                restored,=asyncio.run(docs.enrich_for_draft(context))['attachment_readings']
+            self.assertEqual((restored['image_engine'],restored['text']),(docs.IMAGE_ENGINE,'NEW'))
+            for key in ('image_target_engine','image_attempts','image_retry_at','image_upgrade_retry_after'):
+                self.assertNotIn(key,restored)
+            self.assertEqual(archive.message_readings('t1',docs.ENGINE),[restored])
+            asyncio.run(docs.enrich_for_draft(context))
+            self.assertEqual(enrich.await_count,2)
+            self.assertEqual(ocr.call_count,5)
+
+    def test_upgrade_retries_with_real_projected_fields(self):
+        file={**self.fixture(),'data':b'projected image'}
+        archive=mail_sync.store()
+        def inspect():
+            return docs.inspect_files(self.data,[file],archive=archive)['attachment_readings'][0]
+        with patch.object(paddle_evidence,'enabled',return_value=False), \
+             patch.object(docs,'read_document',side_effect=[
+                 dict(status='read',kind='image',text='SN: '+TOKEN,confidence=.99),
+                 TimeoutError(),
+                 dict(status='read',kind='image',text='NEW\nBreak X1',confidence=.99)]):
+            with patch.object(docs,'IMAGE_ENGINE','image-sn-v3'):
+                previous=inspect()
+            self.assertIn(TOKEN,previous['text'])
+            self.assertTrue(previous['image_evidence']['facts'])
+            failed=inspect()
+            for key in ('status','text','image_evidence','image_engine'):
+                self.assertEqual(failed[key],previous[key])
+            self.assertEqual(failed['image_target_engine'],docs.IMAGE_ENGINE)
+            self.assertEqual(archive.message_readings('t1',docs.ENGINE),[failed])
+            restored=inspect()
+            self.assertEqual(restored['text'],'Model: Break X1')
+            self.assertEqual(restored['image_engine'],docs.IMAGE_ENGINE)
+            self.assertFalse(restored['retryable'])
+            self.assertEqual(archive.message_readings('t1',docs.ENGINE),[restored])
+
     def test_missing_bound_original_obeys_cooldown_then_fetches_once(self):
         from unittest.mock import MagicMock
         from app import gmail_quota
