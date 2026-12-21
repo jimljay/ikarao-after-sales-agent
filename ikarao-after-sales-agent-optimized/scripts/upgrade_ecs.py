@@ -57,6 +57,16 @@ def resolve_db_triplet(container_db_path: PurePosixPath, mounts):
             for suffix in ('', '-wal', '-shm')]
 
 
+def verify_colocated_sqlite_triplet(triplet):
+    db_path, wal_path, shm_path = (
+        Path(entry[0] if isinstance(entry, (tuple, list)) else entry) for entry in triplet
+    )
+    db_parent = db_path.parent.resolve()
+    for path, suffix in ((wal_path, '-wal'), (shm_path, '-shm')):
+        if path.parent.resolve() / path.name != db_parent / (db_path.name + suffix):
+            raise RuntimeError('Split-mount operations.db WAL/SHM cannot be safely inspected for in-flight sends')
+
+
 def _mount_identity(mount_root: Path, *, allow_file=False):
     if mount_root.is_symlink():
         raise RuntimeError('Unexpected symlink inside persistent mount')
@@ -435,6 +445,8 @@ def restore(backup):
         if (candidate['Config'].get('Labels') or {}).get(LABEL)!=state['release']:
             raise RuntimeError('Refusing to replace an unrelated container')
         if candidate['State']['Running']:
+            if state.get('ops_triplet'):
+                verify_colocated_sqlite_triplet(state['ops_triplet'])
             verify_idle(protected_roots, extra_dbs=(Path(state['ops_db']),) if state.get('ops_db') else ())
             docker('stop','--time','90',candidate['Id'],timeout=110)
         if inspect(candidate['Id'])['State']['Running']:raise RuntimeError('New writer still running')
@@ -534,11 +546,12 @@ def upgrade():
         raise RuntimeError('Refusing --allow-no-paddle while existing service has PaddleOCR configured')
     paddle_env, paddle_mounts = paddle_gate_config(env, mounts)
     ops_container_path = _normalized_container_path(env.get('OPERATIONS_DB_PATH', '').strip() or '/app/.data/operations.db')
-    ops_targets = resolve_db_triplet(ops_container_path, mounts)
-    host_ops_db = ops_targets[0][0]
+    ops_triplet = resolve_db_triplet(ops_container_path, mounts)
+    verify_colocated_sqlite_triplet(ops_triplet)
+    host_ops_db = ops_triplet[0][0]
     if not host_ops_db.parent.is_dir() or host_ops_db.is_symlink():
         raise RuntimeError('OPERATIONS_DB_PATH requires an existing parent directory and a non-symlink target')
-    db_targets = list(ops_targets)
+    db_targets = list(ops_triplet)
     active_roots = [root]
     if args.product_source:
         kb_targets = resolve_db_triplet(ops_container_path.with_name('product-knowledge.db'), mounts)
@@ -582,6 +595,7 @@ def upgrade():
     if not business_ready(original_version):raise RuntimeError('Original service is not ready')
     state=dict(original_version=original_version,name=args.container,original=old['Id'],previous=old_name,root=str(root),policy=policy(old),
                roots=[str(r) for r in protected_roots], ops_db=str(host_ops_db),
+               ops_triplet=[str(p) for p, _ in ops_triplet],
                release=uuid.uuid4().hex,last=json.loads(CURRENT.read_text()) if CURRENT.exists() else None)
     def phase(value):atomic_json(backup/'upgrade.json',{**state,'phase':value})
     phase('prepared')
@@ -694,7 +708,7 @@ print('Recovered interrupted jobs:',count)
 ops.close()
 """
         writers(protected_roots)
-        snapshot_offline_targets(backup, ops_targets, resolved=True)
+        snapshot_offline_targets(backup, ops_triplet, resolved=True)
         result = run_release_helper(candidate_id, mounts, env_file, state['release'], 'queue-recovery',
                                     recovery, timeout=60)
         if result.returncode:raise RuntimeError('Queue recovery failed; original data backup retained')

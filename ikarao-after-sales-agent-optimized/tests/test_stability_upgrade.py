@@ -696,6 +696,16 @@ class Upgrade(unittest.TestCase):
         self.assertTrue(self.old['State']['Running'])
         self.assertFalse(self.backup.exists())
 
+    def test_split_wal_operations_db_single_file_mount_fails_pre_stop(self):
+        self.old['Mounts'].append(dict(Type='bind', Source='/srv/custom/ops.db',
+                                       Destination='/app/.data/operations.db', RW=True))
+        with patch.object(u, 'verify_idle') as idle:
+            with self.assertRaisesRegex(RuntimeError, r'Split-mount operations\.db'):
+                u.upgrade()
+            idle.assert_not_called()
+        self.assertNotIn('stop', self.commands)
+        self.assertTrue(self.old['State']['Running'])
+
     def test_2b_p2_file_bind_restores_database_in_place_and_sidecars_before_restart(self):
         self.request_product_import()
         db = self.volume.parent / 'srv/custom/kb.db'
