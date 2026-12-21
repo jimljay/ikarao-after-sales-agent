@@ -686,6 +686,64 @@ class Upgrade(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'writable nested mount'):
             u.paddle_gate_config(env, mounts)
 
+    def test_2b_p1_parent_traversal_rejected_before_stop(self):
+        (self.volume / 'link').symlink_to(self.volume.parent, target_is_directory=True)
+        path = '/app/.data/link/../operations.sqlite'
+        self.old['Config']['Env'].append('OPERATIONS_DB_PATH=' + path)
+        with self.assertRaisesRegex(RuntimeError, 'Parent directory traversal'):
+            u.upgrade()
+        self.assertNotIn('stop', self.commands)
+        self.assertTrue(self.old['State']['Running'])
+        self.assertFalse(self.backup.exists())
+
+    def test_2b_p2_file_bind_restores_database_in_place_and_sidecars_before_restart(self):
+        self.request_product_import()
+        db = self.volume.parent / 'srv/custom/kb.db'
+        db.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute('CREATE TABLE original (id INTEGER)')
+        db.chmod(0o600)
+        original = db.stat()
+        self.old['Mounts'].append(dict(Type='bind', Source=str(db),
+                                       Destination='/app/.data/product-knowledge.db', RW=True))
+        wal = self.volume / 'product-knowledge.db-wal'
+        shm = self.volume / 'product-knowledge.db-shm'
+        wal.write_bytes(b'original wal')
+        shm.write_bytes(b'original shm')
+        before = {path: path.read_bytes() for path in (db, wal, shm)}
+
+        def fail_import(image, mounts, env_file, release, step, program, **kwargs):
+            self.assertEqual(step, 'product-import')
+            self.assertFalse(self.old['State']['Running'])
+            state = json.loads((self.backup / 'upgrade.json').read_text())
+            self.assertIn(str(db.resolve()), state['roots'])
+            directory = self.backup / 'pre-migration'
+            entries = json.loads((directory / 'manifest.json').read_text())
+            files = [e for e in entries if e.get('kind') != 'directory']
+            self.assertCountEqual([(Path(e['target']), Path(e['mount_root']), e.get('file_mount', False))
+                                   for e in files],
+                                  [(db, db, True), (wal, self.volume, False), (shm, self.volume, False)])
+            for entry in files:
+                target = Path(entry['target'])
+                self.assertEqual((directory / entry['snapshot']).read_bytes(), before[target])
+                target.write_bytes(b'partial migration')
+            db.chmod(0o644)
+            return SimpleNamespace(returncode=1, stdout='', stderr='')
+
+        def check_before_start(op, *args, **kwargs):
+            if op == 'start' and args[-1] == 'old':
+                self.assertEqual({path: path.read_bytes() for path in before}, before)
+                restored = db.stat()
+                self.assertEqual((restored.st_dev, restored.st_ino), (original.st_dev, original.st_ino))
+                self.assertEqual(restored.st_mode & 0o7777, 0o600)
+            return self.docker(op, *args, **kwargs)
+
+        with patch.object(u, 'run_release_helper', fail_import), patch.object(u, 'docker', check_before_start):
+            with self.assertRaisesRegex(RuntimeError, 'Private product import/setting verification failed'):
+                u.upgrade()
+        self.assertEqual(self.commands.count('start'), 1)
+        self.check_restore()
+
 
 class RecognitionGate(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

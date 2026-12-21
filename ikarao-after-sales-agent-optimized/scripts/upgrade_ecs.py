@@ -31,9 +31,15 @@ def docker(*args, timeout=120, capture=True):
 def inspect(name):return json.loads(docker('inspect',name).stdout)[0]
 
 
+def _normalized_container_path(path):
+    if '..' in PurePosixPath(path).parts:
+        raise RuntimeError('Parent directory traversal (..) is not allowed in container path')
+    return PurePosixPath(posixpath.normpath(str(PurePosixPath('/app') / path)))
+
+
 def resolve_container_path(container_path, mounts):
-    path = PurePosixPath('/app') / (container_path.strip() or '/app/.data/operations.db')
-    path = PurePosixPath(posixpath.normpath(str(path)))
+    raw = container_path.strip() or '/app/.data/operations.db'
+    path = _normalized_container_path(raw)
     matches = []
     for mount in mounts:
         dest = PurePosixPath(mount['Destination'])
@@ -46,19 +52,24 @@ def resolve_container_path(container_path, mounts):
     return mount_root / path.relative_to(dest), mount_root
 
 
-def _mount_identity(mount_root: Path):
+def resolve_db_triplet(container_db_path: PurePosixPath, mounts):
+    return [resolve_container_path(str(container_db_path.with_name(container_db_path.name + suffix)), mounts)
+            for suffix in ('', '-wal', '-shm')]
+
+
+def _mount_identity(mount_root: Path, *, allow_file=False):
     if mount_root.is_symlink():
         raise RuntimeError('Unexpected symlink inside persistent mount')
     real_path = mount_root.resolve(strict=True)
-    if not real_path.is_dir():
+    if not real_path.is_dir() and not (allow_file and real_path.is_file()):
         raise RuntimeError('Expected persistent mount directory')
     st = os.stat(real_path)
     return str(real_path), st.st_dev, st.st_ino
 
 
-def verify_within_mount(target: Path, mount_root: Path, *, expected_identity=None):
+def verify_within_mount(target: Path, mount_root: Path, *, expected_identity=None, allow_file=False):
     try:
-        identity = _mount_identity(mount_root)
+        identity = _mount_identity(mount_root, allow_file=allow_file and target == mount_root)
     except (OSError, RuntimeError) as exc:
         if expected_identity is None:
             raise
@@ -73,7 +84,7 @@ def verify_within_mount(target: Path, mount_root: Path, *, expected_identity=Non
     if '..' in relative.parts:
         raise RuntimeError('Path outside persistent mount')
     current = mount_root
-    # A separately mounted product-files directory is itself the mount root.
+    # A separately mounted directory or database file is itself the mount root.
     if not relative.parts:
         return identity
     for part in relative.parts:
@@ -93,7 +104,7 @@ def paddle_gate_config(env, mounts):
         return {}, []
     if not all(path.startswith('/') for path in paths):
         raise RuntimeError('PADDLE_LOCAL_PYTHON and PADDLE_LOCAL_MODELS must both be absolute POSIX paths')
-    paths = [PurePosixPath(posixpath.normpath(path)) for path in paths]
+    paths = [_normalized_container_path(path) for path in paths]
     prod_sources = [Path(m['Source']).resolve() for m in mounts if m.get('RW') and m.get('Source')]
     destinations = [(PurePosixPath(posixpath.normpath(m['Destination'])), m) for m in mounts]
     paddle_mounts = []
@@ -241,7 +252,8 @@ def atomic_copy(source, target, *, uid=None, gid=None, mode=None):
         temporary.unlink(missing_ok=True)
 
 
-def snapshot_offline_targets(backup, targets):
+def snapshot_offline_targets(backup, targets, *, resolved=False):
+    """Expand legacy database paths unless each SQLite file was resolved separately."""
     directory = backup / 'pre-migration'
     directory.mkdir(mode=0o700, exist_ok=True)
     manifest = directory / 'manifest.json'
@@ -250,9 +262,11 @@ def snapshot_offline_targets(backup, targets):
     for item in targets:
         # A bare database path denotes a file directly under its mount root.
         db, mount_root = (item, item.parent) if isinstance(item, Path) else item
-        for suffix in ('', '-wal', '-shm'):
+        file_mount = db == mount_root and mount_root.is_file()
+        suffixes = ('',) if resolved or file_mount else ('', '-wal', '-shm')
+        for suffix in suffixes:
             target = db.with_name(db.name + suffix)
-            mount_real, mount_dev, mount_ino = verify_within_mount(target, mount_root)
+            mount_real, mount_dev, mount_ino = verify_within_mount(target, mount_root, allow_file=file_mount)
             if str(target) in recorded:
                 continue
             existed = target.exists()
@@ -264,7 +278,7 @@ def snapshot_offline_targets(backup, targets):
                 atomic_copy(target, directory / snapshot)
             entries.append(dict(target=str(target), mount_root=str(mount_root),
                                 mount_real=mount_real, mount_dev=mount_dev, mount_ino=mount_ino,
-                                existed=existed, snapshot=snapshot, **metadata))
+                                file_mount=file_mount, existed=existed, snapshot=snapshot, **metadata))
             recorded.add(str(target))
     atomic_json(manifest, entries)
     fsync_directory(backup)
@@ -292,7 +306,8 @@ def snapshot_offline_directory(backup, target_dir, mount_root):
 def _verified_rollback_target(entry):
     target = Path(entry['target'])
     expected = (entry.get('mount_real'), entry.get('mount_dev'), entry.get('mount_ino'))
-    verify_within_mount(target, Path(entry['mount_root']), expected_identity=expected)
+    verify_within_mount(target, Path(entry['mount_root']), expected_identity=expected,
+                        allow_file=bool(entry.get('file_mount')))
     return target
 
 
@@ -313,6 +328,14 @@ def rollback_offline_migrations(backup):
                 fsync_directory(target)
                 if not entry['existed'] and not any(target.iterdir()):
                     target.rmdir()
+        elif entry.get('file_mount') and entry['existed']:
+            # Replacing the path would leave the bind mount on the migrated inode.
+            with (directory / entry['snapshot']).open('rb') as source, target.open('wb') as out:
+                shutil.copyfileobj(source, out)
+                out.flush()
+                os.chown(out.fileno(), entry['uid'], entry['gid'])
+                os.chmod(out.fileno(), entry['mode'])
+                os.fsync(out.fileno())
         elif entry['existed']:
             atomic_copy(directory / entry['snapshot'], target, uid=entry.get('uid'),
                         gid=entry.get('gid'), mode=entry.get('mode'))
@@ -381,7 +404,7 @@ def business_ready(version):
 
 def verify_idle(roots, extra_dbs=()):
     roots = [roots] if isinstance(roots, Path) else roots
-    discovered = (path for root in roots for path in root.rglob('*.db'))
+    discovered = (path for root in roots if root.is_dir() for path in root.rglob('*.db'))
     seen = set()
     for path in chain(extra_dbs, discovered):
         if path.is_symlink():
@@ -510,25 +533,31 @@ def upgrade():
     if args.allow_no_paddle and (env.get('PADDLE_LOCAL_PYTHON') or env.get('PADDLE_LOCAL_MODELS')):
         raise RuntimeError('Refusing --allow-no-paddle while existing service has PaddleOCR configured')
     paddle_env, paddle_mounts = paddle_gate_config(env, mounts)
-    ops_container_path = PurePosixPath('/app') / (env.get('OPERATIONS_DB_PATH', '').strip() or '/app/.data/operations.db')
-    ops_container_path = PurePosixPath(posixpath.normpath(str(ops_container_path)))
-    host_ops_db, ops_mount_root = resolve_container_path(str(ops_container_path), mounts)
+    ops_container_path = _normalized_container_path(env.get('OPERATIONS_DB_PATH', '').strip() or '/app/.data/operations.db')
+    ops_targets = resolve_db_triplet(ops_container_path, mounts)
+    host_ops_db = ops_targets[0][0]
     if not host_ops_db.parent.is_dir() or host_ops_db.is_symlink():
         raise RuntimeError('OPERATIONS_DB_PATH requires an existing parent directory and a non-symlink target')
-    targets = [(host_ops_db, ops_mount_root)]
+    db_targets = list(ops_targets)
+    active_roots = [root]
     if args.product_source:
-        host_kb_db, kb_mount_root = resolve_container_path(
-            str(ops_container_path.with_name('product-knowledge.db')), mounts)
+        kb_targets = resolve_db_triplet(ops_container_path.with_name('product-knowledge.db'), mounts)
+        db_targets.extend(kb_targets)
         host_product_files, product_files_mount_root = resolve_container_path(
             str(ops_container_path.with_name('product-files')), mounts)
-        targets.extend([(host_kb_db, kb_mount_root), (host_product_files, product_files_mount_root)])
+        active_roots.append(product_files_mount_root)
     if args.repair_customer_records:
-        host_features_db, features_mount_root = resolve_container_path(
-            str(ops_container_path.with_name('workbench-features.db')), mounts)
-        targets.append((host_features_db, features_mount_root))
-    for target, mount_root in targets:
-        verify_within_mount(target, mount_root)
-    active_roots = [root, *(mount_root for _, mount_root in targets)]
+        features_targets = resolve_db_triplet(ops_container_path.with_name('workbench-features.db'), mounts)
+        db_targets.extend(features_targets)
+
+    def verify_targets():
+        for target, mount_root in db_targets:
+            verify_within_mount(target, mount_root, allow_file=target == mount_root and mount_root.is_file())
+        if args.product_source:
+            verify_within_mount(host_product_files, product_files_mount_root)
+
+    verify_targets()
+    active_roots.extend(mount_root for _, mount_root in db_targets)
     protected_roots = list(dict.fromkeys(r.resolve() for r in active_roots))
     writers(protected_roots, old['Id'])
     verify_idle(protected_roots, extra_dbs=(host_ops_db,))
@@ -557,8 +586,7 @@ def upgrade():
     def phase(value):atomic_json(backup/'upgrade.json',{**state,'phase':value})
     phase('prepared')
     try:
-        for target, mount_root in targets:
-            verify_within_mount(target, mount_root)
+        verify_targets()
         print('Stopping original service for a consistent private-data backup.',flush=True)
         docker('stop','--time','90',old['Id'],timeout=110)
         writers(protected_roots)
@@ -595,7 +623,7 @@ print(json.dumps({'source_sha':hashlib.sha256(raw).hexdigest(),'engine':ENGINE,'
 """
             program = (f'expected_auto_enabled = {expected_auto_enabled!r}\n'
                        f'expected_product_sha256 = {args.product_sha256!r}\n' + program)
-            snapshot_offline_targets(backup, [(host_kb_db, kb_mount_root)])
+            snapshot_offline_targets(backup, kb_targets, resolved=True)
             snapshot_offline_directory(backup, host_product_files, product_files_mount_root)
             source_mount = f'type=bind,source={args.product_source.resolve()},target=/private-source.xlsx,readonly'
             check = run_release_helper(candidate_id, mounts, env_file, state['release'], 'product-import',
@@ -640,7 +668,7 @@ if before!=after or not manual_before.issubset(manual_after):raise RuntimeError(
 print(json.dumps({'complete':True,'customers_preserved':len(after),'manual_facts_preserved':len(manual_before),'scanned':state.get('scanned'),'updated':state.get('updated'),'gmail_calls':0}))
 """
             repair='expected_auto_enabled='+repr(expected_auto_enabled)+'\n'+repair
-            snapshot_offline_targets(backup, [(host_features_db, features_mount_root)])
+            snapshot_offline_targets(backup, features_targets, resolved=True)
             check = run_release_helper(candidate_id, mounts, env_file, state['release'], 'customer-repair',
                                        repair, timeout=180)
             if check.returncode:
@@ -666,7 +694,7 @@ print('Recovered interrupted jobs:',count)
 ops.close()
 """
         writers(protected_roots)
-        snapshot_offline_targets(backup, [(host_ops_db, ops_mount_root)])
+        snapshot_offline_targets(backup, ops_targets, resolved=True)
         result = run_release_helper(candidate_id, mounts, env_file, state['release'], 'queue-recovery',
                                     recovery, timeout=60)
         if result.returncode:raise RuntimeError('Queue recovery failed; original data backup retained')

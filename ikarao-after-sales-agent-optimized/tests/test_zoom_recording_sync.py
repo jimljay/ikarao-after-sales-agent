@@ -127,6 +127,29 @@ class ZoomCatchup(unittest.TestCase):
         self.run_scan(self.now+901)
         self.assertEqual(len(self.visible()),1)
 
+    def test_repeated_revocation_during_detail_poll_blocks_stale_grant(self):
+        self.row['download_url'] = 'https://zoom.us/phone/recording/download/a'
+        revoked_row = dict(self.row, owner=dict(self.owner, has_access_permission=False))
+        store_events(*self.target, 'audio_ready', [revoked_row], self.begin, allow_create_restricted=True)
+        original, = self.store.zoom_recordings(*self.target)
+        self.assertTrue(original['restricted'])
+        self.assertTrue(original['audio_ready'])
+        self.assertFalse(original.get('transcript_ready'))
+
+        def get(path):
+            if path.startswith('call_element/'):
+                store_events(*self.target, 'transcript_ready', [revoked_row], self.begin)
+                return self.row
+            return self.get(path)
+
+        zoom.reconcile(get, self.store, self.target, self.begin, self.now,
+                       check_details=True, new_from=self.begin)
+        self.assertEqual(self.visible(), [])
+        with self.assertRaises(HTTPException) as error:
+            authorized_record(original['key'], self.agent)
+        self.assertEqual(error.exception.status_code, 404)
+        self.assertEqual(self.store.get(original['key'])['revocation_seq'], 1)
+
     def test_recheck_revokes_previous_access_when_only_details_deny(self):
         self.run_scan()
         key = self.visible()[0]['key']

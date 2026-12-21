@@ -85,9 +85,10 @@ def store_events(account, owner_type, owner_id, field, recordings, cutoff, *, al
         return 'zoom_recording_' + hashlib.sha256(identity).hexdigest()
 
     def restrict(old):
-        if old and not old.get('restricted'):
-            return {**old, 'restricted': True}, None
-        return None, None
+        if not old:
+            return None, None
+        # Even a repeated denial must invalidate an in-flight poll's snapshot.
+        return {**old, 'restricted': True, 'revocation_seq': (old.get('revocation_seq') or 0) + 1}, None
 
     for item in recordings:
         if not isinstance(item, dict):

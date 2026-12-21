@@ -99,7 +99,9 @@ class ZoomPhoneEvents(unittest.TestCase):
         self.assertEqual(self.notification(owner=owner).status_code, 204)
         original, = self.rows()
         self.assertFalse(original.get('restricted'))
-        for _ in range(2):
+        self.assertNotIn('revocation_seq', original)
+        for seq in (1, 2):
+            original['revocation_seq'] = seq
             response = self.notification('phone.recording_transcript_completed', call_id='other',
                                          owner=dict(owner, has_access_permission=False))
             self.assertEqual(response.status_code, 204)
@@ -113,7 +115,9 @@ class ZoomPhoneEvents(unittest.TestCase):
         self.assertEqual(self.notification(owner=owner).status_code, 204)
         original, = self.rows()
         self.assertFalse(original.get('restricted'))
-        for _ in range(2):
+        self.assertNotIn('revocation_seq', original)
+        for seq in (1, 2):
+            original['revocation_seq'] = seq
             response = self.notification('phone.recording_transcript_completed', owner=owner, soft_deleted=True)
             self.assertEqual(response.status_code, 204)
             self.assertEqual(self.rows(), [{**original, 'restricted': True}])
@@ -136,7 +140,9 @@ class ZoomPhoneEvents(unittest.TestCase):
                     self.assertEqual(self.notification(id=recording_id, owner=owner).status_code, 204)
                     original, = [r for r in self.rows() if r['recording_id'] == recording_id]
                     self.assertFalse(original.get('restricted'))
-                    for _ in range(2):
+                    self.assertNotIn('revocation_seq', original)
+                    for seq in (1, 2):
+                        original['revocation_seq'] = seq
                         response = self.notification('phone.recording_transcript_completed', **event)
                         self.assertEqual(response.status_code, 204)
                         self.assertCountEqual(self.rows(), [*before, {**original, 'restricted': True}])
@@ -280,6 +286,45 @@ class ZoomPhoneEvents(unittest.TestCase):
                 self.assertTrue(cleaned.wait(1))
                 self.assertTrue(late.is_closed)
                 self.assertFalse(late.is_stream_consumed)
+
+    def test_stalled_request_holds_worker_slot_until_it_exits(self):
+        workers = self.enterContext(patch.object(media, '_media_workers', threading.BoundedSemaphore(1)))
+        entered = threading.Event()
+        release = threading.Event()
+        late = httpx.Response(200, stream=httpx.ByteStream(b'late'))
+
+        def handle_request(request):
+            if not entered.is_set():
+                entered.set()
+                release.wait(2)
+                return late
+            return httpx.Response(200, content=b'retry')
+
+        def read(timeout):
+            return media.request(transport, 'GET', 'https://example.test/', {},
+                                 deadline=time.monotonic() + timeout)
+
+        with httpx.MockTransport(handle_request) as transport:
+            try:
+                start = time.monotonic()
+                with self.assertRaises(HTTPException) as error:
+                    read(0.1)
+                elapsed = time.monotonic() - start
+                self.assertEqual(error.exception.status_code, 504)
+                self.assertGreaterEqual(elapsed, 0.09)
+                self.assertLess(elapsed, 1)
+                self.assertTrue(entered.is_set())
+                with self.assertRaises(HTTPException) as error:
+                    read(0.5)
+                self.assertEqual((error.exception.status_code, error.exception.detail),
+                                 (503, 'Zoom 媒体读取繁忙，请稍后重试。'))
+                self.assertFalse(late.is_closed)
+            finally:
+                release.set()
+            self.assertTrue(workers.acquire(timeout=1))
+            workers.release()
+            self.assertTrue(late.is_closed)
+            self.assertEqual(read(1).content, b'retry')
 
     def test_request_timeout_budget_and_original_errors(self):
         with patch.object(media, 'time') as clock, patch.object(httpx, 'HTTPTransport') as factory:

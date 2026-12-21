@@ -25,7 +25,9 @@ AUDIO_SETUP_DEADLINE = 20.0
 AUDIO_STREAM_DEADLINE = 300.0
 AUDIO_MAX_BYTES = 100 * 1024 * 1024
 AUDIO_MAX_CONCURRENT = 8
+MEDIA_MAX_WORKERS = 16
 _audio_slots = threading.BoundedSemaphore(AUDIO_MAX_CONCURRENT)
+_media_workers = threading.BoundedSemaphore(MEDIA_MAX_WORKERS)
 _token_lock = threading.Lock()
 _cached = None
 _MEDIA_ID = re.compile(r'[A-Za-z0-9._~-]{1,512}')
@@ -106,7 +108,22 @@ def _wait_for_call(remaining, fn, abort, late_close, *, timeout_error):
                 return
         discard(value)
 
-    threading.Thread(target=worker, daemon=True).start()
+    # A timed-out caller can leave a blocked transport running in the background.
+    workers = _media_workers
+
+    def runner():
+        try:
+            worker()
+        finally:
+            workers.release()
+
+    if not workers.acquire(blocking=False):
+        raise HTTPException(503, detail='Zoom 媒体读取繁忙，请稍后重试。')
+    try:
+        threading.Thread(target=runner, daemon=True).start()
+    except BaseException:
+        workers.release()
+        raise
     remaining = deadline - time.monotonic()
     if done.wait(timeout=max(0.001, remaining)) and time.monotonic() < deadline:
         result, error = outcome
