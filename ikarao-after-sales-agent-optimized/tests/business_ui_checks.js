@@ -18,11 +18,14 @@ function element(id){
 let handler=async()=>({}),calls=[];
 const storage={};
 Object.defineProperties(storage,{getItem:{value:key=>storage[key]??null},setItem:{value:(key,v)=>storage[key]=v},removeItem:{value:key=>delete storage[key]}});
-const context=vm.createContext({console,navigator:{onLine:true},localStorage:storage,crypto:require('node:crypto').webcrypto,URLSearchParams,AbortController,Date,Promise,
+function createTab(element){
+  return vm.createContext({console,navigator:{onLine:true},localStorage:storage,crypto:require('node:crypto').webcrypto,URLSearchParams,AbortController,Date,Promise,
   document:{getElementById:element,querySelector:element,querySelectorAll:()=>[],createElement:element},
   window:{addEventListener(){}},location:{search:'',hash:'',pathname:'/workbench'},history:{replaceState(){}},
   setTimeout:()=>1,clearTimeout(){},setInterval:()=>1,clearInterval(){},confirm:()=>true,
   fetch:async(url,options)=>{const body=options.body?JSON.parse(options.body):{};calls.push({url,method:options.method,body});return {ok:true,json:async()=>handler(url,options.method,body)}}});
+}
+const context=createTab(element);
 vm.runInContext(script,context);
 const run=code=>vm.runInContext(code,context);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
@@ -293,6 +296,111 @@ async function openDraft(extra={}){
   editor.oninput(); // A delayed input event cannot resume or replace the paused copy.
   assert.equal(editor.readOnly,true);
   assert.deepEqual(recordsFor('stale'),[paused]);
+
+  // 3B P2-1: keep each tab's in-memory state while sharing the real journal.
+  const journal='ikarao.working-draft.v1/',marker='ikarao.working-draft-synced.v1/';
+  const sharedView={id:'marker-draft',thread_id:'marker',revision:'rev1'};
+  handler=async(url,method,body)=>method==='PUT'?
+    {...initial,...sharedView,revision:'rev2',body:body.body,reply_body:body.body}:
+    url.endsWith('/composer')?{uploads:[],tracking:false}:{};
+  const tabB=createTab(id=>element('tabB:'+id)),editorB=element('tabB:editor');
+  vm.runInContext(script,tabB);
+  tabB.view={...initial,...sharedView};
+  tabB.session=run('status');
+  vm.runInContext("status=session;tab='drafts';showDraft(view)",tabB);
+  await tick();
+  editorB.value='Tab B first edit';editorB.oninput();
+  const [firstEdit]=recordsFor('marker');
+  assert.equal(firstEdit.draft.revision,'rev1');
+  await openDraft(sharedView); // A restores the shared edit, then makes its own.
+  assert.equal(editor.value,editorB.value);
+  editor.value='Tab A committed text';editor.oninput();
+  const {key,editId}=JSON.parse(storage.getItem(firstEdit.key));
+  assert.notEqual(editId,firstEdit.editId);
+  assert.equal(await run('save()'),true); // awaits syncRecord
+  assert.equal(run('selected.revision'),'rev2');
+  assert.equal(storage.getItem(key),null);
+  const receipt=JSON.parse(storage.getItem(key.replace(journal,marker)));
+  assert.equal(receipt.editId,editId);
+  assert.equal(receipt.draftId,sharedView.id);
+  assert.equal(receipt.revision,'rev2');
+  assert.equal(vm.runInContext('selected.revision',tabB),'rev1');
+  editorB.value='Tab B continued on rev1';editorB.oninput();
+  const [forkKey]=Object.keys(storage).filter(k=>k.startsWith(key+'/'));
+  assert.ok(forkKey);
+  assert.equal(storage.getItem(key),null);
+  const conflict=JSON.parse(storage.getItem(forkKey));
+  assert.equal(conflict.paused,true);
+  assert.equal(conflict.draft.revision,'rev1');
+  assert.equal(conflict.fields.body,editorB.value);
+  editor.value='Tab A continued on rev2';editor.oninput();
+  assert.deepEqual(Object.keys(storage).filter(k=>k.startsWith(key+'/')),[forkKey]);
+  const continued=JSON.parse(storage.getItem(key));
+  assert.equal(continued.draft.revision,'rev2');
+  assert.ok(!continued.paused);
+  assert.equal(continued.fields.body,editor.value);
+  assert.deepEqual(JSON.parse(storage.getItem(forkKey)),conflict);
+
+  // 3B P1: fire the actual autosave timer, then freeze the view before the PUT settles.
+  const originalTimeout=context.setTimeout;
+  const timers=[];
+  context.setTimeout=callback=>timers.push(callback);
+  for(const status of [200,503]){
+    const draft={...initial,id:'race-'+status,thread_id:'race-'+status,revision:'rev1',latest_customer_message_id:'m1'};
+    handler=async url=>url.endsWith('/composer')?{uploads:[],tracking:false}:
+      url==='/review/mailbox/visible'?{items:[{thread_id:draft.thread_id,reply_state:'pending',latest_customer_message_id:'m2'}]}:{};
+    await openDraft(draft);
+    let settlePut;
+    context.fetch=(url,options)=>{
+      if(options.method!=='PUT'||url!=='/review/drafts/'+draft.id)return previousFetch(url,options);
+      const {body}=JSON.parse(options.body);
+      return new Promise(resolve=>{
+        settlePut=()=>resolve({ok:status===200,status,json:async()=>status===200?
+          {...draft,revision:'rev2',body,reply_body:body}:{detail:'Service unavailable'}});
+      });
+    };
+    editor.value='In-flight edit '+status;editor.oninput();
+    const [{key:raceKey}]=recordsFor(draft.thread_id);
+    timers.pop()(); // captureRecord scheduled this autosave on input.
+    assert.equal(typeof settlePut,'function');
+    await run('syncVisibleRows()');
+    const frozen=JSON.parse(storage.getItem(raceKey));
+    assert.equal(frozen.paused,true);
+    assert.equal(frozen.fields.body,editor.value);
+    assert.equal(run('selected.stale'),true);
+    assert.equal(editor.readOnly,true);
+    timers.length=0;
+    settlePut();await tick();
+    assert.equal(run('selected.stale'),true);
+    assert.equal(editor.readOnly,true);
+    assert.deepEqual(JSON.parse(storage.getItem(raceKey)),frozen);
+    assert.equal(timers.length,0,'paused edit must not be rescheduled');
+    const committed=JSON.parse(storage.getItem(raceKey.replace(journal,marker)));
+    assert.equal(committed?.revision,status===200?'rev2':undefined);
+    context.fetch=previousFetch;
+  }
+  context.setTimeout=originalTimeout;
+
+  // 3B P2-2: isolate storage and count even temporary writes of the untouched cached text.
+  const journalWrites=[];
+  context.localStorage={
+    getItem(k){return this[k]??null},
+    setItem(k,v){if(k.startsWith(journal))journalWrites.push(k);this[k]=v},
+    removeItem(k){delete this[k]}
+  };
+  handler=async url=>url==='/review/mailbox/visible'?{items:[
+    {thread_id:'cached',reply_state:'no_reply',latest_customer_message_id:'m1'}
+  ]}:{};
+  await openDraft({id:'cached-draft',thread_id:'cached',revision:null,latest_customer_message_id:'m1',
+    localReply:true,savedSnapshot:true,localEdited:false});
+  assert.equal(editor.value,initial.body);
+  assert.equal(run('selected.localEdited'),false);
+  assert.equal(run('dirty()'),false);
+  await run('syncVisibleRows()');
+  assert.equal(run('selected.stale && selected.noReplyConflict'),true);
+  assert.deepEqual(journalWrites,[]);
+  assert.deepEqual(Object.keys(context.localStorage).filter(k=>k.startsWith(journal)),[]);
+  context.localStorage=storage;
 
   console.log('Business UI checks passed: direct unsaved send preview/cancel without Save, supplement composer, discard, rewrite comparison, staff settings and video preview.');
 })().catch(e=>{console.error(e);process.exitCode=1});

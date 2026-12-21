@@ -13,6 +13,7 @@ const originalDirty=dirty, originalUpdateSend=updateSend, originalShowDraft=show
 // Private outbox. Only human input creates records. A worker uses the captured
 // owner, recipient mailbox and original revision, never the current DOM.
 const journalPrefix='ikarao.working-draft.v1/';
+const syncedPrefix='ikarao.working-draft-synced.v1/';
 const activeSync=new Map(), journalTimers=new Map(), storageFailures=new Set();
 let replyRecord=null, writeRecord=null, fileTransactions=0;
 function journalOwner(box=inbox){
@@ -30,6 +31,17 @@ function resourceKey(owner,resource){
 }
 function readRecord(key){return key?JSON.parse(localStorage.getItem(key)):null}
 function recordKeys(){return Object.keys(localStorage).filter(k=>k.startsWith(journalPrefix))}
+function syncedMarkerKey(key){return syncedPrefix+key.slice(journalPrefix.length)}
+function readSyncedMarker(key){
+  try{return key?JSON.parse(localStorage.getItem(syncedMarkerKey(key))):null}catch{return null}
+}
+function writeSyncedMarker(key,info){
+  try{localStorage.setItem(syncedMarkerKey(key),JSON.stringify(info))}catch{}
+}
+function discardRecord(key){
+  localStorage.removeItem(key);
+  localStorage.removeItem(syncedMarkerKey(key));
+}
 function noteRecord(r){
   if(!r)return;
   const message=r.message||(r.pending?'已保存到本机 · 待同步':'草稿已同步');
@@ -58,16 +70,19 @@ function captureRecord(kind,field=null){
   const key=resourceKey(owner,resource),old=compose?writeRecord:replyRecord;
   try{
     const persisted=readRecord(key);
+    const synced=readSyncedMarker(key);
     // Do not merge two operators' text or let a stale tab take over a newer
     // local edit. Retain its own copy even if Gmail is unavailable.
     const viewRev=v?.revision||'';
     const baseRev=old?.draft?.revision||viewRev;
     const persistedRev=persisted?.draft?.revision||'';
-    const fork=!!persisted&&persisted.editId!==old?.editId&&(
+    const latestRev=persistedRev||(synced?.draftId===(old?.draft?.id||v?.id)?synced?.revision:'')||'';
+    const latestEditId=persisted?.editId||synced?.editId||'';
+    const fork=(!!persisted&&persisted.editId!==old?.editId&&(
       persisted.pending||
       (!!persistedRev&&!!baseRev&&persistedRev!==baseRev)||
       (!old&&!!persisted.editId&&(!persistedRev||persistedRev!==viewRev))
-    );
+    ))||(!persisted&&!!synced&&latestEditId!==old?.editId&&!!latestRev&&!!baseRev&&latestRev!==baseRev);
     const ownCopy=old?.key?.startsWith(key+'/');
     // A new fork inherits only this tab's draft, falling back to the open view below.
     const r=fork&&!ownCopy?
@@ -150,7 +165,7 @@ function terminalRecord(r,state){
   if(!r)return;
   clearTimeout(journalTimers.get(r.key));
   const stored=readRecord(r.key)||r;
-  if(state==='sent'){localStorage.removeItem(r.key);if(replyRecord?.key===r.key)replyRecord=null;if(writeRecord?.key===r.key)writeRecord=null}
+  if(state==='sent'){discardRecord(r.key);if(replyRecord?.key===r.key)replyRecord=null;if(writeRecord?.key===r.key)writeRecord=null}
   else if(['blocked','changed','expired','forbidden'].includes(state)){stored.terminal=false;stored.message='';writeRecordData(stored);scheduleRecord(stored.key)}
   else if(['sending','unknown'].includes(state)){stored.terminal=true;stored.message='发送结果待核对，已停止同步此草稿。';writeRecordData(stored)}
 }
@@ -273,6 +288,12 @@ async function syncRecord(key){
       // A failed cleanup must never retry a committed Gmail edit with its old revision.
       if(r.shadowSlot&&r.shadowEdit)void call('/review/working-text/'+r.shadowSlot+'?edit='+encodeURIComponent(r.shadowEdit),'DELETE').catch(()=>{});
       const latest=readRecord(key);if(!latest||latest.terminal)return;
+      if(kind==='reply'&&v.id&&v.revision){
+        writeSyncedMarker(key,{editId:r.editId,draftId:v.id,revision:v.revision,updated:Date.now(),resource:r.resource});
+      }
+      // A visible-row refresh can freeze this view while the PUT is in flight.
+      if(key===replyRecord?.key&&selected?.stale){updateSend();return}
+      if(latest.paused)return;
       const pending=latest.editId!==r.editId;
       const updated=patchRecord(key,{draft:{id:v.id,revision:v.revision,thread_revision:v.thread_revision},pending,shadowEdit:null,shadowSlot:null,retryAt:0,failures:0,message:''});
       if(key===replyRecord?.key&&selected){
@@ -286,8 +307,13 @@ async function syncRecord(key){
       }
       if(key===writeRecord?.key&&write){write.draft=v;if(!pending)write.saved=writeKey();renderWrite();noteRecord(updated)}
       if(pending)scheduleRecord(key);
-      else if(kind==='reply')localStorage.removeItem(key);
+      else if(kind==='reply'){
+        localStorage.removeItem(key);
+        if(key===replyRecord?.key)replyRecord=null;
+      }
     }catch(e){
+      const existing=readRecord(key);
+      if(!existing||existing.terminal||existing.paused)return;
       const stop=[401,403,404,409,410].includes(e.status)&&!String(e.message).includes('该资源正在处理中'),invalid=e.status===422||e.status===413;
       if(e.status===422&&r.draft&&!r.shadowAttempt&&r.invalidEdit!==r.editId){
         patchRecord(key,{invalidEdit:r.editId,retryAt:0});scheduleRecord(key,0);return;
@@ -755,7 +781,7 @@ $('opening-cancel').onclick=()=>$('opening-conflict').close();
 $('opening-use-saved').onclick=()=>{
   $('opening-conflict').close();
   if(savedAlternative?.thread_id!==selected?.thread_id)return;
-  if(replyRecord){localStorage.removeItem(replyRecord.key);replyRecord=null}
+  if(replyRecord){discardRecord(replyRecord.key);replyRecord=null}
   const draft=savedAlternative;savedAlternative=null;$('compare-existing').classList.add('hidden');showDraft(draft);
 };
 $('opening-use-edited').onclick=async()=>{
@@ -766,7 +792,7 @@ $('opening-use-edited').onclick=async()=>{
     if(!r||r.terminal||d.stale)return;
     r.owner=journalOwner();r.draft={id:d.id,revision:d.revision,thread_revision:d.thread_revision};r.paused=false;r.message='';r.retryAt=0;
     if(r.key!==resourceKey(r.owner,r.resource)){
-      localStorage.removeItem(r.key);r.key=resourceKey(r.owner,r.resource);
+      discardRecord(r.key);r.key=resourceKey(r.owner,r.resource);
     }
     writeRecordData(r);savedAlternative=null;$('compare-existing').classList.add('hidden');showDraft(d);scheduleRecord(r.key,0);return;
   }
@@ -1346,7 +1372,7 @@ async function setWriter(box,explicit=true){
   const request=++w.epoch;
   if(explicit&&writeRecord&&writeRecord.owner.box?.id!==box.id){
     if(activeSync.has(writeRecord.key)||writeRecord.creation||writeRecord.draft)return writeNote('草稿已绑定原发件邮箱。',true);
-    localStorage.removeItem(writeRecord.key);writeRecord=null;
+    discardRecord(writeRecord.key);writeRecord=null;
   }
   w.box=box;w.loading=true;w.preferences=null;w.capabilities=null;
   if(explicit){
@@ -2813,13 +2839,22 @@ syncVisibleRows=async()=>{
     const ignored=current.disposition?.active||current.reply_state==='no_reply';
     if(ignored||changed||current.reply_state==='notice'||(current.reply_state==='replied'&&!view.manual_supplement)){
       // blockOriginal can mark the view stale, which prevents further captures.
-      if(!view.stale&&(dirty()||(view.localReply&&hasReplyContent($('editor').value)&&$('editor').value!==(replyRecord?.fields?.body||'')))){
-        if(captureRecord('reply','body')){
-          try{
-            noteRecord(patchRecord(replyRecord.key,{paused:true,message:'对话已有新来信或状态变更，未保存的本机编辑已保留副本，请先核对最新内容。'}));
-          }catch{recordFailure('reply')}
+      const baselineBody=replyRecord?replyRecord.fields.body:draftText(view);
+      const hasUnsavedUserEdit=!view.stale&&(
+        dirty()||
+        (view.localReply&&(view.localEdited||!!replyRecord?.pending)&&hasReplyContent($('editor').value)&&$('editor').value!==baselineBody)
+      );
+      try{
+        // Reuse this edit unless another tab replaced it or the last input is still unrecorded.
+        let canPause=replyRecord?.pending&&readRecord(replyRecord.key)?.editId===replyRecord.editId;
+        if(hasUnsavedUserEdit&&(!canPause||$('editor').value!==baselineBody)){
+          canPause=captureRecord('reply','body')||canPause;
         }
-      }
+        if(canPause&&!replyRecord.paused){
+          clearTimeout(journalTimers.get(replyRecord.key));
+          noteRecord(patchRecord(replyRecord.key,{paused:true,message:'对话已有新来信或状态变更，未保存的本机编辑已保留副本，请先核对最新内容。'}));
+        }
+      }catch{recordFailure('reply')}
       if(currentOriginal(pendingOriginal)&&blockOriginal(pendingOriginal,changed?'newer_customer_message':current.reply_state==='replied'?'already_replied':'not_replyable'))paintThreadMessages(view);
       if(view.localReply&&!view.stale){++opening;$('drafting-indicator').classList.add('hidden')}
       view.stale=true;view.noReplyConflict=!!ignored;view.listConflict=!ignored;
