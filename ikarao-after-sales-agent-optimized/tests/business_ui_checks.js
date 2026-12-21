@@ -463,10 +463,11 @@ async function openDraft(extra={}){
   tabB.setTimeout=tabBTimeout;
 
   // A bound reply owns all fields, even if an older client retained partialFields.
-  async function compareLocalReplacement(next){
+  async function compareLocalReplacement(next,serverView=tabB.view){
     storage.setItem(primaryKey,JSON.stringify({...pausedEdit,draft:undefined,partialFields:['body']}));
+    tabB.serverView=serverView;
     tabB.localView={...tabB.view,localReply:true,revision:null,bcc:'original@example.com'};
-    vm.runInContext('pendingThreadId=view.thread_id;showDraft(localView);displayOpeningReply(view)',tabB);
+    vm.runInContext('pendingThreadId=view.thread_id;showDraft(localView);displayOpeningReply(serverView)',tabB);
     assert.equal(vm.runInContext('selected===localView',tabB),true);
     assert.equal(editorB.value,pausedEdit.fields.body);
     assert.equal(tabB.localView.localEdited,true);
@@ -489,18 +490,27 @@ async function openDraft(extra={}){
   await tick();
   assert.equal(Object.hasOwn(JSON.parse(storage.getItem(primaryKey)),'partialFields'),false);
 
-  // An unbound cc-only edit must restore the local view's untouched fields.
+  // Preview the server body, but keep untouched local fields until confirmation.
+  const serverView={...tabB.view,reply_body:'Server reply for comparison',bcc:'server-bcc@example.com'};
   const ccOnly={...boundEdit,fields:{body:'Ignored partial body',cc:'onlycc@example.com',bcc:''}};
   delete ccOnly.draft;
-  await compareLocalReplacement(ccOnly);
+  await compareLocalReplacement(ccOnly,serverView);
+  const serverBody=vm.runInContext('draftText(serverView)',tabB);
+  assert.equal(element('tabB:opening-edited').textContent,serverBody);
   assert.equal(editorB.value,vm.runInContext('draftText(localView)',tabB));
   assert.equal(element('tabB:cc').value,'onlycc@example.com');
   assert.equal(element('tabB:bcc').value,'original@example.com');
   assert.equal(tabB.localView.localEdited,false);
-  element('tabB:opening-cancel').onclick();
-  vm.runInContext('showDraft(view)',tabB);
+  await element('tabB:opening-use-edited').onclick();
   await tick();
+  assert.equal(vm.runInContext('selected===serverView',tabB),true);
+  assert.equal(editorB.value,serverBody);
+  assert.equal(element('tabB:cc').value,'onlycc@example.com');
+  assert.equal(element('tabB:bcc').value,'server-bcc@example.com');
   const rebound=JSON.parse(storage.getItem(primaryKey));
+  assert.equal(rebound.fields.body,serverBody);
+  assert.equal(rebound.fields.cc,'onlycc@example.com');
+  assert.equal(rebound.fields.bcc,'server-bcc@example.com');
   assert.equal(rebound.draft.revision,sameEditView.revision);
   assert.equal(Object.hasOwn(rebound,'partialFields'),false);
 

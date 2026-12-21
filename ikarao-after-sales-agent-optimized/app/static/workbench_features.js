@@ -105,16 +105,18 @@ function captureRecord(kind,field=null){
     storageFailures.delete(kind);noteRecord(r);scheduleRecord(r.key);return true;
   }catch{recordFailure(kind);return false}
 }
+function recordHasField(r,field){
+  return !!r?.draft||!r?.partialFields||r.partialFields.includes(field);
+}
 function applyReplyRecordToEditor(view,r){
-  const hasField=f=>!view?.localReply||!!r.draft||!r.partialFields||r.partialFields.includes(f);
-  $('editor').value=hasField('body')?(r.fields?.body??''):draftText(view);
+  $('editor').value=recordHasField(r,'body')?(r.fields?.body??''):draftText(view);
   seedHandwrittenSignature=false;
   for(const k of copyFields){
-    if(hasField(k)){$(k).value=r.fields?.[k]||'';editedCopies.add(k)}
+    if(recordHasField(r,k)){$(k).value=r.fields?.[k]||'';editedCopies.add(k)}
     else{$(k).value=view?.[k]||'';editedCopies.delete(k)}
   }
   renderReplyCopies();
-  if(view?.localReply)view.localEdited=hasField('body');
+  if(view?.localReply)view.localEdited=recordHasField(r,'body');
   if(composerState){
     if(Array.isArray(r.files)){
       composerState.uploads=r.files.map(u=>({...u}));
@@ -790,7 +792,9 @@ function openDraftChoice(action=''){
   if(!savedAlternative||savedAlternative.thread_id!==selected?.thread_id)return;
   openingCompareEditId = replyRecord?.editId || null;
   conflictAction=action;
-  $('opening-edited').textContent=replyRecord?.paused?replyRecord.fields.body:$('editor').value;
+  $('opening-edited').textContent=replyRecord?.paused
+    ?(recordHasField(replyRecord,'body')?(replyRecord.fields?.body??''):draftText(savedAlternative))
+    :$('editor').value;
   $('opening-saved').textContent=draftText(savedAlternative);
   if(!$('opening-conflict').open)$('opening-conflict').showModal();
 }
@@ -856,6 +860,11 @@ $('opening-use-edited').onclick=async()=>{
         writeRecordData(r);noteRecord(r);notify(r.message);return;
       }
       discardRecord(r.key);r.key=primaryKey;
+    }
+    if(!r.draft&&r.partialFields){
+      r.fields={...(r.fields||{})};
+      if(!recordHasField(r,'body'))r.fields.body=draftText(d);
+      for(const k of copyFields)if(!recordHasField(r,k))r.fields[k]=d[k]||'';
     }
     r.draft={id:d.id,revision:d.revision,thread_revision:d.thread_revision};r.paused=false;r.message='';r.retryAt=0;
     delete r.partialFields;
