@@ -319,22 +319,22 @@ class MetaConnection(unittest.TestCase):
 
     reply_time = 1_800_000_000
 
-    def start_reply(self):
+    def start_reply(self, channel='page', asset='page1'):
         self.enterContext(patch.dict(os.environ, META_GRAPH_VERSION='v27.0',
                                      META_PAGE_TOKEN_FILE=os.environ['META_VERIFY_TOKEN_FILE'],
-                                     META_FACEBOOK_TEST_PEERS='visitor'))
+                                     META_FACEBOOK_TEST_PEERS='visitor', META_INSTAGRAM_TEST_PEERS='visitor'))
         self.sender = self.enterContext(patch.object(si, 'graph_send', return_value='T3'))
         self.clock = self.enterContext(patch.object(si, 'time', wraps=time))
         self.clock.time.return_value = self.reply_time
         self.t1 = self.clock.time() * 1000 - 2000
-        self.assertEqual(self.deliver(mid='T1', stamp=self.t1).status_code, 200)
-        self.tid = si.digest('facebook', 'page1', 'visitor')
+        self.assertEqual(self.deliver(channel, asset, mid='T1', stamp=self.t1).status_code, 200)
+        self.tid = si.digest(si.CHANNELS[channel], asset, 'visitor')
         self.route = '/review/social/threads/' + self.tid
         return self.preview_reply()
 
-    def preview_reply(self):
+    def preview_reply(self, text='my reply'):
         version = self.client.get(self.route).json()['view_version']
-        response = self.client.post(self.route + '/preview', json={'text': 'my reply', 'view_version': version})
+        response = self.client.post(self.route + '/preview', json={'text': text, 'view_version': version})
         self.assertEqual(response.status_code, 200, response.text)
         return {'token': response.json()['token']}
 
@@ -393,6 +393,60 @@ class MetaConnection(unittest.TestCase):
         self.assertEqual(self.thread()['last_mid'], 'T2')
         self.assert_reply_echo_preserves_complaint(t2)
 
+    def instagram_followup_after_receipt(self):
+        self.enterContext(patch.object(si.ig_history, 'after_receipt'))
+        token = self.start_reply('instagram', 'ig1')
+        self.sender.return_value = 'receipt-1'
+        sent = self.client.post(self.route + '/reply', json=token)
+        self.assertEqual(sent.json(), {'status': 'sent', 'message_id': 'receipt-1'})
+        self.assertEqual(self.thread()['recent_replies'][-1]['mid'], 'receipt-1')
+        t2 = self.reply_time * 1000 + 1000
+        self.assertEqual(self.deliver('instagram', 'ig1', mid='T2', stamp=t2, text='new question').status_code, 200)
+        self.assertEqual(self.thread()['status'], 'pending')
+        return t2
+
+    def deliver_late_instagram_echo(self):
+        response = self.deliver('instagram', 'ig1', echo=True, mid='echo-1',
+                                stamp=self.reply_time * 1000 + 3000, text='my reply')
+        self.assertEqual(response.status_code, 200)
+        echo = self.db.get('social-message:' + si.digest(self.tid, 'echo-1'))
+        self.assertEqual(echo['delivery'], 'primary')
+
+    def test_distinct_instagram_echo_after_receipt_keeps_followup_pending(self):
+        t2 = self.instagram_followup_after_receipt()
+        self.deliver_late_instagram_echo()
+        thread = self.thread()
+        self.assertEqual((thread['status'], thread['last_mid'], thread['last_message'], thread['last_timestamp_ms']),
+                         ('pending', 'T2', 'new question', t2))
+
+    def test_late_instagram_echo_does_not_reopen_answered_followup(self):
+        self.instagram_followup_after_receipt()
+        self.clock.time.return_value = self.reply_time + 2
+        self.sender.return_value = 'receipt-2'
+        sent = self.client.post(self.route + '/reply', json=self.preview_reply('second reply'))
+        self.assertEqual(sent.json(), {'status': 'sent', 'message_id': 'receipt-2'})
+        self.assertEqual(self.thread()['status'], 'replied')
+        self.deliver_late_instagram_echo()
+        thread = self.thread()
+        self.assertEqual((thread['status'], thread['last_mid'], thread['last_message']),
+                         ('replied', 'receipt-2', 'second reply'))
+
+    def test_inbound_replay_repairs_populated_but_stale_thread_summary(self):
+        key = 'social-thread:' + si.digest('facebook', 'page1', 'visitor')
+        self.assertEqual(self.deliver(mid='T1', stamp=100).status_code, 200)
+        self.assertEqual(self.deliver(echo=True, mid='R1', stamp=200, text='old reply').status_code, 200)
+        stale = self.db.get(key)
+        self.assertEqual((stale['status'], stale['last_mid'], stale['last_message']), ('replied', 'R1', 'old reply'))
+        msg = dict(channel='page', asset_id='page1', peer_id='visitor', direction='inbound',
+                   message_id='T2', timestamp_ms=300, text='new question', delivery='primary')
+        self.assertIs(si.save_message(self.db, msg), True)
+        self.db._atomic(key, lambda _: (stale, None))
+        self.assertIs(si.save_message(self.db, msg), False)
+        thread = self.db.get(key)
+        self.assertEqual((thread['last_inbound_ms'], thread['last_inbound_mid']), (300, 'T2'))
+        self.assertEqual((thread['status'], thread['last_mid'], thread['last_message'], thread['last_timestamp_ms']),
+                         ('pending', 'T2', 'new question', 300))
+
     def test_outbound_replay_repairs_partial_thread_summary(self):
         tid = si.digest('facebook', 'page1', 'visitor')
         key = 'social-thread:' + tid
@@ -437,6 +491,16 @@ class MetaConnection(unittest.TestCase):
         self.assertEqual(self.deliver(echo=True, mid='boundary', stamp=cutoff, text='my reply').status_code, 200)
         self.assertNotIn('dispatch', self.thread())
         self.sender.assert_called_once()
+
+    def test_unknown_dispatch_ignores_matching_outbound_beyond_two_minutes(self):
+        dispatch = self.ambiguous_reply()
+        at = dispatch['at'] * 1000
+        self.assertEqual(dispatch['text_sha'], si.digest('my reply'))
+        self.assertEqual(self.deliver(echo=True, mid='independent', stamp=at + 180_000, text='my reply').status_code, 200)
+        self.assertEqual(self.thread()['last_mid'], 'independent')
+        self.assertEqual(self.thread()['dispatch'], dispatch)
+        self.assertEqual(self.deliver(echo=True, mid='boundary', stamp=at + 120_000, text='my reply').status_code, 200)
+        self.assertNotIn('dispatch', self.thread())
 
     def test_unknown_dispatch_requires_strictly_newer_inbound_position(self):
         dispatch = self.ambiguous_reply()

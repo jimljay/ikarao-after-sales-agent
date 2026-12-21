@@ -1044,7 +1044,7 @@ class AfterSalesAgentRunner:
                 outgoing=''
         # Triage can finish during generation or review, including a failed model call.
         # Keep an existing hold or an explicit manual downgrade of that danger.
-        if plan.get('priority_safety') != 'active' and (rating or {}).get('priority_safety') != 'active':
+        if plan.get('priority_safety') != 'active':
             rating = await current_rating()
             if needs_safety_hold(rating):
                 plan, triage = promote_safety(plan, triage)

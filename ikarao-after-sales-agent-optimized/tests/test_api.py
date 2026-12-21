@@ -282,6 +282,31 @@ class TestAPI(unittest.TestCase):
         self.assertEqual(result["draft_reply"], SAFETY_HOLDING_REPLIES["en"])
         self.assertEqual(result["status_label"], "AI-Escalation")
 
+    def test_runner_restores_safety_hold_when_manual_downgrade_reverted_during_failed_generation(self):
+        ctx = dict(thread_id="t1", subject="Speaker question", reply_language="en",
+                   turns=[dict(role="customer", id="m-t1", body="Which cable should I use?")])
+        provider = MagicMock(provider_name="fixture", supports_images=False)
+        provider.generate_with_tools = AsyncMock(side_effect=RuntimeError("model unavailable"))
+        runner = AfterSalesAgentRunner(self.settings, provider=provider, mail_intake=AsyncMock(return_value="uncertain"))
+        downgraded = dict(priority_safety="active", priority_source="manual", business_priority=3)
+        restored = dict(priority_safety="active", priority_source="automatic", business_priority=5)
+
+        def current_rating(*args):
+            return restored if provider.generate_with_tools.await_count else downgraded
+
+        with patch("app.mail_priority.local_rating", side_effect=current_rating) as lookup, \
+                patch("app.learning.retrieve", return_value=([], 0)), \
+                patch("app.agent_runner._cached_order_evidence", return_value={"status": "not_needed", "orders": []}):
+            result = asyncio.run(runner.process_ticket(ctx))
+        provider.generate_with_tools.assert_awaited_once()
+        self.assertGreaterEqual(lookup.call_count, 2)
+        self.assertFalse(result["processing_error"])
+        self.assertEqual(result["support_plan"]["priority_safety"], "active")
+        self.assertEqual(result["support_plan"]["priority_code"], "danger")
+        self.assertEqual(result["support_plan"]["priority"], 5)
+        self.assertEqual(result["draft_reply"], SAFETY_HOLDING_REPLIES["en"])
+        self.assertEqual(result["status_label"], "AI-Escalation")
+
     def test_rewrite_refreshes_both_preview_bodies_when_danger_arrives_before_commit(self):
         from types import SimpleNamespace
         from app import review_routes

@@ -211,6 +211,34 @@ class OutboundHistory(unittest.TestCase):
             self.assertFalse(original.get('withdrawn'))
             self.assertEqual(self.store.get(self.message_key(mid)),original)
 
+    def test_graph_rejected_pair_keeps_receipt_intact_and_visible_after_echo_unsend(self):
+        self.add('receipt',sent=True)
+        self.add('echo',echo=True,stamp=60002)
+        self.assertFalse(self.check({'1':{'receipt','echo'}}))
+        display=self.store.get('ig-outbound-display:'+self.tid)
+        self.assertCountEqual(display['rejected']['1'],['receipt','echo'])
+        original=self.store.get(self.message_key('receipt'))
+        self.withdraw('echo')
+        self.assertIs(self.store.get(self.message_key('echo'))['withdrawn'],True)
+        self.assertEqual(self.store.get(self.message_key('receipt')),original)
+        thread=self.store.get('social-thread:'+self.tid)
+        page={row['id']:row for row in hist.display_page(self.store,thread,100,0,None)}
+        self.assertEqual(page['receipt']['text'],'same')
+        self.assertFalse(page['receipt'].get('withdrawn'))
+
+    def test_withdrawn_receipt_consumes_echo_mask_for_duplicate_body(self):
+        self.add('r1',sent=True)
+        self.add('e1',echo=True,stamp=60002)
+        self.add('r2',sent=True,stamp=60003)
+        self.withdraw('e1')
+        self.withdraw('r1')
+        thread=self.store.get('social-thread:'+self.tid)
+        page={row['id']:row for row in hist.display_page(self.store,thread,100,0,None)}
+        for mid in ('e1','r1'):
+            self.assertIs(page[mid]['withdrawn'],True)
+        self.assertFalse(page['r2'].get('withdrawn'))
+        self.assertEqual(page['r2']['text'],'same')
+
     def test_verified_old_window_survives_more_than_200_later_messages(self):
         self.add('r',sent=True);self.add('e',echo=True)
         self.assertTrue(self.check({'1':{'r'}}))

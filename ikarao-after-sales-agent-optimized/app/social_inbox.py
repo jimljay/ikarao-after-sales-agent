@@ -170,8 +170,9 @@ def _resolves_unknown(dispatch, msg, inserted):
     if inserted is not True or not isinstance(dispatch, dict) or dispatch.get('state') != 'unknown':
         return False
     if msg['direction'] == 'outbound':
+        dispatch_ms = dispatch.get('at', 0) * 1000
         return (msg['id'] != dispatch.get('pre_last_mid')
-                and msg['timestamp_ms'] >= dispatch.get('at', 0) * 1000 - 5000
+                and dispatch_ms - 5000 <= msg['timestamp_ms'] <= dispatch_ms + 120_000
                 and (msg.get('text_sha') or digest((msg.get('text') or '').strip())) == dispatch.get('text_sha'))
     claimed = int(dispatch.get('inbound_ms') or 0), str(dispatch.get('inbound_mid') or '')
     return msg['direction'] == 'inbound' and (msg['timestamp_ms'], msg['id']) > claimed
@@ -184,7 +185,9 @@ def _recent_reply_target(thread, msg):
         if entry.get('mid') == msg['id']:
             return entry['inbound_ms'], entry['inbound_mid']
     for entry in reversed(recent):
-        if (not entry.get('mid') and entry.get('text_sha') == text_sha
+        distinct_echo = (msg.get('delivery') in ('primary', 'standby', 'graph_sync')
+                         and msg['id'] != entry.get('mid'))
+        if ((not entry.get('mid') or distinct_echo) and entry.get('text_sha') == text_sha
                 and abs(msg['timestamp_ms'] - entry.get('at_ms', 0)) <= 120_000):
             return entry['inbound_ms'], entry['inbound_mid']
     return None
@@ -205,7 +208,9 @@ def _update_thread(thread, msg, reply_to_inbound):
     else:
         thread['last_outbound_ms'] = max(thread.get('last_outbound_ms', 0), stamp)
         if reply_to_inbound is not None and _inbound_position(thread) > reply_to_inbound:
-            thread['status'] = 'pending'
+            if (thread.get('status') != 'replied'
+                    or (thread.get('created_at', -1), thread.get('last_mid', '')) <= _inbound_position(thread)):
+                thread['status'] = 'pending'
             return
     if (stamp, mid) >= (thread.get('created_at', -1), thread.get('last_mid', '')):
         preview = msg['text'] or content_label(msg.get('content_types', [])) or ('[附件]' if msg['attachment_types'] else '')
@@ -247,11 +252,13 @@ def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None)
         msg, inserted, changed = _merge_message(rows[key], row, withdrawn, channel)
         linked = []
         if check_pairs:
-            pairs = ig_history.strict_pairs((rows[display_key] or {}).get('pairs', {}))
+            proofs = rows[display_key] or {}
+            pairs = ig_history.strict_pairs(proofs.get('pairs', {}))
             linked = pairs['echo'].get(mid, []) + pairs['receipt'].get(mid, [])
             if not linked:
                 # Validate the minute scan against the transaction before trusting its count.
-                if (thread or {}).get('message_version', 0) != scanned_version:
+                if ((thread or {}).get('message_version', 0) != scanned_version
+                        or proofs.get('rejected', {}) != scanned_proofs.get('rejected', {})):
                     return None, None
                 if other and other not in pairs['echo'] and other not in pairs['receipt']:
                     linked = [other]
@@ -299,8 +306,11 @@ def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None)
         target = reply_to_inbound
         if msg['direction'] == 'outbound' and target is None:
             target = _recent_reply_target(thread, msg)
+        position = msg['timestamp_ms'], msg['id']
         if (changed or rows[thread_key] is None or not thread.get('status')
-                or 'last_message' not in thread or not thread.get('last_mid')):
+                or 'last_message' not in thread or not thread.get('last_mid')
+                or position > (thread.get('created_at', -1), thread.get('last_mid', ''))
+                or (msg['direction'] == 'inbound' and position > _inbound_position(thread))):
             _update_thread(thread, msg, target)
         writes[thread_key] = thread
         return writes, (msg, inserted)
@@ -312,7 +322,8 @@ def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None)
             scanned_version = (store.get(thread_key) or {}).get('message_version', 0)
             original = store.get(key)
             source = original if original and original.get('id') else row
-            other = ig_history.unpaired_counterpart(store, source)
+            scanned_proofs = store.get(display_key) or {}
+            other = ig_history.unpaired_counterpart(store, source, scanned_proofs)
         result = store._atomic_multi(keys, merge)
         if result is not None:
             break

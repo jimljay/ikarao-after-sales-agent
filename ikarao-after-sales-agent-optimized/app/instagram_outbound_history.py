@@ -112,16 +112,22 @@ def verified_groups(plans, sent, official):
     return output
 
 
-def verify_accounted_history(store,thread,plans,sent):
+def verify_accounted_history(store,thread,plans,sent, *, rejected=None):
     """Every authoritative outgoing message must retain an exact local timeline row."""
     from app.social_inbox import digest
     official = authoritatives(thread)
+    verified = verified_groups(plans, sent, official)
+    # Missing local history blocks deduplication, but is not a Graph rejection.
+    if rejected is not None:
+        for minute, plan in plans.items():
+            if minute not in verified and set(plan['receipt']) <= sent:
+                rejected[str(minute)] = sorted(set(plan['echo'] + plan['receipt']))
     for mid in set().union(*official.values()):
         row = store.get('social-message:'+digest(thread['id'],mid))
         if (not row or row.get('id')!=mid or row.get('direction')!='outbound'
                 or row.get('kind')!='social-messages:'+thread['id']):
             return {}
-    return verified_groups(plans,sent,official)
+    return verified
 
 
 def confirmed_receipts(store,thread_id):
@@ -178,7 +184,8 @@ def reconcile(store,thread,plans, *, force=False):
     try:
         sent = confirmed_receipts(store,thread['id'])
         eligible = {m:p for m,p in plans.items() if set(p['receipt'])<=sent}
-        verified = verify_accounted_history(store,thread,eligible,sent) if eligible else {}
+        rejected = {}
+        verified = verify_accounted_history(store,thread,eligible,sent,rejected=rejected) if eligible else {}
         matches = {echo: mids for minute in verified for echo, mids in plans[minute]['matches'].items()}
         thread_key = 'social-thread:' + thread['id']
         message_keys = {mid: 'social-message:' + digest(thread['id'], mid)
@@ -192,8 +199,13 @@ def reconcile(store,thread,plans, *, force=False):
             for minute in plans:
                 previous.pop(minute,None)
             previous.update({minute:{'fingerprint':value,'checked_at':now} for minute,value in verified.items()})
-            pairs = strict_pairs(old.get('pairs', {}), matches, message_keys)
-            writes = {key: dict(old, verified=previous, checked_at=now, pairs=pairs)}
+            exclusions = {**old.get('rejected', {}), **rejected}
+            for minute in verified:
+                exclusions.pop(str(minute), None)
+            # Retire stale positive links when Graph rejects a previously paired minute.
+            replaced = set(message_keys).union(*rejected.values())
+            pairs = strict_pairs(old.get('pairs', {}), matches, replaced)
+            writes = {key: dict(old, verified=previous, checked_at=now, pairs=pairs, rejected=exclusions)}
             # A concurrent unsend either sees the committed links or is visible here.
             withdrawn = set()
             for echo in matches:
@@ -230,7 +242,7 @@ def minute_rows(store, kind, minute, limit=None):
                    (kind, lo, lo+MINUTE, limit if limit is not None else -1))]
 
 
-def unpaired_counterpart(store, source):
+def unpaired_counterpart(store, source, proofs=None):
     """Find a single opposite-side candidate, counting even already withdrawn copies."""
     from app.social_inbox import message_text_sha
     if source.get('direction') != 'outbound':
@@ -245,28 +257,46 @@ def unpaired_counterpart(store, source):
     if len(others) != 1:
         return None
     other = others[0]
+    rejected = (proofs or {}).get('rejected', {}).get(str(minute), ())
+    if source['id'] in rejected and other['id'] in rejected:
+        return None
     echo, receipt = (source, other) if source.get('delivery') else (other, source)
     if echo.get('delivery') in ('primary', 'standby') and not receipt.get('delivery'):
         return other['id']
     return None
 
 
-def _masked_receipts(rows, paired):
+def _masked_receipts(rows, paired, proofs=None):
     """Allocate each unpaired withdrawn echo once, in stable history order."""
     from app.social_inbox import is_withdrawn, message_text_sha
     counts = Counter()
-    receipts = defaultdict(list)
+    unrestricted = Counter()
+    rejected = (proofs or {}).get('rejected', {})
+    live = []
     for row in rows:
         if row['id'] in paired or row.get('direction') != 'outbound':
             continue
         sha = message_text_sha(row)
         if not sha:
             continue
+        excluded = bool(rejected) and row['id'] in rejected.get(str(row['timestamp_ms'] // MINUTE), ())
         if is_withdrawn(row) and row.get('delivery') in ('primary', 'standby'):
             counts[sha] += 1
-        elif not is_withdrawn(row) and not row.get('delivery'):
-            receipts[sha].append(row['id'])
-    return {mid for sha, count in counts.items() for mid in receipts[sha][:count]}
+            if not excluded:
+                unrestricted[sha] += 1
+        elif is_withdrawn(row) and not row.get('delivery'):
+            counts[sha] -= 1
+        elif not row.get('delivery'):
+            live.append((sha, row['id'], excluded))
+    receipts = defaultdict(list)
+    for sha, mid, excluded in live:
+        # Only an echo outside the rejected group can mask a member of it.
+        if excluded:
+            if not unrestricted[sha]:
+                continue
+            unrestricted[sha] -= 1
+        receipts[sha].append(mid)
+    return {mid for sha, count in counts.items() for mid in receipts[sha][:max(0, count)]}
 
 
 def display_page(store,thread,limit,offset,background):
@@ -319,7 +349,7 @@ def display_page(store,thread,limit,offset,background):
         for minute in minutes:
             if len(prefix) > PREFIX and minute <= prefix[-1]['timestamp_ms'] // MINUTE:
                 groups[minute] = minute_rows(store, kinds[0], minute)
-            masked.update(_masked_receipts(groups[minute], paired))
+            masked.update(_masked_receipts(groups[minute], paired, proofs))
         return [redacted_message(r) if r['id'] in masked else r for r in items]
 
     hidden = {mid for minute,p in plans.items() if verified.get(minute)==p['fingerprint'] for mid in p['echo']}
