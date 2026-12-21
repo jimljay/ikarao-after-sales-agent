@@ -462,6 +462,70 @@ async function openDraft(extra={}){
   assert.equal(afterCancel.paused,true);
   tabB.setTimeout=tabBTimeout;
 
+  // A bound reply owns all fields, even if an older client retained partialFields.
+  async function compareLocalReplacement(next){
+    storage.setItem(primaryKey,JSON.stringify({...pausedEdit,draft:undefined,partialFields:['body']}));
+    tabB.localView={...tabB.view,localReply:true,revision:null,bcc:'original@example.com'};
+    vm.runInContext('pendingThreadId=view.thread_id;showDraft(localView);displayOpeningReply(view)',tabB);
+    assert.equal(vm.runInContext('selected===localView',tabB),true);
+    assert.equal(editorB.value,pausedEdit.fields.body);
+    assert.equal(tabB.localView.localEdited,true);
+    element('tabB:compare-existing').onclick();
+    assert.equal(element('tabB:opening-conflict').open,true);
+    storage.setItem(primaryKey,JSON.stringify(next));
+    await element('tabB:opening-use-edited').onclick();
+    assert.equal(element('tabB:opening-conflict').open,true);
+  }
+  const boundEdit={...replacement,partialFields:['cc'],fields:{body:'Tab A bound body',cc:'cc@example.com',bcc:''}};
+  await compareLocalReplacement(boundEdit);
+  assert.equal(editorB.value,'Tab A bound body');
+  assert.equal(element('tabB:cc').value,'cc@example.com');
+  assert.equal(element('tabB:bcc').value,'');
+  element('tabB:opening-cancel').onclick();
+  editorB.value+=' + Tab B';editorB.oninput();
+  assert.equal(JSON.parse(storage.getItem(primaryKey)).fields.body,'Tab A bound body + Tab B');
+  element('tabB:compare-existing').onclick();
+  await element('tabB:opening-use-edited').onclick();
+  await tick();
+  assert.equal(Object.hasOwn(JSON.parse(storage.getItem(primaryKey)),'partialFields'),false);
+
+  // An unbound cc-only edit must restore the local view's untouched fields.
+  const ccOnly={...boundEdit,fields:{body:'Ignored partial body',cc:'onlycc@example.com',bcc:''}};
+  delete ccOnly.draft;
+  await compareLocalReplacement(ccOnly);
+  assert.equal(editorB.value,vm.runInContext('draftText(localView)',tabB));
+  assert.equal(element('tabB:cc').value,'onlycc@example.com');
+  assert.equal(element('tabB:bcc').value,'original@example.com');
+  assert.equal(tabB.localView.localEdited,false);
+  element('tabB:opening-cancel').onclick();
+  vm.runInContext('showDraft(view)',tabB);
+  await tick();
+  const rebound=JSON.parse(storage.getItem(primaryKey));
+  assert.equal(rebound.draft.revision,sameEditView.revision);
+  assert.equal(Object.hasOwn(rebound,'partialFields'),false);
+
+  // Missing composer fields inherit the server snapshot, never E1's local overrides.
+  const serverFile={id:'srv-1',filename:'server.pdf',size:10};
+  handler=async url=>url.endsWith('/composer')?{uploads:[serverFile],tracking:false}:{};
+  storage.setItem(primaryKey,JSON.stringify({...pausedEdit,files:[{id:'e1-file',filename:'e1.pdf',size:20}],tracking:true}));
+  vm.runInContext('showDraft(view)',tabB);
+  await tick();
+  assert.match(element('tabB:upload-list').innerHTML,/e1-file/);
+  assert.equal(element('tabB:track-mail').checked,true);
+  element('tabB:compare-existing').onclick();
+  const withoutComposer={...replacement};
+  delete withoutComposer.files;
+  delete withoutComposer.tracking;
+  storage.setItem(primaryKey,JSON.stringify(withoutComposer));
+  await element('tabB:opening-use-edited').onclick();
+  assert.equal(editorB.value,replacement.fields.body);
+  element('tabB:opening-cancel').onclick();
+  editorB.value+=' + Tab B';editorB.oninput();
+  const restoredComposer=JSON.parse(storage.getItem(primaryKey));
+  assert.equal(restoredComposer.fields.body,'Tab A replacement + Tab B');
+  assert.deepEqual(restoredComposer.files,[serverFile]);
+  assert.equal(restoredComposer.tracking,false);
+
   // 3B P1: fire the actual autosave timer, then freeze the view before the PUT settles.
   const originalTimeout=context.setTimeout;
   const timers=[];

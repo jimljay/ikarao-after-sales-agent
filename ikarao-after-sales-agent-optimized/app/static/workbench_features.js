@@ -1,7 +1,7 @@
 /* Inlined by the server under the page nonce. Never sends without the existing
    authenticated preview + final confirmation flow. */
 {
-let composerState=null, composerBaseline='', composerLoading=false, uploading=false;
+let composerState=null, composerServerState=null, composerBaseline='', composerLoading=false, uploading=false;
 let settingsData=null, customerData=null, customerThread='', followupData=null, followupThread='';
 let composerTask=null,bindingDraft=false,conflictAction='',dispositionBusy=false;
 let openingCompareEditId = null;
@@ -106,12 +106,28 @@ function captureRecord(kind,field=null){
   }catch{recordFailure(kind);return false}
 }
 function applyReplyRecordToEditor(view,r){
-  if(!view?.localReply||!r.partialFields||r.partialFields.includes('body'))$('editor').value=r.fields?.body??'';
+  const hasField=f=>!view?.localReply||!!r.draft||!r.partialFields||r.partialFields.includes(f);
+  $('editor').value=hasField('body')?(r.fields?.body??''):draftText(view);
   seedHandwrittenSignature=false;
-  for(const k of copyFields){$(k).value=r.fields?.[k]||'';editedCopies.add(k)}
+  for(const k of copyFields){
+    if(hasField(k)){$(k).value=r.fields?.[k]||'';editedCopies.add(k)}
+    else{$(k).value=view?.[k]||'';editedCopies.delete(k)}
+  }
   renderReplyCopies();
-  if(view?.localReply)view.localEdited=!r.partialFields||r.partialFields.includes('body');
-  if(composerState&&r.files){composerState.uploads=[...r.files];composerState.tracking=r.tracking;renderComposer()}
+  if(view?.localReply)view.localEdited=hasField('body');
+  if(composerState){
+    if(Array.isArray(r.files)){
+      composerState.uploads=r.files.map(u=>({...u}));
+      composerState.tracking=r.tracking??composerServerState?.tracking??false;
+    }else if(composerServerState){
+      composerState.uploads=composerServerState.uploads.map(u=>({...u}));
+      composerState.tracking=r.tracking??composerServerState.tracking;
+    }else{
+      composerState.uploads=[];
+      composerState.tracking=r.tracking??false;
+    }
+    renderComposer();
+  }
   count();noteRecord(r);
 }
 function restoreReply(view){
@@ -135,6 +151,7 @@ function restoreReply(view){
       for(const k of copyFields)if(!changed.has(k))r.fields[k]=view[k]||'';
       if(!changed.has('body')||[r.fields.body,r.baseBody].includes(draftText(view))){
         r.draft={id:view.id,revision:view.revision,thread_revision:view.thread_revision};r.verifyOnly=false;
+        delete r.partialFields;
       }else{
         r.paused=true;r.message='已有不同版本的草稿，本机编辑已保留，请比较。';
         savedAlternative=view;$('compare-existing').classList.remove('hidden');
@@ -575,7 +592,7 @@ cleanToLeave=async(waitForSave=true)=>{
   if($('opening-conflict').open)$('opening-conflict').close();
   if($('attachment-dialog').open)closeAttachment();else ++previewVersion;
   rewriteSnapshot=null;rewriteResult=null;rewritePending=false;$('view-rewrite').classList.add('hidden');
-  bindingDraft=false;composerState=null;composerBaseline='';composerLoading=false;
+  bindingDraft=false;composerState=null;composerServerState=null;composerBaseline='';composerLoading=false;
   $('upload-list').innerHTML='';
   return result;
 };
@@ -708,7 +725,7 @@ function markChanged(){
 }
 showDraft=function(view){
   composerFailed=false;$('staged-files').innerHTML='';$('staged-files').classList.add('hidden');$('upload-status').textContent='';
-  composerState=null;composerBaseline='';replyRecord=null;bindCopies(view);originalShowDraft(view);restoreReply(view);
+  composerState=null;composerServerState=null;composerBaseline='';replyRecord=null;bindCopies(view);originalShowDraft(view);restoreReply(view);
   $('compose-title').textContent=view.manual_supplement?'补充回复':'回复草稿';
   document.querySelector('.rewrite-tools').classList.toggle('hidden',!!view.manual_supplement);
   if(view.localReply){
@@ -721,7 +738,8 @@ showDraft=function(view){
   composerTask=api('/review/drafts/'+encodeURIComponent(id)+'/composer').then(value=>{
     if(selected!==view)return;
     const saved={ids:value.uploads.map(r=>r.id),tracking:!!value.tracking};
-    composerState={uploads:value.uploads,tracking:value.tracking};
+    composerServerState={uploads:value.uploads.map(u=>({...u})),tracking:!!value.tracking};
+    composerState={uploads:value.uploads.map(u=>({...u})),tracking:!!value.tracking};
     composerBaseline=JSON.stringify(saved);
     restoreReply(view);renderComposer();void stagedFiles(view,composerState,value.staged_uploads);
   }).catch(e=>{if(selected===view){composerFailed=true;$('upload-status').textContent='附件与追踪选项读取失败，请重新打开邮件。';notify(e.message)}})
@@ -840,6 +858,7 @@ $('opening-use-edited').onclick=async()=>{
       discardRecord(r.key);r.key=primaryKey;
     }
     r.draft={id:d.id,revision:d.revision,thread_revision:d.thread_revision};r.paused=false;r.message='';r.retryAt=0;
+    delete r.partialFields;
     writeRecordData(r);openingCompareEditId=null;savedAlternative=null;$('compare-existing').classList.add('hidden');showDraft(d);scheduleRecord(r.key,0);return;
   }
   openingCompareEditId=null;
