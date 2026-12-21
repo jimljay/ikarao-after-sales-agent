@@ -2,6 +2,7 @@
 from __future__ import annotations
 import asyncio
 from contextlib import nullcontext
+from copy import deepcopy
 import hashlib
 import io
 import json
@@ -649,7 +650,29 @@ def _image_backoff(row,now):
     return now < row.get('image_retry_at',0)
 
 
+def _conflicted_image_evidence(result,previous,incoming):
+    # Keep the selected reading's other fields, but retain serials from both passes.
+    evidence=result.get('image_evidence') or {}
+    facts=[f for f in evidence.get('facts',[]) if f.get('field')!='serial_number']
+    candidates=[c for c in evidence.get('candidates',[]) if c.get('field')!='serial_number']
+    seen=set()
+    for reading in (previous,incoming):
+        source=reading.get('image_evidence') or {}
+        for entry in source.get('facts',[])+source.get('candidates',[]):
+            if entry.get('field')!='serial_number':
+                continue
+            key=(entry.get('field'),entry.get('value'),entry.get('method'))
+            if key not in seen:
+                seen.add(key)
+                candidates.append({k:v for k,v in entry.items() if k!='score'})
+    return deepcopy({**evidence,'facts':facts,'candidates':candidates})
+
+
 def _retry_image(result,previous):
+    incoming=result
+    vision_blocked=bool(previous.get('vision_blocked') or incoming.get('vision_blocked'))
+    barcode_conflict=bool(previous.get('barcode_conflict') or incoming.get('barcode_conflict'))
+    serial_conflict=bool(previous.get('serial_conflict') or incoming.get('serial_conflict'))
     now=time()
     target=previous.get('image_target_engine',previous.get('image_engine'))
     attempts=(previous.get('image_attempts',0) if target==IMAGE_ENGINE else 0)+1
@@ -666,28 +689,21 @@ def _retry_image(result,previous):
             or (prev_sns and not prev_sns.issubset(new_sns))
             or (prev_facts and not prev_facts.issubset(new_facts))):
         preserved={**previous,'retryable':True,'error':'重新识别暂不可用，已保留上一次结果。'}
-        if result.get('vision_blocked'):
-            preserved['vision_blocked']=True
-        if result.get('barcode_conflict') or result.get('serial_conflict'):
-            for key in ('barcode_conflict','serial_conflict'):
-                preserved[key]=bool(previous.get(key) or result.get(key))
-            preserved.pop('verified_code128',None)
-            preserved.pop('barcode_line',None)
-            preserved['sn_scores']={}
-            evidence=preserved.get('image_evidence')
-            if evidence:
-                facts=[]
-                candidates=[dict(c) for c in evidence.get('candidates',[])]
-                for fact in evidence.get('facts',[]):
-                    bucket=candidates if fact.get('field')=='serial_number' else facts
-                    bucket.append(dict(fact))
-                preserved['image_evidence']={**evidence,'facts':facts,'candidates':candidates}
         preserved.pop('image_upgrade_retry_after',None)
         if preserved.get('image_engine')!=IMAGE_ENGINE and attempts>=3:
             preserved['image_upgrade_retry_after']=now+IMAGE_UPGRADE_RETRY_SECONDS
         result=preserved
     else:
         result={**result,'image_engine':IMAGE_ENGINE}
+    if vision_blocked:
+        result['vision_blocked']=True
+    if barcode_conflict or serial_conflict:
+        result['barcode_conflict']=barcode_conflict
+        result['serial_conflict']=serial_conflict
+        result.pop('verified_code128',None)
+        result.pop('barcode_line',None)
+        result['sn_scores']={}
+        result['image_evidence']=_conflicted_image_evidence(result,previous,incoming)
     return {**result,'image_target_engine':IMAGE_ENGINE,'image_attempts':attempts,
             'image_retry_at':now+(0 if attempts==1 else 120)}
 

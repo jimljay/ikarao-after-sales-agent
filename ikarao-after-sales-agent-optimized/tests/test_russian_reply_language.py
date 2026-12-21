@@ -54,6 +54,10 @@ class RussianReplyLanguage(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.assertFalse(claims_video_received(reply))
 
+    def test_temporal_video_receipt_distinguishes_past_from_future(self):
+        self.assertTrue(claims_video_received('Теперь, когда вы прислали видео, мы можем продолжить диагностику.'))
+        self.assertFalse(claims_video_received('Когда мы получим вашу запись'))
+
     def test_negated_promise_and_request_for_recording(self):
         text = 'Я не пришлю вам записи.'
         self.assertFalse(promised_video({}, customer(text), text))

@@ -381,6 +381,53 @@ async function openDraft(extra={}){
   assert.deepEqual(Object.keys(storage).filter(k=>k.startsWith(mainKey+'/')),[staleKey]);
   assert.deepEqual(JSON.parse(storage.getItem(staleKey)),staleCopy);
 
+  // 3B P2-1: A synced the very edit B restored, without changing its edit ID.
+  const sameEditView={id:'same-edit',thread_id:'same-edit',revision:'rev1'};
+  tabB.view={...initial,...sameEditView};
+  const resource=vm.runInContext('replyResource(view)',tabB);
+  const primaryKey=vm.runInContext('resourceKey(journalOwner(),replyResource(view))',tabB);
+  const sharedEdit={...firstEdit,key:primaryKey,resource,editId:'E1',draft:{...firstEdit.draft,id:sameEditView.id}};
+  storage.setItem(primaryKey,JSON.stringify(sharedEdit));
+  vm.runInContext('showDraft(view)',tabB);
+  await tick();
+  assert.equal(vm.runInContext('autosaveState().record.editId',tabB),'E1');
+  storage.removeItem(primaryKey);
+  storage.setItem(primaryKey.replace(journal,marker),JSON.stringify({
+    ...receipt,resource,draftId:sameEditView.id,editId:'E1',revision:'rev2',prevRevisions:['rev1']
+  }));
+  editorB.value='Tab B kept editing E1';editorB.oninput();
+  const copyKey=vm.runInContext('autosaveState().record.key',tabB);
+  assert.ok(copyKey.startsWith(primaryKey+'/'));
+  assert.equal(storage.getItem(primaryKey),null);
+  const copy=JSON.parse(storage.getItem(copyKey));
+  assert.equal(copy.paused,true);
+  assert.equal(copy.draft.revision,'rev1');
+  assert.equal(copy.fields.body,editorB.value);
+
+  // 3B P1-2: A took the primary key while B was comparing its paused copy.
+  vm.runInContext("showDraft({...view,revision:'rev2'})",tabB);
+  await tick();
+  assert.equal(vm.runInContext('autosaveState().record.key',tabB),copyKey);
+  for(const terminal of [false,true]){
+    const live={...sharedEdit,editId:'E2',pending:!terminal,terminal,draft:{...sharedEdit.draft,revision:'rev2'},
+      fields:{...sharedEdit.fields,body:'Newer Tab A edit'}};
+    storage.setItem(primaryKey,JSON.stringify(live));
+    await element('tabB:opening-use-edited').onclick();
+    assert.equal(storage.getItem(primaryKey),JSON.stringify(live));
+    const message='另一标签页已有新的本机编辑，请先处理后再恢复本页副本。';
+    assert.deepEqual(JSON.parse(storage.getItem(copyKey)),{...copy,paused:true,message});
+    assert.equal(element('tabB:save-state').textContent,message);
+    assert.equal(element('tabB:toast').textContent,message);
+  }
+  storage.removeItem(primaryKey);
+  await element('tabB:opening-use-edited').onclick();
+  await tick();
+  assert.equal(storage.getItem(copyKey),null);
+  const migrated=JSON.parse(storage.getItem(primaryKey));
+  assert.equal(migrated.paused,false);
+  assert.equal(migrated.draft.revision,'rev2');
+  assert.equal(migrated.fields.body,copy.fields.body);
+
   // 3B P1: fire the actual autosave timer, then freeze the view before the PUT settles.
   const originalTimeout=context.setTimeout;
   const timers=[];
@@ -481,6 +528,43 @@ async function openDraft(extra={}){
   assert.equal(run('selected.stale && selected.noReplyConflict'),true);
   assert.deepEqual(journalWrites,[]);
   assert.deepEqual(Object.keys(context.localStorage).filter(k=>k.startsWith(journal)),[]);
+
+  // 3B P2-2: a legacy placeholder needs saving but has no human edits.
+  handler=async url=>url.endsWith('/composer')?{uploads:[],tracking:false}:
+    url==='/review/mailbox/visible'?{items:[{thread_id:'legacy',reply_state:'no_reply',latest_customer_message_id:'m1'}]}:{};
+  await openDraft({id:'legacy-draft',thread_id:'legacy',saved:false,legacy_machine_placeholder:true,latest_customer_message_id:'m1'});
+  assert.equal(run('dirty()'),true);
+  assert.equal(editor.value,initial.body);
+  await run('syncVisibleRows()');
+  assert.equal(run('selected.stale && selected.noReplyConflict'),true);
+  assert.deepEqual(journalWrites,[]);
+  assert.deepEqual(Object.keys(context.localStorage).filter(k=>k.startsWith(journal)),[]);
+
+  // 3B P1-1: readOriginal freezes the view before autosave; focus cannot revive it.
+  await openDraft({id:'focus-draft',thread_id:'focus',revision:'rev1'});
+  const originalClear=context.clearTimeout,activeTimers=new Set();
+  context.setTimeout=callback=>{activeTimers.add(callback);return callback};
+  context.clearTimeout=callback=>activeTimers.delete(callback);
+  editor.value='Edit before focus';editor.oninput();
+  const {record:focusEdit,timer:focusTimer}=run('autosaveState()');
+  assert.ok(activeTimers.has(focusTimer));
+  const beforeFocus=calls.length;
+  run('patchRecord(autosaveState().record.key,{retryAt:Date.now()+60000});selected.stale=true;updateSend()');
+  const frozenEdit=JSON.parse(context.localStorage.getItem(focusEdit.key));
+  assert.equal(frozenEdit.paused,true);
+  assert.equal(frozenEdit.retryAt,0);
+  assert.equal(activeTimers.has(focusTimer),false);
+  run('resumeJournal()');
+  assert.equal(activeTimers.size,0);
+  // Even an unpaused record from another tab must fail the view-level guard.
+  context.localStorage.setItem(focusEdit.key,JSON.stringify(focusEdit));
+  run('resumeJournal()');
+  assert.equal(activeTimers.size,0);
+  assert.equal(run('journalEligible(readRecord(autosaveState().record.key))'),false);
+  focusTimer();await tick(); // Simulate a callback already queued before cancellation.
+  assert.equal(activeTimers.size,0);
+  assert.equal(calls.slice(beforeFocus).some(c=>c.method==='PUT'),false);
+  context.setTimeout=originalTimeout;context.clearTimeout=originalClear;
   context.localStorage=storage;
 
   console.log('Business UI checks passed: direct unsaved send preview/cancel without Save, supplement composer, discard, rewrite comparison, staff settings and video preview.');

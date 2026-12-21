@@ -197,6 +197,32 @@ class Recognition(unittest.TestCase):
                 self.assertEqual(row['image_evidence']['candidates'],[candidate,serial])
                 self.assertEqual(previous,original)
 
+    def test_partial_retries_keep_both_conflicting_serials_as_candidates(self):
+        from copy import deepcopy
+        a=dict(field='serial_number',value=TOKEN,method='ocr')
+        b={**a,'value':'BKS2a27090100783'}
+        model=dict(field='product',value='Break X1',method='ocr')
+        trusted=dict(status='read',text='SN: '+TOKEN,verified_code128=TOKEN,barcode_line=0,
+                     sn_scores={'0':.99},image_evidence=dict(facts=[dict(a,score=.99)],candidates=[]))
+        previous=dict(trusted,image_engine='image-sn-v3')
+        partial=dict(status='read',retryable=True,paddle_passes={'layout':'unavailable'})
+        conflict=dict(partial,text='Model: Break X1',serial_conflict=True,
+                      image_evidence=dict(facts=[model],candidates=[a,b]))
+        single={**trusted,**partial,'text':'SN: '+TOKEN+'\nModel: Break X1',
+                'image_evidence':dict(facts=[model,dict(a,score=.99)],candidates=[])}
+        for incoming,engine,facts in ((conflict,'image-sn-v3',[]),(single,docs.IMAGE_ENGINE,[model])):
+            original=deepcopy((previous,incoming))
+            row=docs._retry_image(incoming,previous)
+            self.assertEqual((previous,incoming),original)
+            self.assertEqual(row['image_engine'],engine)
+            self.assertTrue(row['serial_conflict'])
+            self.assertEqual(row['image_evidence']['facts'],facts)
+            self.assertCountEqual(row['image_evidence']['candidates'],[a,b])
+            self.assertNotIn('verified_code128',row)
+            self.assertNotIn('barcode_line',row)
+            self.assertEqual(row['sn_scores'],{})
+            previous=row
+
     def test_partial_upgrade_preserves_vision_block_from_either_reading(self):
         for old,new in ((False,True),(True,False),(False,False)):
             with self.subTest(old=old,new=new):
@@ -206,6 +232,17 @@ class Recognition(unittest.TestCase):
                 self.assertEqual(row['text'],previous['text'])
                 self.assertIs(row['vision_blocked'],old or new)
                 self.assertIs(previous['vision_blocked'],old)
+
+    def test_accepted_partial_model_read_keeps_previous_vision_block(self):
+        model=dict(field='product',value='Break X1',method='ocr')
+        previous=dict(status='read',image_engine='image-sn-v3',text='Model: Break X1',
+                      vision_blocked=True,image_evidence=dict(facts=[model],candidates=[]))
+        partial=dict(status='read',retryable=True,text='Model: Break X1',vision_blocked=False,
+                     image_evidence=dict(facts=[model],candidates=[]))
+        row=docs._retry_image(partial,previous)
+        self.assertEqual(row['image_engine'],docs.IMAGE_ENGINE)
+        self.assertIs(row['vision_blocked'],True)
+        self.assertIs(partial['vision_blocked'],False)
 
     def test_v7_reliable_serial_is_upgraded_for_local_photos_and_drafts(self):
         import asyncio

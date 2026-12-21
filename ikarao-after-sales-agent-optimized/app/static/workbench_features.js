@@ -77,7 +77,7 @@ function captureRecord(kind,field=null){
     const baseRev=old?.draft?.revision||viewRev;
     const persistedRev=persisted?.draft?.revision||'';
     const supersededBySynced=!persisted&&!!synced&&synced.draftId===(old?.draft?.id||v?.id)&&
-      synced.editId!==old?.editId&&!!baseRev&&baseRev!==synced.revision&&
+      !!baseRev&&baseRev!==synced.revision&&
       Array.isArray(synced.prevRevisions)&&synced.prevRevisions.includes(baseRev);
     const fork=(!!persisted&&persisted.editId!==old?.editId&&(
       persisted.pending||
@@ -153,7 +153,13 @@ function restoreWrite(){
 }
 function resumeJournal(){
   if(demo||!status.user?.id)return;
-  try{for(const key of recordKeys()){const r=readRecord(key);if(r?.owner.actor===status.user.id&&r.pending&&!r.paused&&!r.terminal)scheduleRecord(key)}}catch{}
+  try{
+    for(const key of recordKeys()){
+      if(isStaleReplyKey(key))continue;
+      const r=readRecord(key);
+      if(r?.owner.actor===status.user.id&&r.pending&&!r.paused&&!r.terminal)scheduleRecord(key);
+    }
+  }catch{}
 }
 window.addEventListener('online',resumeJournal);
 window.addEventListener('pageshow',resumeJournal);
@@ -179,6 +185,7 @@ holdReplyCooldown=target=>{
   }catch{recordFailure('reply')}
 };
 function journalEligible(r){
+  if(r&&isStaleReplyKey(r.key))return false;
   if(fileTransactions){if(r)scheduleRecord(r.key);return false}
   if(!r?.pending||r.paused||r.terminal||status.user?.id!==r.owner.actor||navigator.onLine===false)return false;
   if(mailboxDirectory?!liveBox(r.owner.box):r.owner.box||status.mailbox!==r.owner.email)return false;
@@ -191,11 +198,6 @@ function journalEligible(r){
   return true;
 }
 function isStaleReplyKey(key){return key===replyRecord?.key&&!!selected?.stale}
-function pauseStaleReply(key){
-  patchRecord(key,{paused:true,retryAt:0});
-  clearTimeout(journalTimers.get(key));
-  updateSend();
-}
 async function syncRecord(key){
   if(activeSync.has(key))return activeSync.get(key);
   const run=async()=>{
@@ -215,7 +217,7 @@ async function syncRecord(key){
         const receipt=await call('/review/working-text/'+slot,'PUT',snapshot);
         const latest=readRecord(key);
         if(!latest||latest.terminal||latest.paused)return;
-        if(isStaleReplyKey(key)){pauseStaleReply(key);return}
+        if(isStaleReplyKey(key)){updateSend();return}
         if(receipt.edit_id!==snapshot.edit_id)throw Error('工作台草稿版本尚未确认。');
         r=patchRecord(key,{shadowEdit:snapshot.edit_id,shadowAttempt:null});
         if(!r)return;
@@ -328,7 +330,7 @@ async function syncRecord(key){
     }catch(e){
       const existing=readRecord(key);
       if(!existing||existing.terminal||existing.paused)return;
-      if(isStaleReplyKey(key)){pauseStaleReply(key);return}
+      if(isStaleReplyKey(key)){updateSend();return}
       const stop=[401,403,404,409,410].includes(e.status)&&!String(e.message).includes('该资源正在处理中'),invalid=e.status===422||e.status===413;
       if(e.status===422&&r.draft&&!r.shadowAttempt&&r.invalidEdit!==r.editId){
         patchRecord(key,{invalidEdit:r.editId,retryAt:0});scheduleRecord(key,0);return;
@@ -528,7 +530,10 @@ function originalReady(target){
 updateSend=()=>{
   originalUpdateSend();renderDelivery();renderPersonalTail();
   $('editor').readOnly=busy||!!selected?.verifying||!!selected?.stale;
-  if(selected?.stale&&replyRecord&&!replyRecord.paused&&!replyRecord.terminal)clearTimeout(journalTimers.get(replyRecord.key));
+  if(selected?.stale&&replyRecord&&!replyRecord.paused&&!replyRecord.terminal){
+    clearTimeout(journalTimers.get(replyRecord.key));
+    try{patchRecord(replyRecord.key,{paused:true,retryAt:0})}catch{recordFailure('reply')}
+  }
   if(mailboxDirectory&&(automation.health?.ai_paused||automation.last_status==='failed'||automation.last_failed>0||automation.enabled&&!automation.ready))renderOperational();
   $('verify-draft').classList.toggle('hidden',!selected?.verificationError);
   $('verify-draft').disabled=busy||!!selected?.verificationBusy;
@@ -806,10 +811,17 @@ $('opening-use-edited').onclick=async()=>{
   if(replyRecord){
     const d=savedAlternative,r=readRecord(replyRecord.key);
     if(!r||r.terminal||d.stale)return;
-    r.owner=journalOwner();r.draft={id:d.id,revision:d.revision,thread_revision:d.thread_revision};r.paused=false;r.message='';r.retryAt=0;
-    if(r.key!==resourceKey(r.owner,r.resource)){
-      discardRecord(r.key);r.key=resourceKey(r.owner,r.resource);
+    r.owner=journalOwner();
+    const primaryKey=resourceKey(r.owner,r.resource);
+    if(r.key!==primaryKey){
+      const livePrimary=readRecord(primaryKey);
+      if(livePrimary&&(livePrimary.pending||livePrimary.terminal)){
+        r.paused=true;r.message='另一标签页已有新的本机编辑，请先处理后再恢复本页副本。';
+        writeRecordData(r);noteRecord(r);notify(r.message);return;
+      }
+      discardRecord(r.key);r.key=primaryKey;
     }
+    r.draft={id:d.id,revision:d.revision,thread_revision:d.thread_revision};r.paused=false;r.message='';r.retryAt=0;
     writeRecordData(r);savedAlternative=null;$('compare-existing').classList.add('hidden');showDraft(d);scheduleRecord(r.key,0);return;
   }
   await useBoundDraft(savedAlternative,$('editor').value,conflictAction);
@@ -2856,14 +2868,14 @@ syncVisibleRows=async()=>{
     if(ignored||changed||current.reply_state==='notice'||(current.reply_state==='replied'&&!view.manual_supplement)){
       // blockOriginal can mark the view stale, which prevents further captures.
       const baselineBody=replyRecord?replyRecord.fields.body:draftText(view);
-      const hasUnsavedUserEdit=!view.stale&&(
-        dirty()||
-        (view.localReply&&(view.localEdited||!!replyRecord?.pending)&&hasReplyContent($('editor').value)&&$('editor').value!==baselineBody)
-      );
+      const bodyChanged=$('editor').value!==baselineBody;
+      const hasRealDirty=copiesDirty()||featureDirty()||(view.localReply
+        ? (view.localEdited||!!replyRecord?.pending)&&hasReplyContent($('editor').value)&&bodyChanged
+        : !view.preparing&&!!view.revision&&bodyChanged);
       try{
         // Reuse this edit unless another tab replaced it or the last input is still unrecorded.
         let canPause=replyRecord?.pending&&readRecord(replyRecord.key)?.editId===replyRecord.editId;
-        if(hasUnsavedUserEdit&&(!canPause||$('editor').value!==baselineBody)){
+        if(!view.stale&&hasRealDirty&&(!canPause||bodyChanged)){
           canPause=captureRecord('reply','body')||canPause;
         }
         if(canPause&&!replyRecord.paused){
