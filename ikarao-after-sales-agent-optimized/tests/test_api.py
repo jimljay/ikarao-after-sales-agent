@@ -301,6 +301,36 @@ class TestAPI(unittest.TestCase):
         self.assertEqual(result["draft_reply"], SAFETY_HOLDING_REPLIES["en"])
         self.assertEqual(result["status_label"], "AI-Escalation")
 
+    def test_runner_captures_mid_generation_manual_override_when_pre_gen_active(self):
+        ctx = dict(thread_id="t1", subject="Speaker question", reply_language="en",
+                   turns=[dict(role="customer", id="m-t1", body="Which cable should I use?")])
+        provider = MagicMock(provider_name="fixture", supports_images=False)
+        provider.generate_with_tools = AsyncMock(return_value=LLMGenerationResult(
+            json.dumps(good_result()), "fixture", "fixture", [], []))
+        runner = AfterSalesAgentRunner(self.settings, provider=provider, mail_intake=AsyncMock(return_value="uncertain"))
+        reads = []
+
+        def current_rating(*args):
+            generated = provider.generate_with_tools.await_args is not None
+            reads.append(generated)
+            if generated:
+                return dict(priority_safety="active", priority_source="manual", business_priority=3,
+                            priority_reason="Manual review", priority_revision=2)
+            return dict(priority_safety="active", priority_source="automatic", business_priority=5)
+
+        with patch("app.mail_priority.local_rating", side_effect=current_rating), \
+                patch("app.learning.retrieve", return_value=([], 0)), \
+                patch("app.agent_runner._cached_order_evidence", return_value={"status": "not_needed", "orders": []}):
+            result = asyncio.run(runner.process_ticket(ctx))
+        self.assertIn(False, reads)
+        self.assertIn(True, reads)
+        plan = result["support_plan"]
+        self.assertEqual(plan["priority"], 3)
+        self.assertEqual(plan["priority_source"], "manual")
+        self.assertEqual(plan["priority_reason"], "Manual review")
+        self.assertEqual(plan["priority_revision"], 2)
+        self.assertEqual(plan["priority_safety"], "active")
+
     def test_runner_restores_safety_hold_when_manual_downgrade_reverted_during_failed_generation(self):
         ctx = dict(thread_id="t1", subject="Speaker question", reply_language="en",
                    turns=[dict(role="customer", id="m-t1", body="Which cable should I use?")])

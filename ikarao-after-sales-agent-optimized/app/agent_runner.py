@@ -1048,12 +1048,11 @@ class AfterSalesAgentRunner:
                 guarded['status_label']='AI-Escalation'
                 focus_verdict={'status':'blocked','reason':reason}
                 outgoing=''
-        # Triage can finish during generation or review, including a failed model call.
-        # Keep an existing hold or an explicit manual downgrade of that danger.
-        if plan.get('priority_safety') != 'active' or rating is None:
-            rating = await current_rating()
-            if plan.get('priority_safety') != 'active' and needs_safety_hold(rating):
-                plan, triage = promote_safety(plan, triage)
+        # Triage or manual priority edits can finish during generation or review,
+        # including a failed model call. Keep an existing hold or manual override.
+        rating = await current_rating()
+        if plan.get('priority_safety') != 'active' and needs_safety_hold(rating):
+            plan, triage = promote_safety(plan, triage)
         if rating and rating.get('priority_source') == 'manual':
             plan = dict(plan, priority=rating['business_priority'], priority_source='manual',
                         priority_reason=rating.get('priority_reason', plan.get('priority_reason')))
