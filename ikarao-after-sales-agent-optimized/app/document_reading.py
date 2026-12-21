@@ -650,25 +650,29 @@ def _image_backoff(row,now):
     return now < row.get('image_retry_at',0)
 
 
-def _conflicted_image_evidence(result,previous,incoming):
+def _conflicted_image_evidence(result,previous,incoming,raw_evidence):
     # Keep the selected reading's other fields, but retain serials from both passes.
     evidence=result.get('image_evidence') or {}
+    prior=previous.get('image_evidence') or {}
+    projected=incoming.get('image_evidence') or {}
+    metadata={k:source[k] for source in (prior,previous,projected,incoming)
+              for k in ('message_id','index','filename') if source.get(k) not in (None,'')}
     facts=[f for f in evidence.get('facts',[]) if f.get('field')!='serial_number']
     candidates=[c for c in evidence.get('candidates',[]) if c.get('field')!='serial_number']
     seen=set()
-    for reading in (previous,incoming):
-        source=reading.get('image_evidence') or {}
+    for source in (prior,projected,raw_evidence or {}):
         for entry in source.get('facts',[])+source.get('candidates',[]):
             if entry.get('field')!='serial_number':
                 continue
             key=(entry.get('field'),entry.get('value'),entry.get('method'))
             if key not in seen:
                 seen.add(key)
-                candidates.append({k:v for k,v in entry.items() if k!='score'})
-    return deepcopy({**evidence,'facts':facts,'candidates':candidates})
+                candidate={k:v for k,v in entry.items() if k!='score'}
+                candidates.append({**candidate,**metadata})
+    return deepcopy({**evidence,**metadata,'facts':facts,'candidates':candidates})
 
 
-def _retry_image(result,previous):
+def _retry_image(result,previous,*,raw_evidence=None):
     incoming=result
     vision_blocked=bool(previous.get('vision_blocked') or incoming.get('vision_blocked'))
     barcode_conflict=bool(previous.get('barcode_conflict') or incoming.get('barcode_conflict'))
@@ -703,7 +707,7 @@ def _retry_image(result,previous):
         result.pop('verified_code128',None)
         result.pop('barcode_line',None)
         result['sn_scores']={}
-        result['image_evidence']=_conflicted_image_evidence(result,previous,incoming)
+        result['image_evidence']=_conflicted_image_evidence(result,previous,incoming,raw_evidence)
     return {**result,'image_target_engine':IMAGE_ENGINE,'image_attempts':attempts,
             'image_retry_at':now+(0 if attempts==1 else 120)}
 
@@ -756,10 +760,12 @@ def inspect_files(context,files,*,archive=None):
             result={**result,'image_engine':IMAGE_ENGINE}
         # Bind fresh evidence to this attachment before retry handling. A saved
         # reading already has its own evidence and must survive a failed upgrade intact.
-        if result.get('image_evidence'):
+        # Failed projections omit candidates needed to retain conflicting serials.
+        raw_evidence=result.get('image_evidence')
+        if raw_evidence:
             result={**result,'image_evidence':evidence.project({**result,**{k:file.get(k) for k in ('message_id','index','filename')}})}
         if local_image and (result['status']=='retryable_error' or result.get('retryable')):
-            result=_retry_image(result,previous)
+            result=_retry_image(result,previous,raw_evidence=raw_evidence)
         elif local_image and result['status']=='read':
             result={**result,'image_engine':IMAGE_ENGINE}
             for key in ('image_target_engine','image_attempts','image_retry_at','image_upgrade_retry_after'):

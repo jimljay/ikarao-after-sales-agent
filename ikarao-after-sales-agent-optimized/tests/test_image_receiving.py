@@ -173,6 +173,32 @@ class Recognition(unittest.TestCase):
         self.assertTrue(row['retryable'])
         self.assertEqual(archive.message_readings('t1',docs.ENGINE),[row])
 
+    def test_retryable_projection_preserves_both_conflicting_serial_candidates(self):
+        file=self.fixture()
+        archive=mail_sync.store()
+        legacy=dict(**file,status='read',kind='image',text='SN: '+TOKEN,engine='tesseract',
+                    image_engine='image-sn-v3')
+        archive.save_message_reading('t1',docs.ENGINE,legacy)
+        other='BKS2a27090100783'
+        reading=dict(status='read',kind='image',engine='tesseract',confidence=.99,
+                     text=f'SN: {TOKEN}\nSN: {other}')
+        with patch.object(paddle_evidence,'enabled',return_value=True), \
+             patch.object(paddle_evidence,'infer',side_effect=[[],TimeoutError()]), \
+             patch.object(docs,'read_document',return_value=reading), \
+             patch.object(image_evidence,'project',wraps=image_evidence.project) as project:
+            row,=docs.inspect_files(self.data,[{**file,'data':b'conflicting label'}],archive=archive)['attachment_readings']
+        incoming=project.call_args.args[0]
+        self.assertEqual(incoming['status'],'retryable_error')
+        self.assertIn('unavailable',incoming['paddle_passes'].values())
+        self.assertEqual(incoming['image_evidence']['facts'],[])
+        self.assertEqual((row['status'],row['text'],row['image_engine']),('read',legacy['text'],'image-sn-v3'))
+        self.assertTrue(row['serial_conflict'])
+        self.assertEqual(row['image_evidence']['facts'],[])
+        metadata={k:file[k] for k in ('message_id','index','filename')}
+        self.assertCountEqual(row['image_evidence']['candidates'],[
+            dict(metadata,field='serial_number',value=value,method='ocr') for value in (TOKEN,other)])
+        self.assertEqual(archive.message_readings('t1',docs.ENGINE),[row])
+
     def test_partial_upgrade_demotes_conflicted_legacy_serial(self):
         from copy import deepcopy
         serial=dict(field='serial_number',value=TOKEN,method='barcode')

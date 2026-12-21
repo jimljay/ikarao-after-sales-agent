@@ -4,6 +4,7 @@
 let composerState=null, composerBaseline='', composerLoading=false, uploading=false;
 let settingsData=null, customerData=null, customerThread='', followupData=null, followupThread='';
 let composerTask=null,bindingDraft=false,conflictAction='',dispositionBusy=false;
+let openingCompareEditId = null;
 let rewriteResult=null,rewriteSnapshot=null,rewritePending=false,customerEditing=false;
 const editable=()=>tab==='drafts'||tab==='mail'||selected?.thread_id===pendingThreadId;
 const fingerprint=()=>JSON.stringify(composerState?{ids:composerState.uploads.map(r=>r.id),tracking:composerState.tracking}:null);
@@ -763,8 +764,9 @@ prepareSend=async function(){
 $('send').onclick=prepareSend;
 function openDraftChoice(action=''){
   if(!savedAlternative||savedAlternative.thread_id!==selected?.thread_id)return;
+  openingCompareEditId = replyRecord?.editId || null;
   conflictAction=action;
-  $('opening-edited').textContent=$('editor').value;
+  $('opening-edited').textContent=replyRecord?.paused?replyRecord.fields.body:$('editor').value;
   $('opening-saved').textContent=draftText(savedAlternative);
   if(!$('opening-conflict').open)$('opening-conflict').showModal();
 }
@@ -798,8 +800,9 @@ async function bindLocalReply(action){
   finally{if(bindingDraft===request)bindingDraft=false;updateSend()}
 }
 $('compare-existing').onclick=()=>openDraftChoice();
-$('opening-cancel').onclick=()=>$('opening-conflict').close();
+$('opening-cancel').onclick=()=>{openingCompareEditId=null;$('opening-conflict').close()};
 $('opening-use-saved').onclick=()=>{
+  openingCompareEditId=null;
   $('opening-conflict').close();
   if(savedAlternative?.thread_id!==selected?.thread_id)return;
   if(replyRecord){discardRecord(replyRecord.key);replyRecord=null}
@@ -811,6 +814,14 @@ $('opening-use-edited').onclick=async()=>{
   if(replyRecord){
     const d=savedAlternative,r=readRecord(replyRecord.key);
     if(!r||r.terminal||d.stale)return;
+    const expectedEditId = openingCompareEditId || replyRecord.editId;
+    if(expectedEditId&&r.editId!==expectedEditId){
+      if(!r.paused){r.paused=true;writeRecordData(r)}
+      replyRecord=r;
+      notify('另一标签页已有新的本机编辑，请先核对后再恢复。');
+      openDraftChoice();
+      return;
+    }
     r.owner=journalOwner();
     const primaryKey=resourceKey(r.owner,r.resource);
     if(r.key!==primaryKey){
@@ -822,8 +833,9 @@ $('opening-use-edited').onclick=async()=>{
       discardRecord(r.key);r.key=primaryKey;
     }
     r.draft={id:d.id,revision:d.revision,thread_revision:d.thread_revision};r.paused=false;r.message='';r.retryAt=0;
-    writeRecordData(r);savedAlternative=null;$('compare-existing').classList.add('hidden');showDraft(d);scheduleRecord(r.key,0);return;
+    writeRecordData(r);openingCompareEditId=null;savedAlternative=null;$('compare-existing').classList.add('hidden');showDraft(d);scheduleRecord(r.key,0);return;
   }
+  openingCompareEditId=null;
   await useBoundDraft(savedAlternative,$('editor').value,conflictAction);
 };
 async function cancelSendPreview(){

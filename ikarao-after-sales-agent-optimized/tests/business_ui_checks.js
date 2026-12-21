@@ -428,6 +428,33 @@ async function openDraft(extra={}){
   assert.equal(migrated.draft.revision,'rev2');
   assert.equal(migrated.fields.body,copy.fields.body);
 
+  // A replaces the primary edit while B's comparison is still showing E1.
+  const pausedEdit={...sharedEdit,paused:true};
+  storage.setItem(primaryKey,JSON.stringify(pausedEdit));
+  const tabBTimeout=tabB.setTimeout;
+  tabB.setTimeout=callback=>callback;
+  vm.runInContext('showDraft(view)',tabB);
+  await tick();
+  element('tabB:compare-existing').onclick();
+  assert.equal(element('tabB:opening-conflict').open,true);
+  assert.equal(element('tabB:opening-edited').textContent,pausedEdit.fields.body);
+  const restoreTimer=vm.runInContext('autosaveState().timer',tabB);
+  const replacement={...sharedEdit,editId:'E2',paused:false,fields:{...sharedEdit.fields,body:'Tab A replacement'}};
+  context.localStorage.setItem(primaryKey,JSON.stringify(replacement));
+  const beforeRestore=calls.length;
+  await element('tabB:opening-use-edited').onclick();
+  assert.equal(storage.getItem(primaryKey),JSON.stringify({...replacement,paused:true}));
+  assert.equal(vm.runInContext('autosaveState().record.editId',tabB),'E2');
+  assert.equal(vm.runInContext('autosaveState().timer',tabB),restoreTimer);
+  restoreTimer();
+  await tick();
+  assert.equal(calls.slice(beforeRestore).filter(c=>c.method==='PUT').length,0);
+  assert.equal(element('tabB:toast').textContent,'另一标签页已有新的本机编辑，请先核对后再恢复。');
+  assert.equal(element('tabB:opening-conflict').open,true);
+  assert.equal(element('tabB:opening-edited').textContent,replacement.fields.body);
+  element('tabB:opening-cancel').onclick();
+  tabB.setTimeout=tabBTimeout;
+
   // 3B P1: fire the actual autosave timer, then freeze the view before the PUT settles.
   const originalTimeout=context.setTimeout;
   const timers=[];
