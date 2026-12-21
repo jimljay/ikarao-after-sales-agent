@@ -4,11 +4,34 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 from app import main
 from app.operations import OperationsStore
 from app.zoom_phone import authorized_record, channel_status, store_events, timestamp
 from scripts import sync_zoom_recordings as zoom
 from fastapi import HTTPException
+
+
+class ZoomFetchDeadline(unittest.TestCase):
+    def test_request_and_body_share_one_deadline(self):
+        with patch.object(zoom.time, 'monotonic', return_value=100.0) as clock, \
+                patch.object(zoom, 'request', wraps=zoom.request) as request:
+            def slow_page():
+                yield b'{"recordings":'
+                clock.return_value = 131.0
+                yield b'[]}'
+
+            response = httpx.Response(200, content=slow_page())
+
+            def handle(req):
+                clock.return_value = 110.0
+                return response
+
+            with httpx.MockTransport(handle) as transport, self.assertRaises(HTTPException) as error:
+                zoom.fetch_json(transport, {}, 'recordings')
+            request.assert_called_once_with(transport, 'GET', zoom.ROOT + 'recordings', {}, deadline=130.0)
+            self.assertEqual(error.exception.status_code, 504)
+            self.assertTrue(response.is_closed)
 
 
 class ZoomCatchup(unittest.TestCase):
@@ -123,6 +146,31 @@ class ZoomCatchup(unittest.TestCase):
         self.run_scan(self.now + 1802)
         self.assertEqual(len(self.store.zoom_recordings(*self.target)),1)
         self.assertEqual(self.visible(), [])
+
+    def test_matches_requires_explicit_automatic_type_and_owner_extension(self):
+        no_type = self.row.copy()
+        del no_type['recording_type']
+        no_extension = self.owner.copy()
+        del no_extension['extension_number']
+        for row in (None, no_type, dict(self.row, recording_type=None), dict(self.row, recording_type='OnDemand'),
+                    dict(self.row, owner=no_extension), dict(self.row, owner=dict(self.owner, extension_number=None)),
+                    dict(self.row, accepted_by={'extension_number': 803}), dict(self.row, accepted_by=[]),
+                    dict(self.row, accepted_by='802'), dict(self.row, id=''), dict(self.row, id=1),
+                    dict(self.row, date_time=zoom.iso(self.now + 1))):
+            with self.subTest(row=row):
+                self.assertFalse(zoom.matches(row, self.target, self.begin, self.now))
+        for accepted in (None, {}, {'extension_number': None}, {'extension_number': '802'}):
+            with self.subTest(accepted=accepted):
+                row = dict(self.row, accepted_by=accepted)
+                self.assertTrue(zoom.matches(row, self.target, self.begin, self.now))
+
+    def test_matches_uses_configured_extension_or_802(self):
+        with patch.dict(os.environ, ZOOM_PHONE_EXTENSION='803'):
+            self.assertFalse(zoom.matches(self.row, self.target, self.begin, self.now))
+            row = dict(self.row, owner=dict(self.owner, extension_number=803), accepted_by={'extension_number': 803})
+            self.assertTrue(zoom.matches(row, self.target, self.begin, self.now))
+        with patch.dict(os.environ, ZOOM_PHONE_EXTENSION=''):
+            self.assertTrue(zoom.matches(self.row, self.target, self.begin, self.now))
 
     def test_only_exact_automatic_802_inbound_is_accepted(self):
         self.rows = [dict(self.row,id='a',direction='outbound'),

@@ -14,6 +14,31 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from app.zoom_user_history import SCOPE, key, reconcile
 from app.zoom_phone import channel_target
 
+OAUTH_MAX_BYTES = 64 * 1024
+HISTORY_PAGE_MAX_BYTES = 2 * 1024 * 1024
+REQUEST_DEADLINE = 20.0
+
+
+def _read_json_stream(client, method, url, *, maximum, deadline_seconds=REQUEST_DEADLINE,
+                      on_status=None, **kwargs):
+    headers = httpx.Headers(kwargs.get('headers'))
+    headers['Accept-Encoding'] = 'identity'
+    kwargs['headers'] = headers
+    deadline = time.monotonic() + deadline_seconds
+    body = bytearray()
+    with client.stream(method, url, **kwargs) as response:
+        if on_status:
+            on_status(response.status_code)
+        response.raise_for_status()
+        for piece in response.iter_bytes(chunk_size=16384):
+            if time.monotonic() > deadline:
+                raise TimeoutError('Zoom response deadline exceeded')
+            if len(body) + len(piece) > maximum:
+                raise ValueError('Zoom response too large')
+            body.extend(piece)
+    return json.loads(body.decode('utf-8'))
+
+
 def write_private(path, data):
     with tempfile.NamedTemporaryFile(mode='w',dir=path.parent,delete=False) as f:
         json.dump(data,f);f.flush();os.fsync(f.fileno())
@@ -34,10 +59,13 @@ def run(client, store, target, path, now):
             auth=(grant['client_id'],path.with_name('oauth-client-secret').read_text().strip())
         else:
             form['client_id']=grant['client_id']
-        response=client.post('https://zoom.us/oauth/token',data=form,auth=auth)
-        if response.status_code in (400,401,403):invalidate()
-        response.raise_for_status()
-        updated=response.json()
+        def oauth_status(status):
+            if status in (400, 401, 403):
+                invalidate()
+
+        updated = _read_json_stream(
+            client, 'POST', 'https://zoom.us/oauth/token', maximum=OAUTH_MAX_BYTES,
+            data=form, auth=auth, on_status=oauth_status)
         # The access token came directly from Zoom. Fail closed if the subject
         # cannot be confirmed from this token representation.
         part=updated['access_token'].split('.')[1]
@@ -46,13 +74,16 @@ def run(client, store, target, path, now):
             invalidate();raise ValueError('grant identity changed')
         grant.update(access_token=updated['access_token'],refresh_token=updated['refresh_token'],expires=now+int(updated['expires_in']))
         write_private(path,grant)
-    def fetch(url,params):
-        r=client.get(url,params=params,headers={'Authorization':'Bearer '+grant['access_token']})
-        if r.status_code in (401,403):
+    def history_status(status):
+        if status in (401, 403):
             invalidate()
-            grant.pop('access_token',None);write_private(path,grant)
-        r.raise_for_status()
-        return r.json()
+            grant.pop('access_token', None)
+            write_private(path, grant)
+
+    def fetch(url, params):
+        return _read_json_stream(
+            client, 'GET', url, maximum=HISTORY_PAGE_MAX_BYTES, params=params,
+            headers={'Authorization': 'Bearer ' + grant['access_token']}, on_status=history_status)
     return reconcile(fetch,store,target,now)
 
 def read_once(client, store, target, access, expected_owner, now):
@@ -63,12 +94,14 @@ def read_once(client, store, target, access, expected_owner, now):
     if not access:
         invalidate()
         return 0
-    def fetch(url, params):
-        response = client.get(url, params=params, headers={'Authorization': 'Bearer ' + access})
-        if response.status_code in (401,403):
+    def history_status(status):
+        if status in (401, 403):
             invalidate()
-        response.raise_for_status()
-        return response.json()
+
+    def fetch(url, params):
+        return _read_json_stream(
+            client, 'GET', url, maximum=HISTORY_PAGE_MAX_BYTES, params=params,
+            headers={'Authorization': 'Bearer ' + access}, on_status=history_status)
     return reconcile(fetch, store, target, now)
 
 if __name__=='__main__':

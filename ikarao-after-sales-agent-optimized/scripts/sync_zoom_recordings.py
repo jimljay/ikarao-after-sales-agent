@@ -9,7 +9,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from app.zoom_phone import channel_target, store_events, timestamp
+from app.zoom_phone import channel_target, recording_eligible, store_events, timestamp
 from app.zoom_phone_media import limited, media_id, request, token
 
 DAY = 86400
@@ -27,12 +27,13 @@ class ListError(Exception):
 
 
 def fetch_json(transport, headers, path):
-    response = request(transport, 'GET', ROOT + path, headers)
+    deadline = time.monotonic() + 30.0
+    response = request(transport, 'GET', ROOT + path, headers, deadline=deadline)
     try:
         if response.status_code != 200:
             retry = response.headers.get('retry-after', '')
             raise ListError(response.status_code, int(retry) if retry.isdecimal() else 0)
-        return json.loads(limited(response, 2 * 1024 * 1024))
+        return json.loads(limited(response, 2 * 1024 * 1024, deadline=deadline))
     finally:
         response.close()
 
@@ -57,13 +58,8 @@ def pages(get, start, end):
 
 
 def matches(row, target, start, end):
-    owner = row.get('owner') or {}
-    accepted = row.get('accepted_by') or {}
-    when = timestamp(row.get('date_time'))
-    return (row.get('direction') == 'inbound' and row.get('recording_type') == 'Automatic'
-            and (owner.get('type'), owner.get('id'), str(owner.get('extension_number'))) == (*target[1:], '802')
-            and str(accepted.get('extension_number', '802')) == '802'
-            and when is not None and start <= when <= end
+    extension = os.environ.get('ZOOM_PHONE_EXTENSION') or '802'
+    return (recording_eligible(row, target[1], target[2], extension, start, end=end, require_explicit=True)
             and isinstance(row.get('id'), str) and bool(row['id']))
 
 

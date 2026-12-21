@@ -120,3 +120,82 @@ class UserHistoryTests(unittest.TestCase):
                 read_once(client,self.store,self.target,'synthetic','other',self.now+1)
             self.assertEqual(read_once(client,self.store,self.target,'','owner802',self.now+2),0)
             self.assertEqual(self.store.get(h.key(self.target))['rows'],[])
+
+    def test_oversized_oauth_preserves_snapshot_and_grant(self):
+        import json
+        import httpx
+        from scripts.sync_zoom_user_history import run
+
+        h.reconcile(lambda *a: dict(call_elements=[self.row(0)]), self.store, self.target, self.now)
+        saved = self.store.get(h.key(self.target))
+        grant = json.dumps(dict(scope=h.SCOPE, owner='owner802', client_id='public', refresh_token='fixture'))
+
+        def serve(request):
+            self.assertEqual(request.url.host, 'zoom.us')
+            self.assertEqual(request.headers['Accept-Encoding'], 'identity')
+            return httpx.Response(200, content=b'{}'.ljust(64 * 1024 + 1))
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict('os.environ', ZOOM_PHONE_EXTENSION='802'):
+            path = Path(directory) / 'grant.json'
+            path.write_text(grant)
+            with httpx.Client(transport=httpx.MockTransport(serve)) as client:
+                with self.assertRaisesRegex(ValueError, 'too large'):
+                    run(client, self.store, self.target, path, self.now + 120)
+            self.assertEqual(path.read_text(), grant)
+            self.assertEqual(self.store.get(h.key(self.target)), saved)
+
+    def test_oversized_second_history_page_preserves_snapshot(self):
+        import json
+        import httpx
+        from scripts.sync_zoom_user_history import read_once, run
+
+        h.reconcile(lambda *a: dict(call_elements=[self.row(0)]), self.store, self.target, self.now)
+        saved = self.store.get(h.key(self.target))
+
+        def serve(request):
+            self.assertEqual(request.headers['Accept-Encoding'], 'identity')
+            self.assertEqual(request.headers['Authorization'], 'Bearer synthetic')
+            if request.url.params.get('next_page_token') == 'next':
+                return httpx.Response(200, content=b'{"call_elements":[]}'.ljust(2 * 1024 * 1024 + 1))
+            return httpx.Response(200, json=dict(call_elements=[self.row(1)], next_page_token='next'))
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict('os.environ', ZOOM_PHONE_EXTENSION='802'):
+            path = Path(directory) / 'grant.json'
+            path.write_text(json.dumps(dict(scope=h.SCOPE, owner='owner802', access_token='synthetic',
+                                            expires=self.now + 3600)))
+            with httpx.Client(transport=httpx.MockTransport(serve)) as client:
+                for sync, args in ((run, (path,)), (read_once, ('synthetic', 'owner802'))):
+                    with self.subTest(sync=sync.__name__):
+                        with self.assertRaisesRegex(ValueError, 'too large'):
+                            sync(client, self.store, self.target, *args, self.now + 120)
+                        self.assertEqual(self.store.get(h.key(self.target)), saved)
+
+    def test_history_stream_deadline(self):
+        import httpx
+        from scripts import sync_zoom_user_history as worker
+
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+        with httpx.Client(transport=transport) as client, patch.object(worker, 'time') as clock:
+            clock.monotonic.side_effect = [0.0, 20.1]
+            with self.assertRaises(TimeoutError):
+                worker._read_json_stream(client, 'GET', 'https://example.test/', maximum=2)
+
+    def test_host_oauth_size_limit(self):
+        from io import BytesIO
+        from scripts.sync_history_host import _read_limited_json
+
+        payload = b'{}'.ljust(64 * 1024)
+        self.assertEqual(_read_limited_json(BytesIO(payload)), {})
+        response = BytesIO(payload + b'  ')
+        with self.assertRaisesRegex(ValueError, 'too large'):
+            _read_limited_json(response)
+        self.assertEqual(response.tell(), len(payload) + 1)
+
+    def test_host_oauth_deadline(self):
+        from io import BytesIO
+        from scripts import sync_history_host as host
+
+        with patch.object(host, 'time') as clock:
+            clock.monotonic.side_effect = [0.0, 20.1]
+            with self.assertRaises(TimeoutError):
+                host._read_limited_json(BytesIO(b'{}'))

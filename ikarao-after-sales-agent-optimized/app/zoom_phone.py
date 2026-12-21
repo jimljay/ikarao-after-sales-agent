@@ -48,20 +48,40 @@ def timestamp(value):
         return None
 
 
+def recording_eligible(item, owner_type, owner_id, extension, cutoff, *, end=None, require_explicit=False):
+    """Webhooks may omit the owner extension and recording type. Poll results must supply both."""
+    if not isinstance(item, dict) or item.get('direction') != 'inbound':
+        return False
+    owner = item.get('owner')
+    if not isinstance(owner, dict) or (owner.get('type'), owner.get('id')) != (owner_type, owner_id):
+        return False
+    owner_extension = owner.get('extension_number')
+    if extension:
+        if owner_extension is None and require_explicit:
+            return False
+        if owner_extension is not None and str(owner_extension) != extension:
+            return False
+    recording_type = item.get('recording_type')
+    if (require_explicit or recording_type is not None) and recording_type != 'Automatic':
+        return False
+    accepted = item.get('accepted_by')
+    if accepted is not None:
+        if not isinstance(accepted, dict):
+            return False
+        accepted_extension = accepted.get('extension_number')
+        if extension and accepted_extension is not None and str(accepted_extension) != extension:
+            return False
+    started = timestamp(item.get('date_time'))
+    return started is not None and started >= cutoff and (end is None or started <= end)
+
+
 def store_events(account, owner_type, owner_id, field, recordings, cutoff):
     from app.main import base_operations
+    extension = os.environ.get('ZOOM_PHONE_EXTENSION', '')
     for item in recordings:
         if not isinstance(item, dict):
             raise HTTPException(400)
-        owner = item.get('owner')
-        if (item.get('direction') != 'inbound' or not isinstance(owner, dict)
-                or (owner.get('type'), owner.get('id')) != (owner_type, owner_id)):
-            continue
-        extension=os.environ.get('ZOOM_PHONE_EXTENSION','')
-        if extension and owner.get('extension_number') is not None and str(owner['extension_number'])!=extension:
-            continue
-        started=timestamp(item.get('date_time'))
-        if started is None or started<cutoff:
+        if not recording_eligible(item, owner_type, owner_id, extension, cutoff, require_explicit=False):
             continue
         recording_id = item.get('id')
         call_id = item.get('call_id')
@@ -69,6 +89,15 @@ def store_events(account, owner_type, owner_id, field, recordings, cutoff):
             raise HTTPException(400)
         key = json.dumps([account, owner_type, owner_id, recording_id]).encode()
         key = 'zoom_recording_' + hashlib.sha256(key).hexdigest()
+        if item.get('soft_deleted') is True:
+            def restrict(old):
+                if old and not old.get('restricted'):
+                    return {**old, 'restricted': True}, None
+                return None, None
+
+            base_operations()._atomic(key, restrict)
+            continue
+
         def merge(old):
             record = dict(old or {}, kind='zoom_recording', account_id=account,
                           owner_type=owner_type, owner_id=owner_id, recording_id=recording_id)
@@ -78,7 +107,7 @@ def store_events(account, owner_type, owner_id, field, recordings, cutoff):
                 if record.get('call_id') and record['call_id'] != call_id:
                     raise HTTPException(409)
                 record['call_id'] = call_id
-            if owner.get('has_access_permission') is False:
+            if item['owner'].get('has_access_permission') is False:
                 record['restricted']=True
             record[field] = True
             record['key']=key

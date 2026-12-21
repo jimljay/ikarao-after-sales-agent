@@ -13,6 +13,23 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHand
 
 DIR = Path('/opt/ikarao-zoom-802/user-history-private')
 SCOPE = 'phone:read:list_call_logs'
+OAUTH_MAX_BYTES = 64 * 1024
+OAUTH_DEADLINE = 20.0
+
+
+def _read_limited_json(response, maximum=OAUTH_MAX_BYTES, deadline_seconds=OAUTH_DEADLINE):
+    deadline = time.monotonic() + deadline_seconds
+    body = bytearray()
+    while True:
+        piece = response.read(min(16384, maximum + 1 - len(body)))
+        if time.monotonic() > deadline:
+            raise TimeoutError('OAuth response deadline exceeded')
+        if not piece:
+            break
+        body.extend(piece)
+        if len(body) > maximum:
+            raise ValueError('OAuth response too large')
+    return json.loads(body.decode('utf-8'))
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -44,10 +61,11 @@ def run():
         credentials = grant['client_id']+':'+(DIR/'oauth-client-secret').read_text().strip()
         req = Request('https://zoom.us/oauth/token',
             data=urlencode({'grant_type':'refresh_token','refresh_token':grant['refresh_token']}).encode(),
-            headers={'Authorization':'Basic '+base64.b64encode(credentials.encode()).decode()})
+            headers={'Authorization':'Basic '+base64.b64encode(credentials.encode()).decode(),
+                     'Accept-Encoding': 'identity'})
         try:
             with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=15) as response:
-                updated = json.load(response)
+                updated = _read_limited_json(response)
         except HTTPError as exc:
             if exc.code in (400,401,403):
                 sync(grant['owner'],'')
