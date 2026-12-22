@@ -2189,7 +2189,7 @@ function renderDeviceFields(models=[],values={}){
   const purchaseLabel=isUnified()?'购买渠道':fieldNames.channel;
   $('customer-channel-label').textContent=purchaseLabel;
   $('customer-channel').setAttribute('aria-label',purchaseLabel);
-  const field=key=>'<div'+(key==='serial_number'?' class="serial-field"':'')+'><dt>'+(key==='channel'?purchaseLabel:fieldNames[key])+'</dt><dd class="device-value"'+(values[key]?'':' data-empty')+'>'+esc(values[key]||'—')+'</dd></div>';
+  const field=key=>'<div'+(key==='serial_number'?' class="serial-field"':'')+'><dt>'+(key==='channel'?purchaseLabel:fieldNames[key])+'</dt><dd class="device-value">'+esc(values[key]||'—')+'</dd></div>';
   $('customer-profile-view').querySelector('.device-identifiers').innerHTML=field('serial_number')+field('channel');
   $('customer-profile-view').querySelector('.device-purchase').innerHTML=field('order_number')+field('phone');
 }
@@ -2216,7 +2216,6 @@ const activationNotes={
 const activationEnvironments={test:'Demo',demo:'Demo',production:'生产环境'};
 function clearActivation(){
   $('activation-time').textContent='—';
-  $('activation-time').toggleAttribute('data-empty',true);
   $('activation-status').textContent='';
 }
 function syncActivation(serial){
@@ -2237,7 +2236,6 @@ function syncActivation(serial){
   else if(state==='pending')state='loading';
   const time=state==='found'?textField(lookup.first_activated_at).trim():'';
   $('activation-time').textContent=time||'—';
-  $('activation-time').toggleAttribute('data-empty',!time);
   const reason=state==='error'&&['rate_limited','timeout'].includes(lookup.reason)?lookup.reason:state;
   const note=state==='found'?(time||'记录中没有激活时间'):activationNotes[reason]||activationNotes.error;
   $('activation-status').textContent='激活时间 · '+note;
