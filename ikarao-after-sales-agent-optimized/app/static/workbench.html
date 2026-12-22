@@ -443,6 +443,113 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 #social-view{display:block;overflow:auto}#social-view>section{display:none;height:100%}#social-view[data-pane="list"] .social-list,#social-view[data-pane="thread"] .social-thread,#social-view[data-pane="draft"] .social-draft{display:flex}.social-mobile{display:inline-flex}}
 :where(#phone-view) .recognition{flex:0 1 auto;max-height:min(30dvh,220px);min-height:0;overflow:auto;overscroll-behavior:contain;padding:5px 14px;background:#f8f9f7;border-top:1px solid var(--line);scrollbar-width:thin}:where(#phone-view) .recognition[hidden]{display:none}:where(#phone-view) #phone-recognition{padding-block:2px}:where(#phone-view) #phone-recognition [data-sources]+[data-edit]{margin-left:0}:where(#phone-view) #phone-recognition .rec-fields{margin-block:1px;row-gap:2px}:where(#phone-view) .rec-head{display:flex;align-items:center;gap:8px}:where(#phone-view) .rec-name{font-size:13px}:where(#phone-view) .rec-note,:where(#phone-view) .rec-sources{color:var(--sub);font-size:12px}:where(#phone-view) .rec-head button{margin-left:auto}:where(#phone-view) .rec-head .button,:where(#phone-view) .recognition>.button{font-size:12px;padding:1px 5px;min-height:23px;height:auto}:where(#phone-view) .rec-fields{display:flex;flex-wrap:wrap;gap:3px 12px;margin:3px 0}:where(#phone-view) .rec-fields>div{display:flex;gap:4px;align-items:baseline;min-width:0}:where(#phone-view) .rec-fields dt{white-space:nowrap;color:var(--sub);font-size:12px}:where(#phone-view) .rec-fields dd.device-value{font-size:12px;padding:1px 5px;margin:0}:where(#phone-view) .rec-sources summary{cursor:pointer}:where(#phone-view) .rec-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:4px 9px}:where(#phone-view) .rec-form label{font-size:12px}:where(#phone-view) .rec-form :is(input,select){width:100%;min-width:0;font:inherit;padding:4px;border:1px solid var(--line);border-radius:5px}:where(#phone-view) .rec-actions{align-self:end;display:flex;gap:4px}:where(#phone-view) .rec-actions .button{font-size:12px;min-height:26px;padding:2px 6px}
 </style><style>#purchase-channel-options{display:flex;flex-wrap:wrap;gap:4px 8px}#purchase-channel-options label{display:inline-flex;align-items:center;gap:3px}#purchase-channel-options input{width:auto;min-width:0;margin:0}</style>
+<style nonce="__NONCE__" id="workbench-paper">
+:root {--ink:#292d32;--sub:#59616a;--green:#385778;--line:#d8dce0;--soft:#e4ebf3;--bg:#eceef0;--accent:#385778}
+.top .top-title,.panel-name,.subject,.sender .name,.field-value,#editor {color:var(--ink)}
+.top-title span,.rail .group-arrow,.compact-fields dt,.customer-heading h2,.draft-list time,.mail-source {color:var(--sub)}
+.top .icon-tool,#show-details,#options-toggle,#customer-edit,#reply-copies,.reply-from,.history-messages>summary,.customer-history summary {color:var(--accent)}
+.top .button,.button.subtle,.icon-tool,.recipient-fields,.compose .panel-top,.original .panel-top,.list-top,.top,.compose-bottom,.board>.original {border-color:var(--line)}
+#draft-list .draft {color:var(--ink);background:transparent;border-color:transparent}
+#draft-list .draft:not(.selected):hover {background:#ffffff82}
+#draft-list .draft h3,.subject,.sender .name,.draft-list .name {color:var(--ink)}
+.rail .nav,.rail .nav.channel-nav,.rail .nav-folders .nav {color:var(--ink);background:transparent}
+.rail .nav-folders {border-color:#41485028}
+.button.primary:not(:disabled) {color:white;background:var(--accent);border-color:var(--accent)}
+.button.primary:hover:not(:disabled) {background:#29445f}
+.search,.list #mail-sort {background-color:#fafbfc;border-color:var(--line);color:var(--ink)}
+.mail-badges .tag:not(.amber):not(.gray),.filter.active,.review-chip {background:var(--soft);color:var(--accent)}
+.mail-badges .mail-source {background:transparent;color:var(--sub)}
+#mode-badge,.top .auto-status{background:transparent;border-color:var(--line);color:var(--sub)}
+.original .product-compact .device-value {background:#ffffff96;color:var(--ink);border-color:var(--line)}
+.original .message .avatar {background:var(--soft);color:var(--accent)}
+.original .thread .email-body {color:var(--ink)}
+.compose #editor {background:#fcfcfc;border-color:var(--line);caret-color:var(--accent)}
+.compose #editor:focus {outline:1px solid var(--accent);outline-offset:-1px}
+.nav:focus-visible,.button:focus-visible,.draft:focus-visible {outline-color:var(--accent)}
+::selection {background:#d4dfeb}
+
+:root {--ink:#2e3134;--sub:#596066;--accent:#3e5976;--line:#d8d9d6;--soft:#e1e8ee}
+.app>.rail {background:linear-gradient(156deg,#dfe4e5,#e6e6e2 63%,#d8dede);border-color:#c4c9c8}
+.rail .brand {color:#33495e;background:linear-gradient(#fafbf9,#dfe3e3);border-radius:11px;box-shadow:inset 0 1px #fff,0 1px 2px #1f293b38}
+.rail .nav.channel-nav[aria-expanded=true]{background:#ffffff36}
+.rail .nav-folders .nav.active,.rail .nav.active {color:var(--accent);background:#ffffffc9;box-shadow:inset 0 0 0 1px #fff8,0 1px 3px #28373a20}
+.rail .user {background:#d5dcdc;color:#394953;border-color:#b3bbbf}
+.top {background:linear-gradient(#f8f9f6,#eeefec);box-shadow:inset 0 1px #fff}
+.board>.list,.list-top {background:#eeefec}
+#draft-list .draft.selected {background:linear-gradient(115deg,#e0e7ed,#e6eaf0);border-color:#cbd3d9;border-radius:9px;box-shadow:inset 0 1px #ffffffa8,0 1px 3px #152e4217}
+.rail svg,.panel-name svg,.top .icon-tool svg {stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.original .panel-top,.compose .panel-top {background:#f4f4f0}
+.product-compact.customer-inline,.compose .recipient-fields {background:#eeefeb;border-color:var(--line)}
+.board>.original,.original .thread {background:#faf9f5}
+.original .subject,.original .message .email-body {font-family:Georgia,'Songti SC',serif}
+.original .subject {font-weight:600}
+.compose .editor-wrap {background:#eaece9}
+.compose #editor {background:#fffefa;border-radius:7px;box-shadow:0 0 0 1px #d6d9d4,0 2px 6px #222b3710}
+.compose .compose-bottom {background:linear-gradient(#f4f5f2,#eef0ed)}
+.button.primary:not(:disabled) {background:linear-gradient(#4d657d,#3b536d);box-shadow:inset 0 1px #ffffff30,0 1px 2px #20354523}
+.original .message .email-body {font-size:15.25px;line-height:24.5px}
+
+/* The existing column gutter aligns the recipient label and the reply.
+   Shift only the input's edge outward so the gutter becomes writable padding. */
+.compose .editor-wrap {background:#fafaf7}
+.compose textarea#editor {
+  --text-inset:14px;
+  box-sizing:border-box;
+  margin-inline:calc(-1 * var(--text-inset));
+  width:calc(100% + var(--text-inset) * 2);
+  padding:10px var(--text-inset) 16px;
+  background:transparent;
+  border:0;
+  border-radius:4px;
+  box-shadow:none;
+}
+.compose textarea#editor:focus {
+  outline:1px solid #8a9bab;
+  outline-offset:-1px;
+  caret-color:#2e4b66;
+}
+
+/* Both metadata blocks continue into the paper below and share the header's top rule. */
+.original #customer-profile-panel {background:#faf9f5;border-bottom-color:transparent}
+.compose .recipient-fields {background:#fafaf7;border-bottom-color:transparent}
+#customer-profile-panel:not(.editing) {padding-block:5px 4px}
+#customer-profile-panel .device-value {
+  background:transparent;box-shadow:none;border:0;border-radius:0;
+  padding:0;line-height:18px;font-weight:550;color:#30373b;
+}
+#customer-profile-panel :is(h2,dt),.compose .recipient-fields .field-key {
+  font-size:12px;font-weight:400;color:#606970;
+}
+#customer-profile-panel .device-value[data-empty],#consultation-models:not(:has(.consultation-chip)) {
+  font-weight:400;color:#7d8489;
+}
+#customer-profile-panel .consultation-chip {background:transparent;border:0;color:inherit}
+#customer-profile-panel #customer-edit {border-color:transparent;box-shadow:none;background:transparent;color:var(--accent)}
+#customer-profile-panel #customer-edit:hover {background:var(--soft)}
+.compose .recipient-fields #recipient {overflow-wrap:anywhere;white-space:normal}
+.compose .recipient-fields .field-key,.compose .recipient-fields #reply-copies {flex-shrink:0}
+@media(min-width:1151px) {
+  .original #customer-profile-panel:not(.editing) {
+    grid-template-columns:minmax(0,1.55fr) minmax(0,1fr) minmax(0,.77fr) auto;
+    align-items:center;column-gap:8px;row-gap:0;
+  }
+  #customer-profile-panel:not(.editing) :is(.device-identifiers,.device-purchase,.purchase-and-activation,.purchase-and-activation>.compact-fields) {display:contents}
+  #customer-profile-panel:not(.editing) .device-model {grid-area:1/1;min-height:32px;align-self:center}
+  #customer-profile-panel:not(.editing) .device-identifiers>div:first-child {grid-area:1/2}
+  #customer-profile-panel:not(.editing) .device-identifiers>div:last-child {grid-area:1/3;max-width:none}
+  #customer-profile-panel:not(.editing) .customer-actions {grid-area:1/4;align-self:center}
+  #customer-profile-panel:not(.editing) .device-purchase>div:first-child {grid-area:2/1}
+  #customer-profile-panel:not(.editing) .device-purchase>div:last-child {grid-area:2/2}
+  #customer-profile-panel:not(.editing) .purchase-and-activation>dl:last-child>div {grid-area:2/3/3/5}
+  #customer-profile-panel:not(.editing) .compact-fields>div {
+    min-width:0;max-width:100%;gap:6px;align-items:baseline;
+  }
+  #customer-profile-panel:not(.editing) .device-model h2 {flex:none}
+  #customer-profile-panel:not(.editing) .compact-fields>div dd {
+    min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;overflow:visible;
+  }
+}
+</style>
 </head>
 <body>
 <div class="app"><nav class="rail" aria-label="主导航"><div class="brand">i.</div><button class="nav channel-nav" id="mail-entry" aria-controls="mail-folders" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>邮箱<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div id="mail-folders" class="nav-folders" role="group" aria-label="邮箱文件夹"><button class="nav active" aria-current="page" data-tab="drafts">待回复</button><button class="nav" data-tab="mail">已回复</button><button class="nav" data-tab="archive">历史邮件</button></div><button class="nav channel-nav" id="facebook-entry" aria-controls="facebook-folders" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 21V13h3l.5-3H14V8.5c0-1.2.4-2 2-2h2V3.4c-.7-.1-1.6-.2-2.6-.2-3 0-5 1.9-5 5.2V10H8v3h2.4v8"/></svg>Facebook<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div class="nav-folders" id="facebook-folders" role="group" aria-label="Facebook文件夹" hidden><button class="nav" data-tab="facebook-pending">待回复</button><button class="nav" data-tab="facebook-replied">已回复</button><button class="nav" data-tab="facebook-history">历史消息</button></div>
@@ -500,7 +607,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 </div><div class="list-state" id="list-state" role="status"></div><div id="draft-list" class="draft-list"></div><div class="list-bottom"><span id="list-note" class="hidden"></span><button class="button hidden" id="load-more">加载更多</button></div></aside>
 <section class="original"><div class="panel-top"><div class="panel-name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3h10l4 4v14H5Z"/><path d="M14 3v5h5M8 12h8M8 16h6"/></svg><span id="conversation-label">客户对话</span></div><div class="business-tools"><button class="button subtle" id="show-details" aria-expanded="false">处理详情</button></div><button class="mobile-back">返回草稿</button></div><section id="customer-profile-panel" class="customer-inline product-compact" aria-labelledby="customer-heading" aria-busy="false">
 <div class="customer-heading"><div class="device-model"><h2 id="customer-heading">咨询设备</h2><div id="consultation-models" class="device-value" aria-live="polite"></div></div><span id="inquiry-pending" class="muted hidden" role="status">正在识别咨询设备…</span><div class="customer-actions"><button class="button subtle hidden" id="customer-retry">重新载入</button><button class="button subtle hidden" id="customer-edit">编辑</button><button class="button subtle hidden" id="customer-edit-cancel">取消</button><button class="button primary hidden" id="customer-profile-save">保存</button></div></div>
-<div id="customer-profile-view" aria-live="polite"><dl class="compact-fields device-identifiers"></dl><div class="purchase-and-activation"><dl class="compact-fields device-purchase"></dl><dl class="compact-fields"><div><dt>激活时间</dt><dd id="activation-time" class="device-value">—</dd></div></dl></div></div><div id="customer-edit-form" class="compact-fields hidden"><label><span id="model-edit-label">咨询设备</span><input id="customer-product" title="多款用顿号分隔" maxlength="1300"></label><label class="serial-input">SN<input id="customer-serial_number" maxlength="500" aria-label="SN"></label><div role="group" aria-labelledby="customer-channel-label"><span id="customer-channel-label">渠道</span><input id="customer-channel" type="hidden"><div id="purchase-channel-options"><label><input type="checkbox" value="Amazon">Amazon</label><label><input type="checkbox" value="Shopify">Shopify</label><label><input type="checkbox" value="Walmart">Walmart</label><label><input type="checkbox" value="线下">线下</label></div></div><label>订单号<input id="customer-order_number" maxlength="500" aria-label="订单号"></label><label>电话<input id="customer-phone" maxlength="2000" aria-label="电话"></label></div><p id="customer-error" class="feature-error" role="alert"></p></section><div class="thread"><h2 class="subject" id="thread-subject" translate="no"></h2><div id="thread-priority" class="hidden"></div><div id="thread-messages" translate="no"></div></div></section>
+<div id="customer-profile-view" aria-live="polite"><dl class="compact-fields device-identifiers"></dl><div class="purchase-and-activation"><dl class="compact-fields device-purchase"></dl><dl class="compact-fields"><div><dt>激活时间</dt><dd id="activation-time" class="device-value" data-empty>—</dd></div></dl></div></div><div id="customer-edit-form" class="compact-fields hidden"><label><span id="model-edit-label">咨询设备</span><input id="customer-product" title="多款用顿号分隔" maxlength="1300"></label><label class="serial-input">SN<input id="customer-serial_number" maxlength="500" aria-label="SN"></label><div role="group" aria-labelledby="customer-channel-label"><span id="customer-channel-label">渠道</span><input id="customer-channel" type="hidden"><div id="purchase-channel-options"><label><input type="checkbox" value="Amazon">Amazon</label><label><input type="checkbox" value="Shopify">Shopify</label><label><input type="checkbox" value="Walmart">Walmart</label><label><input type="checkbox" value="线下">线下</label></div></div><label>订单号<input id="customer-order_number" maxlength="500" aria-label="订单号"></label><label>电话<input id="customer-phone" maxlength="2000" aria-label="电话"></label></div><p id="customer-error" class="feature-error" role="alert"></p></section><div class="thread"><h2 class="subject" id="thread-subject" translate="no"></h2><div id="thread-priority" class="hidden"></div><div id="thread-messages" translate="no"></div></div></section>
 <section class="compose"><div class="panel-top"><div class="panel-name"><button class="mobile-back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m14 5-7 7 7 7"/></svg>列表</button><span id="compose-title">回复草稿</span></div><div class="origin-summary hidden" title="回复使用原收件邮箱" id="reply-from-row"><span class="field-value reply-from" id="reply-from"></span><span class="reply-lock" title="回复使用原收件邮箱" aria-label="发件邮箱已锁定"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg></span></div><details id="reply-options"><summary id="options-toggle">回复选项</summary><div class="reply-options-body"><div class="reply-option-row reply-topic"><span>主题</span><span id="reply-subject"></span></div><div class="rewrite-tools"><label for="reply-language">重写语言</label><select id="reply-language" title="重新起草时使用的对客语言"><option id="reply-language-auto" value="auto" selected>跟随客户语言</option><option value="de">德语</option><option value="en">英语</option><option value="fr">法语</option><option value="es">西班牙语</option><option value="it">意大利语</option><option value="pt">葡萄牙语</option><option value="nl">荷兰语</option><option value="zh">中文</option><option value="ja">日语</option><option value="ko">韩语</option><option value="ru">俄语</option></select><button class="button" id="rewrite" title="已有回复不合适时，重新生成">重新起草</button></div><div class="reply-option-row"><span>邮件签名</span><button class="button subtle" id="edit-signature">编辑签名</button></div><div class="reply-option-row"><label><input type="checkbox" id="track-mail"> 邮件打开追踪</label><button class="button subtle" id="tracking-help" aria-label="邮件打开追踪说明" title="查看打开追踪的作用和限制">ⓘ</button></div></div></details><span class="review-chip" id="review-chip">人工审核后发送</span><button class="button primary hidden" id="supplement-reply">补充回复</button><span id="send-top" class="hidden"></span><button class="mobile-back mobile-original">原邮件</button></div><div class="recipient-fields"><div class="field-row"><span class="field-key">收件人</span><span class="field-value" id="recipient"></span><button class="copy-toggle" type="button" id="reply-copies" aria-controls="cc-row bcc-row" aria-expanded="false">抄送 · 密送</button></div><div class="field-row" id="cc-row"><label class="field-key" for="cc">抄送</label><input class="copy-address" id="cc" type="text" autocomplete="off" spellcheck="false" maxlength="5120" placeholder="多个邮箱用逗号分隔"></div><div class="field-row" id="bcc-row"><label class="field-key" for="bcc">密送</label><input class="copy-address" id="bcc" type="text" autocomplete="off" spellcheck="false" maxlength="5120" placeholder="多个邮箱用逗号分隔"></div><div class="field-row hidden" id="attachments-row"><span class="field-key">附件</span><span class="field-value" id="attachments"></span></div></div><div id="record-panel" class="record-panel hidden"></div><div id="mail-panel" class="record-panel hidden"><h3>暂无回复草稿</h3><button class="button primary" id="generate">起草回复</button><p class="muted" id="generation-note">仅生成草稿，不发送邮件。</p></div><div class="editor-wrap"><div class="reply-alerts"><button class="button hidden" id="compare-existing">比较已有草稿</button><button class="button hidden" id="view-rewrite">查看新回复</button><span id="reply-language-warning" class="muted hidden" role="status"></span><button type="button" class="button subtle hidden" id="language-rewrite">重新起草</button></div><div class="editor-label"><span>回复正文</span><span>纯文本</span></div><details id="draft-quote" class="mail-quote draft-quote hidden"><summary>查看草稿中的历史引用</summary><p class="muted">这部分不参与正文编辑；保存时会保留原引用。</p><pre id="draft-quote-body" translate="no"></pre></details><div id="drafting-indicator" class="hidden" role="status" aria-live="polite"><span aria-hidden="true"></span>正在起草…</div><textarea id="editor" translate="no" class="editor" aria-label="回复正文" spellcheck="false"></textarea><div id="reply-signature" translate="no" class="signature-text hidden" aria-label="邮件签名"></div><div class="composer-extra" id="composer-extra"><div class="composer-toolbar"><input id="upload-input" type="file" multiple class="hidden" accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.xlsx,.xls,.csv,.txt,.mp4,.mov,.webm,.exe,.msi,.dmg,.apk,.zip"></div><span class="feature-info" id="upload-status" role="status"></span><div id="staged-files" class="upload-list hidden"></div><div id="upload-list" class="upload-list"></div></div><div class="format-row"><span>纯文本回复</span><span class="size" id="char-count"></span></div></div><footer class="compose-bottom"><div class="review-hint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6Z"/><path d="m8 12 3 3 5-6"/></svg><span>请核对收件人、订单信息和回复内容。点击发送后仍需最终确认。</span></div><div class="feature-info hidden" id="colleague" role="status">同事也在处理这封来信，请在发送前核对。</div><div class="feature-info hidden" id="reply-route" role="status"></div><div class="feature-info hidden" id="delivery-state" role="status"></div><div class="actions"><button class="button subtle" id="add-upload" title="添加附件，可拖入文件，合计最多 50 MB">📎 附件</button><span class="save-state" id="save-state">草稿已载入</span><div class="action-buttons"><button class="button subtle hidden" type="button" id="skip-reply">不回复</button><button class="button subtle hidden" type="button" id="cancel-skip">取消</button><button class="button icon-save" id="save" aria-label="保存草稿" title="保存草稿（⌘/Ctrl+S）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 3h13l4 4v14H3V3h1Z"/><path d="M7 3v6h10V3M7 21v-8h10v8"/></svg></button><button class="button primary" id="send">审核并发送</button><button class="button subtle hidden" type="button" id="verify-send">核对发送状态</button><button type="button" class="button subtle hidden" id="verify-draft">重新核验</button></div></div></footer></section>
 <aside id="details-panel" class="details-panel hidden"><div class="panel-top"><span class="panel-name">处理详情</span><button id="close-details" class="button subtle" aria-label="关闭详情">×</button></div><div class="details-content"><section id="turn-priority" class="hidden" aria-labelledby="turn-priority-heading">
 <div class="turn-priority-head"><h3 id="turn-priority-heading">本轮优先级</h3><strong id="turn-priority-value"></strong><button type="button" id="priority-edit" class="button subtle hidden">人工纠正</button></div>
