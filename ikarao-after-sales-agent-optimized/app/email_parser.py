@@ -214,9 +214,9 @@ def should_skip_message(headers: Dict[str, str], support_email: str) -> Tuple[bo
 
     # 3. Subject auto-reply heuristics
     subject_l = lowered.get("subject", "").lower()
-    if any(
-        phrase in subject_l
-        for phrase in ("automatic reply:", "auto-reply:", "out of office", "delivery status notification")
+    if "delivery status notification" in subject_l or (
+        not re.match(r"^\s*(?:re|fw|fwd|aw|sv|回复|转发)\s*[:：]",subject_l)
+        and any(phrase in subject_l for phrase in ("automatic reply:", "auto-reply:", "out of office"))
     ):
         return True, "auto_reply_subject"
 

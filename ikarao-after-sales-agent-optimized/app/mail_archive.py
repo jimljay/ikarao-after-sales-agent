@@ -278,7 +278,8 @@ class MailArchive:
     def backfill_priorities(self, limit=16, thread_id=None):
         """Rate bounded legacy mirror rows outside the write lock, never read Gmail."""
         from app.mail_priority import projection, VERSION
-        where="mailbox=? AND state='pending' AND recent=1 AND coalesce(json_extract(summary,'$.priority_version'),0)<?"
+        from app.away_receipt import stale_projection_sql
+        where="mailbox=? AND state='pending' AND recent=1 AND (coalesce(json_extract(summary,'$.priority_version'),0)<? OR "+stale_projection_sql(VERSION)+")"
         params=[self.mailbox,VERSION]
         if thread_id is not None:
             where+=" AND id=?"
@@ -295,13 +296,21 @@ class MailArchive:
             if not row:continue
             summary=json.loads(raw)
             try:
-                values=projection(json.loads(zlib.decompress(row[0])),summary,self.mailbox)
+                view=json.loads(zlib.decompress(row[0]))
+                from app.away_receipt import standalone
+                if (summary.get('priority_version') == VERSION
+                        and not standalone(view, summary.get('latest_customer_message_id'))):
+                    values={'away_receipt_checked':True}
+                else:
+                    values=projection(view,summary,self.mailbox)
             except (ValueError,TypeError,zlib.error):
+                if summary.get('priority_version') == VERSION:
+                    continue  # An unreadable existing V7 snapshot cannot justify a change.
                 values={'priority_version':VERSION,'priority_code':None,'business_priority':None}
             with self.connection() as db:
                 db.execute('BEGIN IMMEDIATE')
                 self._guard(db)
-                if summary.get('triage_input_hash') != values.get('triage_input_hash'):
+                if 'priority_version' in values and summary.get('triage_input_hash') != values.get('triage_input_hash'):
                     summary.pop('ticket_triage',None)
                 count+=db.execute("UPDATE mail_threads SET summary=? WHERE mailbox=? AND id=? AND updated=? AND summary=?",
                                   (json.dumps({**summary,**values},ensure_ascii=False),self.mailbox,tid,updated,raw)).rowcount

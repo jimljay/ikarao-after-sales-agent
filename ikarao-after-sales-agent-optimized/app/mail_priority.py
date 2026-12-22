@@ -52,7 +52,13 @@ def projection(view, summary, mailbox):
               'ad_input':'','ad_can_suppress':False,'ad_prior_key':'',
               'priority_waiting_ms':None,'priority_code':None,'priority_deadline_ms':None,
               'priority_day_end_ms':None,'priority_deadlines':[],'priority_deadline_kind':'','priority_safety':'none'}
-    if not mid or summary.get('reply_state') not in ('pending','replied','no_reply'):
+    if not mid:
+        return result
+    from app.away_receipt import standalone
+    result['away_receipt_checked'] = True
+    if standalone(view,mid):
+        return {**result, 'priority_code':'away_receipt', 'business_priority':1, 'triage_input_hash':''}
+    if summary.get('reply_state') not in ('pending','replied','no_reply'):
         return result
     context = scoped_input(view,mid,mailbox)
     from app.mail_ad_gate import inputs, score_context

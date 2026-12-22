@@ -219,6 +219,7 @@ def outstanding_windows(current,last,prior,reminder,waiting):
 
 
 POLICY={
+ 'away_receipt':(1,'自动离岗回执，未提出客户诉求。','无需为此回执起草。'),
  'promotion':(1,'发件人主动推销产品或服务，未提出客户采购或售后请求。','按推广邮件核对，不随等待时间升级。'),
  'test_notice':(1,'明确为无需处理的测试通知。','无需跟进，保留人工判断。'),
  'danger':(5,'本轮来信报告了设备或人身安全危险。','立即停用并转人工安全处置。'),

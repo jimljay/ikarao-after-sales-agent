@@ -180,8 +180,9 @@ def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
                 if not Path(candidate.path).is_file():continue
                 try:
                     with candidate.connection() as check:
-                        count=check.execute("""SELECT count(*) FROM (SELECT 1 FROM mail_threads WHERE mailbox=?
-                            AND recent=1 AND state='pending' AND coalesce(json_extract(summary,'$.priority_version'),0)<?
+                        from app.away_receipt import stale_projection_sql
+                        count=check.execute(f"""SELECT count(*) FROM (SELECT 1 FROM mail_threads WHERE mailbox=?
+                            AND recent=1 AND state='pending' AND (coalesce(json_extract(summary,'$.priority_version'),0)<? OR {stale_projection_sql(PRIORITY_VERSION)})
                             LIMIT ?)""",(box['email'],PRIORITY_VERSION,budget)).fetchone()[0]
                     if count:
                         budget-=count

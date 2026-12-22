@@ -1565,9 +1565,14 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
             return await asyncio.to_thread(current_disposition) or {**preparing,'job_id':running['id']}
     lookup=draft_lookup(thread_id,parent,turns[-1]['id'],hint)
     done,_=await asyncio.wait({lookup},timeout=.85)
+    from app.away_receipt import receipt
+    away=receipt(turns[-1])
+    if away and not done:
+        await asyncio.shield(lookup)  # A slow lookup must not replace an existing draft.
+        done={lookup}
     if done and not lookup.exception() and (existing:=lookup.result()):
         saved=await draft_details(existing,payload.reply_language)
-        if not saved.get('legacy_machine_placeholder') or saved.get('reply_body'):
+        if away or not saved.get('legacy_machine_placeholder') or saved.get('reply_body'):
             return await asyncio.to_thread(current_disposition) or {'status':'ready','draft':saved}
     if done and lookup.exception():
         # Read errors are not evidence of absence. No job or blind retry.
@@ -1575,6 +1580,8 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
     if blocked:=await asyncio.to_thread(current_disposition):
         return blocked
     from app.mail_ad_gate import already_confirmed
+    if away:
+        return {'status':'paused','reason':'away_receipt','thread':view,'job_id':None}
     if done and await asyncio.to_thread(already_confirmed, view, main.get_settings().support_email, thread_id):
         return {'status':'paused','reason':'promotion','thread':view,'job_id':None}
     if manual_generate:

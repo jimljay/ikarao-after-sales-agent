@@ -268,7 +268,7 @@ def combine(summary,parent,code,rank):
             and triage.get('input_hash')==summary.get('triage_input_hash')):
         kind=triage.get('kind')
     # Exact policy signals, manual decisions (applied by the caller), and verified clocks win.
-    if code in ('promotion','test_notice','danger') or not rank:
+    if code in ('promotion','test_notice','danger','away_receipt') or not rank:
         return rank,False
     if kind=='outbound_pitch':
         kind=''  # Only the explicit campaign gate may suppress a customer action.
