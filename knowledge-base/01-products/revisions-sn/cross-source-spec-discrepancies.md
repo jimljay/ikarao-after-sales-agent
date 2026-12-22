@@ -2,9 +2,9 @@
 id: "products-cross-source-spec-discrepancies"
 title: "跨来源规格差异与客服待审口径"
 domain: "01-products"
-gate_tier: "yellow"
-status: "review"
-approved_by: "pending"
+gate_tier: "red"
+status: "ready"
+approved_by: "human"
 models: ["Break X1", "Break X2", "Shell S1", "Shell S2", "Shell S3"]
 hardware_rev: "ALL"
 channels: ["ALL"]

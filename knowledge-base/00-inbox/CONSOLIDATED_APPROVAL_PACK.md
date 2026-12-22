@@ -1,37 +1,12 @@
 # 知识卡集中审批总单
 
-正式生效 ready **39** ｜ 待审批 **3** ｜ 🔴 红灯 **3** ｜ 🟡 黄灯 **0**
+正式生效 ready **40** ｜ 待审批 **2** ｜ 🔴 红灯 **2** ｜ 🟡 黄灯 **0**
 
 全库校验 通过 ｜ 37 条护栏回归 37/37 通过
 
 按实际最高风险分区。摘要供复核，勾选不会改变卡片状态，重新生成会覆盖本单。
 
-## 🔴 红灯待审区（高风险） · 3
-
-### 跨来源规格差异与客服待审口径
-
-- card_id `products-cross-source-spec-discrepancies` · [原卡](../01-products/revisions-sn/cross-source-spec-discrepancies.md) · `01-products/revisions-sn/cross-source-spec-discrepancies.md`
-- 机型 Break X1、Break X2、Shell S1、Shell S2、Shell S3 ｜ 渠道 ALL
-- source_id official-manuals-pdf, official-products-catalog, official-support-v4-guided
-- 自动定档 声明 yellow，风险词 warrant
-- 冲突检查 无重复 ID 或同机型同标题
-
-**正文核心要点**
-
-- **已由产品部定标**
-  - 对客答复功率统一采用官网宣传的峰值功率（Peak Power），Break X1 460W、Break X2 300W、Shell S1 280W、Shell S2 140W、Shell S3 80W。仅在客户专门追问说明书细项时解释，分路功率或额定功率与峰值功率属于不同物理指标，并非参数冲突。不得将峰值当作持续输出或自行换算 RMS。
-- **✅ 已核定/已补齐**
-  - Shell S1 标配双麦。现售 Shell S1 标准单机版标配 **2 支无线麦克风**，4 麦套装另计。官网对比页概览所写的 1 支为旧标误差。
-  - Shell S3 官方 PDF 已上线，见18 页说明书。
-  - **Break X2 续航定标**。统一对外采用较低的保守值，主机亮屏 **≥ 6 小时**、主机息屏 **≥ 11 小时**、无线麦克风 **≥ 20 小时**。官网的 8 小时 / 30 小时与说明书第 30 页的 30 小时仅作背景记录，不得作为对客承诺。
-- **官网待补与待核实事项**
-  - 以下两项待补。
-  - 核对项 · 来源差异或缺口 · 建议答复与人工定标
-  - 各国站点替换配件购买链接待提供 · 缺少分站购买入口。 · 核对国家、机型和配件版本，勿猜测链接。
-
-- [ ] 批准上架 `ready`
-- [ ] 继续留 `review` 挂起
-- [ ] 退回修改
+## 🔴 红灯待审区（高风险） · 2
 
 ### 社交媒体私信（FB Messenger & Instagram DM）｜分流、收证与跨渠道协同规范
 

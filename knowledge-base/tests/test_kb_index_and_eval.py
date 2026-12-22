@@ -10,7 +10,6 @@ import eval_kb_retrieval
 import query_kb
 
 REVIEW_IDS = {
-    "products-cross-source-spec-discrepancies",
     "evidence-social-media-dm-triage-and-handoff",
     "templates-social-media-dm-short-replies",
 }
@@ -26,8 +25,10 @@ class IndexAndRetrievalTests(unittest.TestCase):
         data = json.dumps(fresh, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         self.assertTrue(build_kb_index.DEFAULT_INDEX_PATH.read_bytes() == data.encode("utf-8"),
                         "Stale index. Run build_kb_index.py")
-        self.assertEqual(fresh["stats"]["ready_count"], 39)
-        self.assertEqual(fresh["stats"]["excluded_count"], 3)
+        self.assertEqual(fresh["stats"]["ready_count"], 40)
+        self.assertEqual(fresh["stats"]["excluded_count"], 2)
+        self.assertIn(("products-cross-source-spec-discrepancies", "ready"),
+                      {(c["id"], c["status"]) for c in fresh["cards"]})
         self.assertEqual({c["id"] for c in fresh["excluded_cards"] if c["status"] == "review"},
                          REVIEW_IDS)
         self.assertTrue(REVIEW_IDS.isdisjoint(c["id"] for c in fresh["cards"]))

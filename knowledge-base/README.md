@@ -1,6 +1,6 @@
 # Ikarao 售后知识库
 
-六个核心库共 42 张卡片，39 张 `ready` 可供检索，3 张 `review` 待人工确认。先核对[机型](01-products/official-links/manuals-and-video-tutorials.md)、[硬件版本](01-products/revisions-sn/sn-and-hardware-revisions.md)和购买渠道，再选处理步骤。
+六个核心库共 42 张卡片，40 张 `ready` 可供检索，2 张 `review` 待人工确认。先核对[机型](01-products/official-links/manuals-and-video-tutorials.md)、[硬件版本](01-products/revisions-sn/sn-and-hardware-revisions.md)和购买渠道，再选处理步骤。
 
 | 目录 | 用途 |
 |---|---|

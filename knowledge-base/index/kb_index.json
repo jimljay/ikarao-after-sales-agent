@@ -765,6 +765,67 @@
       "updated_at": "2026-12-16"
     },
     {
+      "body": "# 跨来源规格差异与客服待审口径\n\n## 已由产品部定标\n\n对客答复功率统一采用官网宣传的峰值功率（Peak Power），Break X1 460W、Break X2 300W、Shell S1 280W、Shell S2 140W、Shell S3 80W。仅在客户专门追问说明书细项时解释，分路功率或额定功率与峰值功率属于不同物理指标，并非参数冲突。不得将峰值当作持续输出或自行换算 RMS。\n\n## ✅ 已核定/已补齐\n\n- Shell S1 标配双麦。现售 Shell S1 标准单机版标配 **2 支无线麦克风**，4 麦套装另计。官网对比页概览所写的 1 支为旧标误差。\n- Shell S3 官方 PDF 已上线，见[18 页说明书](https://cdn.shopify.com/s/files/1/0797/9588/0247/files/1035_Shell_S3_-_-1024X600_-_2024.03.24.pdf?v=1787962489)。\n- **Break X2 续航定标**。统一对外采用较低的保守值，主机亮屏 **≥ 6 小时**、主机息屏 **≥ 11 小时**、无线麦克风 **≥ 20 小时**。官网的 8 小时 / 30 小时与说明书第 30 页的 30 小时仅作背景记录，不得作为对客承诺。\n\n### Break X2 续航核对依据（历史背景）\n\n|来源|主机亮屏|主机灭屏|无线麦|\n|---|---|---|---|\n|说明书技术规格表|≥6 小时|≥11 小时|≥20 小时|\n|导购比较表|8 小时|11 小时|30 小时|\n\n导购概览标注主机最长 11 小时。主机与无线麦的续航应分别核对。\n\n## 官网待补与待核实事项\n\n以下两项待补。\n\n|核对项|来源差异或缺口|建议答复与人工定标|\n|---|---|---|\n|各国站点替换配件购买链接待提供|缺少分站购买入口。|核对国家、机型和配件版本，勿猜测链接。|\n|官网延保页条款正文待补|官网 /pages/warranty-extension 仅有表单，未见条款正文。|可指引填写，资格、期限和生效情况交售后核实，不凭提交表单确认生效。|",
+      "channels": [
+        "ALL"
+      ],
+      "domain": "01-products",
+      "hardware_rev": "ALL",
+      "headings": [
+        "跨来源规格差异与客服待审口径",
+        "已由产品部定标",
+        "✅ 已核定/已补齐",
+        "Break X2 续航核对依据（历史背景）",
+        "官网待补与待核实事项"
+      ],
+      "id": "products-cross-source-spec-discrepancies",
+      "models": [
+        "Break X1",
+        "Break X2",
+        "Shell S1",
+        "Shell S2",
+        "Shell S3"
+      ],
+      "path": "01-products/revisions-sn/cross-source-spec-discrepancies.md",
+      "regions": [
+        "GLOBAL"
+      ],
+      "sections": [
+        {
+          "content": "",
+          "heading": "跨来源规格差异与客服待审口径"
+        },
+        {
+          "content": "对客答复功率统一采用官网宣传的峰值功率（Peak Power），Break X1 460W、Break X2 300W、Shell S1 280W、Shell S2 140W、Shell S3 80W。仅在客户专门追问说明书细项时解释，分路功率或额定功率与峰值功率属于不同物理指标，并非参数冲突。不得将峰值当作持续输出或自行换算 RMS。",
+          "heading": "已由产品部定标"
+        },
+        {
+          "content": "- Shell S1 标配双麦。现售 Shell S1 标准单机版标配 **2 支无线麦克风**，4 麦套装另计。官网对比页概览所写的 1 支为旧标误差。\n- Shell S3 官方 PDF 已上线，见[18 页说明书](https://cdn.shopify.com/s/files/1/0797/9588/0247/files/1035_Shell_S3_-_-1024X600_-_2024.03.24.pdf?v=1787962489)。\n- **Break X2 续航定标**。统一对外采用较低的保守值，主机亮屏 **≥ 6 小时**、主机息屏 **≥ 11 小时**、无线麦克风 **≥ 20 小时**。官网的 8 小时 / 30 小时与说明书第 30 页的 30 小时仅作背景记录，不得作为对客承诺。",
+          "heading": "✅ 已核定/已补齐"
+        },
+        {
+          "content": "|来源|主机亮屏|主机灭屏|无线麦|\n|---|---|---|---|\n|说明书技术规格表|≥6 小时|≥11 小时|≥20 小时|\n|导购比较表|8 小时|11 小时|30 小时|\n\n导购概览标注主机最长 11 小时。主机与无线麦的续航应分别核对。",
+          "heading": "Break X2 续航核对依据（历史背景）"
+        },
+        {
+          "content": "以下两项待补。\n\n|核对项|来源差异或缺口|建议答复与人工定标|\n|---|---|---|\n|各国站点替换配件购买链接待提供|缺少分站购买入口。|核对国家、机型和配件版本，勿猜测链接。|\n|官网延保页条款正文待补|官网 /pages/warranty-extension 仅有表单，未见条款正文。|可指引填写，资格、期限和生效情况交售后核实，不凭提交表单确认生效。|",
+          "heading": "官网待补与待核实事项"
+        }
+      ],
+      "source_ref": [
+        "raw-sources/extracted-manuals/shell-s3.md",
+        "raw-sources/official-pages/ikarao-karaoke-machine-product-comparison-buying-guide.json",
+        "raw-sources/official-pages/products.json",
+        "raw-sources/extracted-manuals/break-x2.md",
+        "raw-sources/extracted-manuals/shell-s1.md"
+      ],
+      "status": "ready",
+      "summary": "对客答复功率统一采用官网宣传的峰值功率（Peak Power），Break X1 460W、Break X2 300W、Shell S1 280W、Shell S2 140W、Shell S3 80W。仅在客户专门追问说明书细项时解释，分路功率或额定功率与峰值功率属于不同物理指标，并非参数冲突。不得将峰值当作持续输出或自行换算 RMS。",
+      "title": "跨来源规格差异与客服待审口径",
+      "turn_stage": "any",
+      "updated_at": "2026-12-22"
+    },
+    {
       "body": "# 六款卡拉 OK 主机｜屏幕、声学与连接对照\n\n## 显示与声学\n\n对客答复功率统一采用官网宣传的峰值功率（Peak Power），Break X1 460W、Break X2 300W、Shell S1 280W、Shell S2 140W、Shell S3 80W。仅在客户专门追问说明书细项时解释，分路功率或额定功率与峰值功率属于不同物理指标，并非参数冲突。不得将峰值当作持续输出或自行换算 RMS。\n\n破折号表示该项未列明。\n\n|机型|触控屏与活动范围|扬声器单元|峰值功率 / 最大声压|官网场景|\n|---|---|---|---|---|\n|Break X1|13.3″ IPS 1080p，折叠 120°、旋转 180°|6.5″ 低音＋双 2.6″ 高音|460 W / 107 dB|大型派对|\n|Break X2|10.1″ IPS 800P，折叠 120°、旋转 180°|双 4″ 低音＋1.2″ 高音|300 W / 106 dB|移动聚会、乐器伴唱|\n|Shell S1|10.1″ IPS 800P，折叠 120°|双 3.5″ 低音＋1″ 高音|280 W / 104 dB|家庭娱乐|\n|Shell S2|8″ IPS 800P，折叠 120°|双 2.7″ 全频|140 W / —|灯光派对|\n|Shell S3|7″ LCD 800P|4″ 全频，Ultra Sound 2.0|80 W / —|入门、家庭便携|\n|Sparkle K1|电视显示，AR 摄像头、AI 自动取景|—|—|亲子互动，商品标注 3–12 岁|\n\n## 随机无线麦克风\n\nX1、X2、S2、S3 和 Sparkle 商品或导购列双麦。X1 导购标注麦克风续航 30 小时，S2 列 8 种麦克风音效。\n\n现售 Shell S1 标准单机版标配 **2 支无线麦克风**，4 麦套装另计。官网对比页概览所写的 1 支为旧标误差。S1 导购标注麦克风续航 20 小时。\n\n## 续航口径说明\n\nBreak X2 满电续航统一按保守下限答复，**主机亮屏 ≥ 6 小时 / 息屏 ≥ 11 小时，无线麦克风 ≥ 20 小时**。客户追问官网或说明书数值时，参见 [Break X2 规格卡](break-x2.md)。",
       "channels": [
         "ALL"
@@ -2207,16 +2268,11 @@
       "updated_at": "2026-12-17"
     }
   ],
-  "content_digest": "3691a14f66ecd7dc600831d81c0c9419fc76edbb03b71666a7bc9a158951cfa5",
+  "content_digest": "3fbbfebb2464a1afba7a34edf9b0268582b35efa0b590a40315c5542b5f18c52",
   "excluded_cards": [
     {
       "id": "evidence-social-media-dm-triage-and-handoff",
       "path": "05-evidence-and-safety/social-media-dm-triage-and-handoff.md",
-      "status": "review"
-    },
-    {
-      "id": "products-cross-source-spec-discrepancies",
-      "path": "01-products/revisions-sn/cross-source-spec-discrepancies.md",
       "status": "review"
     },
     {
@@ -2243,14 +2299,14 @@
   "schema_version": "1.0",
   "stats": {
     "by_domain": {
-      "01-products": 15,
+      "01-products": 16,
       "02-troubleshooting": 8,
       "03-apps-and-services": 2,
       "04-policies-and-orders": 4,
       "05-evidence-and-safety": 5,
       "06-templates-and-tone": 5
     },
-    "excluded_count": 3,
-    "ready_count": 39
+    "excluded_count": 2,
+    "ready_count": 40
   }
 }
