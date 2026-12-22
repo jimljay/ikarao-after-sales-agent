@@ -24,7 +24,7 @@ MAX_PAGES=80
 MAX_CHARS=160000
 MAX_IMAGE_PIXELS=30_000_000
 ENGINE='document-ocr-v1'
-IMAGE_ENGINE='image-observations-v7' + ('-dual-local' if paddle_evidence.enabled() else '')
+IMAGE_ENGINE='image-observations-v7' + ('-dual-local-row2' if paddle_evidence.enabled() else '')
 IMAGE_UPGRADE_RETRY_SECONDS=300
 _compile_lock=threading.Lock()
 
