@@ -13,6 +13,7 @@ from app import mail_disposition
 from app.email_parser import seel_statement
 import time
 import zlib
+from app import history_tiers
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -322,15 +323,22 @@ class MailArchive:
             db.execute('DELETE FROM mail_threads WHERE mailbox=? AND id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_raw WHERE mailbox=? AND id=?',(self.mailbox,tid))
-    def get(self, tid, *, include_state=False):
+    def get(self, tid, *, include_state=False, history=False):
         with self.connection() as db:
-            row=db.execute('SELECT snapshot,summary,state FROM mail_threads WHERE mailbox=? AND id=?',(self.mailbox,tid)).fetchone()
+            row=db.execute('''SELECT snapshot,summary,state,
+                CASE WHEN ? AND latest_ms>0 AND latest_ms<? THEN
+                (SELECT value FROM mail_raw r WHERE r.mailbox=t.mailbox AND r.id=t.id) END AS original
+                FROM mail_threads t WHERE mailbox=? AND id=?''',
+                (history,int(time.time()*1000)-90*history_tiers.DAY,self.mailbox,tid)).fetchone()
         if not row:return None
         value=json.loads(zlib.decompress(row['snapshot']))
         if include_state:
             summary=json.loads(row['summary'])
             value.update(reply_state=row['state'], latest_customer_message_id=summary.get('latest_customer_message_id'),
                          last_reply_message_id=summary.get('last_reply_message_id'))
+        if history:
+            info=history_tiers.present(self.mailbox,value,json.loads(row['summary']),raw_loader=lambda:row['original'])
+            if info:value['history_view']=info
         if row['state']=='no_reply':
             value.update(reply_state='no_reply',disposition=json.loads(row['summary'])['disposition'])
         return value

@@ -1601,6 +1601,34 @@ async def change_thread_priority(thread_id:str,payload:PriorityEdit,request:Requ
         )
 
 
+@api.get('/history-text/search')
+async def history_text_search(q:str=Query(min_length=1,max_length=200),after:str=Query('',max_length=128),
+                              retained:bool=False,version:str=Query('',max_length=64)):
+    from app import history_tiers, mailboxes
+    if not q.strip():raise HTTPException(422,'请填写搜索词。')
+    result=await asyncio.to_thread(history_tiers.search_page,history_tiers.local_archive(),q,after,retained,version)
+    await asyncio.to_thread(mailboxes.recheck)
+    return result
+
+
+@api.get('/history-text/original')
+async def history_text_original(thread:str=Query(min_length=1,max_length=128),version:str=Query('',max_length=64),summarize:bool=False):
+    from app import history_tiers, mailboxes
+    result=await asyncio.to_thread(history_tiers.local_document,history_tiers.local_archive(),thread,version,summarize)
+    await asyncio.to_thread(mailboxes.recheck)
+    if result is None:raise HTTPException(404,'本机没有该版本的原文。')
+    return result
+
+
+@api.get('/history-text/source')
+async def history_text_source(thread:str=Query(min_length=1,max_length=128),version:str=Query('',max_length=64)):
+    from app import history_tiers, mailboxes
+    content=await asyncio.to_thread(history_tiers.source_bytes,history_tiers.local_archive(),thread,version)
+    await asyncio.to_thread(mailboxes.recheck)
+    if content is None:raise HTTPException(404,'本机没有该邮件的 Gmail 源记录。')
+    return Response(content,media_type='application/json',headers={'Content-Disposition':'attachment; filename="gmail-source.json"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+
+
 @api.get('/threads/{thread_id}')
 async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=1,max_length=128)]=None):
     from app.mail_sync import store
@@ -1609,14 +1637,14 @@ async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=
         from app.selected_inbound import select
         from app.mailboxes import current, recheck
         from app.workbench_channels import attributes
-        value=await asyncio.to_thread(mirror.get,thread_id,include_state=True)
+        value=await asyncio.to_thread(mirror.get,thread_id,include_state=True,history=True)
         if value is None:
             value=await fill_mirror(mirror,thread_id,include_state=True)
         selected=select(with_display_fields(value),mirror.mailbox,thread_id,message_id)
         binding=current.get()
         await asyncio.to_thread(recheck)
         return {**selected,**attributes(selected),'mailbox_id':binding.box['id'] if binding else 'default'}
-    value=await asyncio.to_thread(mirror.get,thread_id)
+    value=await asyncio.to_thread(mirror.get,thread_id,history=True)
     if not value:
         value=await fill_mirror(mirror,thread_id)
     from app.workbench_channels import attributes

@@ -340,3 +340,39 @@ class Mailboxes(unittest.TestCase):
         with patch.dict(os.environ,MAILBOX_OAUTH_CLIENT_SECRET=''):
             self.assertEqual(self.admin.get('/review/drafts/r1',headers=self.h(new)).status_code,503)
             self.gmail.read_review_draft.assert_not_called()
+
+
+class HistoryTextAccess(unittest.TestCase):
+    setUp=Mailboxes.setUp
+    tearDown=Mailboxes.tearDown
+    ready=Mailboxes.ready
+    login=Mailboxes.login
+    start=Mailboxes.start
+    add=Mailboxes.add
+    h=Mailboxes.h
+    change=Mailboxes.change
+
+    def test_local_source_and_revoked_grant(self):
+        from app import mail_sync
+        from app.mail_archive import MailArchive
+        from pathlib import Path
+        import tempfile,zlib,json
+        self.add()
+        with tempfile.TemporaryDirectory() as tmp:
+            archive=MailArchive(Path(tmp)/'history.db',self.second['email'])
+            view={'thread_id':'case','turns':[{'id':'m','body':'Test searchable note','received_ms':1}]}
+            raw=b'{"messages":[{ "id":"m" }]}'
+            with archive.connection() as db:
+                db.execute('INSERT INTO mail_threads VALUES (?,?,?,?,?,?,?,?,?,?)',(archive.mailbox,'case','sub','','replied',1,0,'{}',zlib.compress(json.dumps(view).encode()),0))
+                db.execute('INSERT INTO mail_raw VALUES (?,?,?)',(archive.mailbox,'case',zlib.compress(raw)))
+            with patch('app.history_tiers.local_archive',return_value=archive):
+                search=self.admin.get('/review/history-text/search?q=SEARCHABLE',headers=self.h())
+                self.assertEqual(search.json()['results'][0]['message'],'m')
+                doc=self.admin.get('/review/history-text/original?thread=case&summarize=true',headers=self.h())
+                self.assertEqual(doc.json()['view'],view);self.assertTrue(doc.json()['history']['items'])
+                self.assertEqual(self.admin.get('/review/history-text/source?thread=case',headers=self.h()).content,raw)
+                old=self.h();self.change(enabled=False)
+                for suffix in ('search?q=note','original?thread=case','source?thread=case'):
+                    response=self.admin.get('/review/history-text/'+suffix,headers=old)
+                    self.assertIn(response.status_code,(403,409,503))
+                    self.assertNotIn('searchable',response.text)

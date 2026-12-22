@@ -3047,6 +3047,104 @@ changeTab=async function(value){
   if(value===tab&&selected&&(protectEditor()||customerEditing||rewritePending))return load(false,true);
   ++selectionVersion;clearDraftDetails();resetCustomer();$('customer-profile-panel').setAttribute('aria-busy','false');return originalChangeTab(value);
 };
+// Historical search reads only the selected local mailbox, one bounded slice per request.
+let historySearchEpoch=0,historyCursor=null,historySearchBusy=false;
+function resetHistorySearch(){
+  ++historySearchEpoch;historyCursor=null;historySearchBusy=false;
+  $('history-text-hits').replaceChildren();$('history-text-original').replaceChildren();
+  $('history-text-more').classList.add('hidden');$('history-text-status').textContent='';
+}
+$('history-fulltext-open').onclick=()=>{
+  resetHistorySearch();
+  const selector=$('history-text-box');selector.replaceChildren();
+  for(const box of boxList().filter(boxValid))selector.add(new Option(box.email,box.id));
+  if(inbox&&liveBox(inbox))selector.value=inbox.id;
+  if(!selector.value)return notify('请选择可用邮箱。');
+  $('history-fulltext').showModal();
+};
+$('history-text-close').onclick=()=>$('history-fulltext').close();
+$('history-fulltext').addEventListener('close',resetHistorySearch);
+$('history-text-box').onchange=resetHistorySearch;$('history-text-query').oninput=resetHistorySearch;
+async function searchHistoryText(more){
+  if(historySearchBusy)return;
+  if(!more)resetHistorySearch();
+  const dialog=$('history-fulltext'),epoch=historySearchEpoch;
+  const box=boxList().find(b=>b.id===$('history-text-box').value&&boxValid(b));
+  const actor=status.user?.id,query=$('history-text-query').value.trim();
+  const current=()=>dialog.open&&epoch===historySearchEpoch&&actor===status.user?.id&&liveBox(box);
+  if(!box||!actor||!query)return;
+  historySearchBusy=true;
+  const statusLine=$('history-text-status'),button=$('history-text-more');
+  statusLine.textContent='正在查找本机原文…';button.disabled=true;
+  try{
+    let cursor=more?historyCursor:null,scanned=0;
+    const before=$('history-text-hits').childElementCount;
+    do{
+      const params=new URLSearchParams({q:query,...(cursor||{})});
+      const data=await api('/review/history-text/search?'+params,'GET',undefined,box,actor);
+      if(!current())return;
+      for(const hit of data.results){
+        const open=document.createElement('button');open.className='button subtle';open.type='button';
+        open.textContent=hit.subject+(hit.version?' · 留存版本':'');
+        open.onclick=async()=>{
+          const output=$('history-text-original');const request=String(Number(output.dataset.request||0)+1);
+          output.dataset.request=request;output.textContent='正在读取本机原文…';
+          try{
+            const args=new URLSearchParams({thread:hit.thread,version:hit.version});
+            const doc=await api('/review/history-text/original?'+args,'GET',undefined,box,actor);
+            if(!current()||output.dataset.request!==request)return;
+            output.replaceChildren();
+            const notes=document.createElement('details'),heading=document.createElement('summary');
+            heading.textContent='查看本地摘要';notes.append(heading);output.append(notes);
+            let loaded=false;
+            notes.ontoggle=async()=>{
+              if(!notes.open||loaded)return;loaded=true;
+              try{
+                const info=doc.history||(await api('/review/history-text/original?'+args+'&summarize=true','GET',undefined,box,actor)).history;
+                if(!current()||output.dataset.request!==request)return;
+                if(!info?.items?.length){notes.append('摘要暂不可用，可查看下方原信。');return}
+                for(const item of info.items){
+                  const line=document.createElement('p'),source=document.createElement('button');
+                  line.textContent=(item.support?'客服':'来信')+' · '+item.date+' '+item.quotes.map(q=>q.kind+'：'+q.text).join('　');
+                  source.textContent='原信';source.type='button';source.className='button subtle';
+                  source.onclick=()=>{const target=Array.from(output.children).find(x=>x.dataset.messageId===item.message_id);
+                    if(target){target.open=true;target.scrollIntoView({block:'nearest'})}};
+                  line.append(' ',source);notes.append(line);
+                }
+              }catch(e){if(current())notes.append('摘要暂不可用，可查看下方原信。')}
+            };
+            if(doc.raw_available){
+              const source=document.createElement('a');source.textContent='下载本地 Gmail 源记录';source.download='gmail-source.json';
+              source.href=mailboxUrl('/review/history-text/source?'+args,box);output.append(source);
+            }
+            for(const t of doc.view.turns||[]){
+              const section=document.createElement('details'),title=document.createElement('summary'),body=document.createElement('pre');
+              title.textContent=(t.sender||t.from||'')+' · '+(t.date||'')+' · '+(t.subject||hit.subject);
+              body.textContent=t.body||'';section.dataset.messageId=t.id;section.open=t.id===hit.message;section.append(title,body);
+              for(const file of t.attachments||[]){const name=document.createElement('p');name.textContent='附件：'+file.filename;section.append(name)}
+              output.append(section);
+            }
+          }catch(e){if(current()&&output.dataset.request===request)output.textContent=e.message}
+        };
+        $('history-text-hits').append(open);
+      }
+      scanned+=data.scanned||0;
+      historyCursor=data.cursor;
+      statusLine.textContent='已检查 '+scanned+' 条本机记录，找到 '+$('history-text-hits').childElementCount+' 条。';
+      if(!historyCursor||$('history-text-hits').childElementCount-before>=12)break;
+      if(JSON.stringify(historyCursor)===JSON.stringify(cursor))throw Error('检索进度未更新，请重新查找。');
+      cursor=historyCursor;
+      await new Promise(resolve=>setTimeout(resolve,60));
+    }while(current());
+    if(!current())return;
+    button.classList.toggle('hidden',!historyCursor);
+    statusLine.textContent='找到 '+$('history-text-hits').childElementCount+' 条会话记录'+(historyCursor?'，可继续查找。':'，已查完。');
+  }catch(e){if(current())statusLine.textContent=e.message}
+  finally{if(epoch===historySearchEpoch){historySearchBusy=false;button.disabled=false}}
+}
+$('history-text-form').onsubmit=e=>{e.preventDefault();void searchHistoryText(false)};
+$('history-text-more').onclick=()=>{if(historyCursor)void searchHistoryText(true)};
+
 const originalRefresh=$('refresh').onclick;
 let refreshingList=false;
 $('refresh').onclick=async()=>{
