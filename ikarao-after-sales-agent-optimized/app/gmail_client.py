@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import base64
 import re
+import threading
 from email.message import EmailMessage
 from email.utils import formataddr
 from typing import Any, Dict, List, Optional, Set, Tuple
-from app.gmail_quota import counted_request
+from functools import partial
+from app.gmail_quota import counted_request, identity_keys
 
 from app.email_parser import (
     extract_email_address,
@@ -62,12 +64,15 @@ class GmailServiceClient:
         import httplib2
         from google_auth_httplib2 import AuthorizedHttp
         import copy
+        self._worker_clients=threading.local()
+        self._quota_keys=identity_keys(client_id,support_email)
+        self._request_builder=partial(counted_request,quota_keys=self._quota_keys)
         self._sync_credentials=copy.copy(creds)
         self._sync_reader=None
         self._document_credentials=copy.copy(creds)
         self._document_reader=None
         self.service = build("gmail", "v1", http=AuthorizedHttp(creds, http=httplib2.Http(timeout=30)),
-                             requestBuilder=counted_request,cache_discovery=False)
+                             requestBuilder=self._request_builder,cache_discovery=False)
         self.support_email = support_email.lower()
         self.min_attachment_bytes = min_attachment_bytes
         self.label_map: Dict[str, str] = {
@@ -536,17 +541,27 @@ class GmailServiceClient:
         from app.mail_sync import fetch_thread
         return fetch_thread(self, thread_id)
 
-    def sync_reader(self):
-        if self._sync_reader is None:
+    def worker_client(self,lane):
+        """Even sequential work may move pool threads. Keep each transport thread-owned."""
+        clients=getattr(self._worker_clients,'clients',None)
+        if clients is None:
+            clients=self._worker_clients.clients={}
+        if lane not in clients:
             import copy
             import httplib2
             from google_auth_httplib2 import AuthorizedHttp
             from googleapiclient.discovery import build
             reader=copy.copy(self)
-            http=AuthorizedHttp(self._sync_credentials,http=httplib2.Http(timeout=30))
-            reader.service=build('gmail','v1',http=http,requestBuilder=counted_request,cache_discovery=False)
-            self._sync_reader=reader
-        return self._sync_reader
+            credentials=copy.copy(self._sync_credentials)
+            http=AuthorizedHttp(credentials,http=httplib2.Http(timeout=30))
+            reader.service=build('gmail','v1',http=http,requestBuilder=self._request_builder,cache_discovery=False)
+            reader._label_cache={}
+            reader._document_reader=reader
+            clients[lane]=reader
+        return clients[lane]
+
+    def sync_reader(self):
+        return self.worker_client('mirror')
 
     def archive_retry_one(self,tid):
         from app.mail_sync import retry_one
@@ -571,7 +586,7 @@ class GmailServiceClient:
             from types import SimpleNamespace
             http=AuthorizedHttp(self._document_credentials,http=httplib2.Http(timeout=30))
             self._document_reader=SimpleNamespace(support_email=self.support_email,
-                service=build('gmail','v1',http=http,requestBuilder=counted_request,cache_discovery=False))
+                service=build('gmail','v1',http=http,requestBuilder=self._request_builder,cache_discovery=False))
         return prepare_context(self._document_reader, context)
 
     def search_customer_threads(self, thread_id, page_token=''):

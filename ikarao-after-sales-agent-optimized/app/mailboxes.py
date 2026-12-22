@@ -674,6 +674,8 @@ async def recheck_identity(key:str,payload:HealthCheck,request:Request):
     def verify():
         with init().connection() as db:
             b=read(db)
+        from app.review_routes import expire_reader_identities
+        expire_reader_identities()
         client=main.build_gmail(bind(b).settings)
         return str(client.get_profile().get('emailAddress','')).lower()==b['email'].lower()
     try:

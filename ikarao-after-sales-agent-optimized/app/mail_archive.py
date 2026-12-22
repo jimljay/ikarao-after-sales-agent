@@ -161,6 +161,12 @@ class MailArchive:
         if guard:
             guard()
 
+    def _checkpoint(self, db, tid):
+        from app.mail_sync import delta_receipt
+        receipt=delta_receipt.get()
+        if receipt and receipt[0]==self.mailbox and receipt[3]==tid:
+            db.execute('INSERT OR REPLACE INTO mail_sync_page_done VALUES (?,?,?,?,?)',receipt)
+
     def failures(self, due=False, limit=100,offset=0):
         with self.connection() as db:
             query='SELECT thread_id,stage,attempts,status,error,next_retry FROM mail_repair WHERE mailbox=?'
@@ -174,6 +180,7 @@ class MailArchive:
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             self._guard(db)
+            if error:self._checkpoint(db,tid)
             if not error:
                 db.execute('DELETE FROM mail_repair WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
                 return
@@ -191,6 +198,12 @@ class MailArchive:
             self._guard(db)
             row=db.execute('SELECT state FROM mail_sync WHERE mailbox=?',(self.mailbox,)).fetchone()
             state=json.loads(row[0]) if row else self.state()
+            if 'history_id' in values or 'token' in values:
+                from app.mail_sync import delta_page
+                old_page=delta_page(state.get('history_id'),state.get('token'))
+                new_page=delta_page(values.get('history_id',state.get('history_id')),values.get('token',state.get('token')))
+                if old_page!=new_page:
+                    db.execute("DELETE FROM mail_sync_page_done WHERE mailbox=? AND stage='delta' AND page=?",(self.mailbox,old_page))
             state.update(values,updated_at=time.time())
             db.execute('INSERT OR REPLACE INTO mail_sync VALUES (?,?)',(self.mailbox,json.dumps(state)))
         return state
@@ -210,6 +223,7 @@ class MailArchive:
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             self._guard(db)
+            self._checkpoint(db,view['thread_id'])
             summary['latest_customer_ms'] = _customer_ms(turns, summary.get('latest_customer_message_id')) or _customer_ms(turns,None)
             if summary.get('reply_state') == 'pending':
                 summary['latest_customer_ms'] = _customer_ms(turns, mid)
@@ -320,6 +334,7 @@ class MailArchive:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._guard(db)
+            self._checkpoint(db,tid)
             db.execute('DELETE FROM mail_threads WHERE mailbox=? AND id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_raw WHERE mailbox=? AND id=?',(self.mailbox,tid))

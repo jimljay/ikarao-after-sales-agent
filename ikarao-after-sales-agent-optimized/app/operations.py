@@ -16,6 +16,18 @@ from typing import Any, Callable
 from pathlib import Path
 
 
+class _TransactionRows(dict):
+    """Read linked keys discovered by the updater before staging any writes."""
+
+    def __init__(self, keys, read):
+        super().__init__((key, read(key)) for key in keys)
+        self._read = read
+
+    def __missing__(self, key):
+        self[key] = self._read(key)
+        return self[key]
+
+
 class OperationsStore:
     def __init__(self, backend: str, path: str) -> None:
         self.backend = backend
@@ -42,25 +54,55 @@ class OperationsStore:
 
     def _atomic(self, key: str, update: Callable) -> Any:
         """update(old) -> (new, result). None leaves the old record unchanged."""
+        def apply(rows):
+            new, result = update(rows[key])
+            return {key: new}, result
+
+        return self._atomic_multi([key], apply)
+
+    def _atomic_multi(self, keys: list[str], update: Callable) -> Any:
+        """update(old_map) -> (new_map, result). None skips a map or individual write.
+
+        Indexing old_map by a linked key reads it in the same transaction.
+        Updaters must be retry-safe and perform no external side effects.
+        """
+        keys = list(dict.fromkeys(keys))
+
+        def prepare(read):
+            new_map, result = update(_TransactionRows(keys, read))
+            # Finish all reads, including any lazy mapping access, before the first write.
+            writes = [] if new_map is None else [
+                (key, value) for key, value in new_map.items() if value is not None
+            ]
+            return writes, result
+
         if self.backend == "firestore":
             from google.cloud import firestore
-            ref = self._collection.document(key)
 
             @firestore.transactional
             def apply(transaction):
-                snapshot = ref.get(transaction=transaction)
-                new, result = update(snapshot.to_dict() if snapshot.exists else None)
-                if new is not None:
-                    transaction.set(ref, new)
+                refs = {}
+
+                def read(key):
+                    refs[key] = self._collection.document(key)
+                    snapshot = refs[key].get(transaction=transaction)
+                    return snapshot.to_dict() if snapshot.exists else None
+
+                writes, result = prepare(read)
+                for key, new in writes:
+                    transaction.set(refs.get(key) or self._collection.document(key), new)
                 return result
 
             return apply(self._client.transaction())
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                row = self._conn.execute("SELECT data FROM operations WHERE key=?", (key,)).fetchone()
-                new, result = update(json.loads(row[0]) if row else None)
-                if new is not None:
+                def read(key):
+                    row = self._conn.execute("SELECT data FROM operations WHERE key=?", (key,)).fetchone()
+                    return json.loads(row[0]) if row else None
+
+                writes, result = prepare(read)
+                for key, new in writes:
                     self._conn.execute(
                         "INSERT OR REPLACE INTO operations VALUES (?, ?, ?)",
                         (key, new.get("kind", "state"), json.dumps(new, ensure_ascii=False)),

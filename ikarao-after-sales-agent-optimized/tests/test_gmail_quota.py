@@ -202,3 +202,136 @@ class GmailLimits(unittest.TestCase):
             for callback in req.response_callbacks:callback(Response({'status':'403'}))
             gmail_quota.count_response('gmail.users.threads.get?private-text',429)
             self.assertEqual(gmail_quota._http_counts,{('default','gmail.users.threads.get',403):1})
+
+    def test_expired_project_cooldown_has_one_probe_across_mailboxes_and_restarts(self):
+        from app import gmail_scheduler
+        from app.operations import OperationsStore
+        settings=main.get_settings()
+        now=time.time()
+        with patch('time.time',return_value=now):
+            gmail_quota.record(refusal('rateLimitExceeded',120,'per project'),'get_profile')
+        # Reopen the synthetic operations store to simulate losing all process memory.
+        restarted=OperationsStore('sqlite',settings.operations_db_path)
+        self.addCleanup(restarted.close)
+        with patch.object(main,'base_operations',return_value=restarted),patch('time.time',return_value=now+121):
+            gmail_scheduler.reset()
+            with self.assertRaises(gmail_quota.SingleProbeRequired):gmail_quota.claim_probe(None,2)
+            probe=gmail_quota.claim_probe(None,1)
+            with patch.object(main,'get_settings',return_value=replace(settings,support_email='another@example.invalid')):
+                with self.assertRaises(gmail_quota.CoolingDown):gmail_quota.claim_probe(None,1)
+            gmail_quota.finish_probe(probe,True)
+            self.assertAlmostEqual(gmail_quota.gate_status()['factor'],.25)
+        with patch('time.time',return_value=now+421):
+            self.assertAlmostEqual(gmail_quota.gate_status()['factor'],.35)
+            gmail_quota.record(refusal('rateLimitExceeded',1,'per project'),'get_profile')
+            self.assertAlmostEqual(gmail_quota.gate_status()['factor'],.175)
+            self.assertGreater(gmail_quota.remaining(),0)
+
+    def test_four_provider_refusals_pause_and_manual_probe_resumes_same_cursor(self):
+        from app import gmail_scheduler
+        archive = mail_sync.store()
+        archive.update_state(phase='incremental', history_id='98', token='saved-page')
+        failed = []
+        def profile():
+            with gmail_scheduler.dispatch(['gmail.users.getProfile']):
+                failed.append(True)
+                if len(failed) <= 4:
+                    raise refusal('userRateLimitExceeded', 65)
+                return {'emailAddress': main.get_settings().support_email, 'historyId': '99'}
+        self.gmail.get_profile = MagicMock(side_effect=profile)
+        self.gmail.archive_history_changes = MagicMock(return_value={'token': '', 'history_id': '99'})
+        with patch('time.time', return_value=time.time()) as clock:
+            for attempt in range(1, 5):
+                asyncio.run(mail_sync.tick())
+                state = archive.state()
+                self.assertEqual(state['token'], 'saved-page')
+                self.assertEqual((state['failure_count'], state['sync_paused']), (attempt, attempt == 4))
+                asyncio.run(mail_sync.tick(force=True))
+                self.assertEqual(self.gmail.get_profile.call_count, attempt)
+                clock.return_value = max(state['next_sync'], clock.return_value + gmail_quota.remaining()) + 1
+            asyncio.run(mail_sync.tick())
+            self.assertEqual(self.gmail.get_profile.call_count, 4)
+            asyncio.run(mail_sync.tick(force=True))
+            self.gmail.archive_history_changes.assert_called_once_with('98', 'saved-page')
+            self.assertFalse(archive.state()['sync_paused'])
+            self.assertEqual(archive.state()['history_id'], '99')
+            self.assertLessEqual(gmail_quota.gate_status()['factor'], .25)
+
+    def test_existing_local_cooldown_preserves_retries(self):
+        for phase, key in [('incremental','failure_count'), ('older','older_failures')]:
+            state = {key: 3}
+            update = mail_sync.recovery(state, phase, gmail_quota.CoolingDown(92))
+            self.assertEqual({**state, **update}[key], 3)
+            self.assertFalse(update.get('sync_paused') or update.get('older_paused'))
+
+    def test_mailbox_recovery_leaves_sibling_and_project_at_full_rate(self):
+        settings = main.get_settings()
+        gmail_quota.record(refusal('userRateLimitExceeded'), 'get_profile')
+        state = gmail_quota.gate_status()
+        self.assertEqual((state['project_factor'], state['user_factor']), (1., .25))
+        with patch.object(main, 'get_settings', return_value=replace(settings, support_email='other@example.invalid')):
+            state = gmail_quota.gate_status()
+            self.assertEqual((state['delay'], state['factor']), (0, 1.))
+
+    def test_tick_can_yield_while_queued_in_the_gmail_worker_pool(self):
+        from app import gmail_scheduler
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        blocker = threading.Event()
+        with ThreadPoolExecutor(max_workers=1) as workers, patch.object(main, '_gmail_workers', workers):
+            occupied = workers.submit(blocker.wait, 3)
+            async def run():
+                token = gmail_scheduler.deadline.set(time.monotonic() + .1)
+                try:
+                    with self.assertRaises(gmail_scheduler.WindowEnded):
+                        await main.gmail_call('archive_profile')
+                finally:
+                    gmail_scheduler.deadline.reset(token)
+            try:
+                asyncio.run(run())
+                self.assertFalse(occupied.done())
+            finally:
+                blocker.set()
+
+    def test_repeated_refusals_enter_protection_without_leaking_request_data(self):
+        now=time.time()
+        for index in range(3):
+            with patch('time.time',return_value=now):
+                if index:self.assertTrue(gmail_quota.claim_probe(None,1))
+                gmail_quota.record(refusal('userRateLimitExceeded',1),'archive_profile')
+                status=gmail_quota.gate_status()
+                now+=status['delay']+1
+        self.assertTrue(status['protected'])
+        self.assertAlmostEqual(status['factor'],.0625)
+
+    def test_waiting_for_admission_renews_tick_lease_and_yields_to_next_tick(self):
+        from app import gmail_scheduler as gs
+        import threading
+        archive=mail_sync.store()
+        archive.update_state(phase='incremental',history_id='98',token='same-page')
+        held=threading.Event()
+        scheduler=gs.Scheduler()
+        keys=gmail_quota._keys(main.get_settings())
+        original=gs.setting
+        def setting(name,*args):
+            if name=='GMAIL_SYNC_TICK_BUDGET_SEC':return .18
+            return original(name,*args)
+        def waiting(_base,_page):
+            with scheduler.admit(keys,['gmail.users.threads.get']):pass
+        self.gmail.archive_history_changes=MagicMock(side_effect=waiting)
+        async def run():
+            lane=gs.lane.set('mirror')
+            try:
+                with scheduler.admit(keys,['gmail.users.getProfile']):
+                    first=asyncio.create_task(mail_sync.tick(force=True))
+                    await asyncio.sleep(.07)
+                    await mail_sync.tick(force=True)
+                    await first
+            finally:gs.lane.reset(lane)
+        ops=main.get_operations()
+        with patch.object(gs,'setting',side_effect=setting),patch.object(mail_sync,'RENEW_INTERVAL',.025),patch.object(ops,'renew_lease',wraps=ops.renew_lease) as renewed:
+            asyncio.run(run())
+        self.assertGreater(renewed.call_count,0)
+        self.gmail.archive_history_changes.assert_called_once()
+        self.assertEqual(archive.state()['token'],'same-page')
+        self.assertFalse(archive.state().get('error'))

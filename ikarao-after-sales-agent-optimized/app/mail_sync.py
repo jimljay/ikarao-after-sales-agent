@@ -6,10 +6,14 @@ from contextlib import suppress
 from app.stability import alert, beat
 
 import os
+import logging
 import shutil
 import time
 import uuid
+import random
+from app import gmail_scheduler
 import json
+import zlib
 import hashlib
 from email.utils import getaddresses
 from pathlib import Path
@@ -19,9 +23,15 @@ from app.mailbox_workflow import classify_thread
 from app.email_parser import extract_email_address, is_website_support_form, parse_website_form_submission,extract_order_id_hints
 
 
+delta_receipt=ContextVar('delta_receipt',default=None)
 fence=ContextVar('sync_fence',default=None)
 stage=ContextVar('sync_stage',default='recent')
 RECOVERY_BATCH = 20
+RENEW_INTERVAL = 30
+
+
+MAX_SYNC_RETRIES = 3
+log = logging.getLogger("ikarao.mail_sync")
 
 
 class LostLease(RuntimeError):
@@ -101,7 +111,7 @@ def fetch_thread(client,tid):
     return save_raw(client,raw)
 
 
-def sync_page(client,query,token='',changed=None):
+def sync_page(client,query,token='',changed=None,*,labels_only=(),receipts=None):
     response=({'threads':[{'id':tid, 'historyId':changed[tid] if isinstance(changed,dict) else ''} for tid in changed]} if changed is not None else
               client.service.users().threads().list(userId='me',q=query,maxResults=20,pageToken=token or None).execute())
     items=response.get('threads',[])
@@ -138,9 +148,45 @@ def sync_page(client,query,token='',changed=None):
                     WHERE t.mailbox=? AND t.id IN ({marks})""",(archive.mailbox,*versions))}
         items=[item for item in items if item['id'] not in versions
                or committed.get(item['id'],0)<versions[item['id']]]
+    lightweight = set(labels_only).intersection(committed if versions else ())
+    needs_full = []
+    def merge_labels(tid,result):
+        # A response can be ahead of this history page. Never mark newer content as mirrored
+        # based on metadata alone, even when the current message IDs happen to match.
+        if not versions.get(tid) or str(result.get('historyId',''))!=str(versions[tid]):
+            return None
+        with archive.connection() as db:
+            row=db.execute('SELECT value FROM mail_raw WHERE mailbox=? AND id=?',(archive.mailbox,tid)).fetchone()
+        if not row:
+            return None
+        raw=json.loads(zlib.decompress(row[0]))
+        messages=result.get('messages') or []
+        if not messages or any(not m.get('id') or not isinstance(m.get('labelIds'),list) for m in messages):
+            return None
+        labels={m['id']:m['labelIds'] for m in messages}
+        if len(labels)!=len(messages) or set(labels)!={m['id'] for m in raw['messages']}:
+            return None
+        for m in raw['messages']:
+            if (not (m.get('payload') or {}).get('headers') or not m.get('internalDate')
+                    or 'DRAFT' in (m.get('labelIds') or []) or 'DRAFT' in labels[m['id']]):
+                return None
+            m['labelIds']=labels[m['id']]
+        raw['historyId']=result['historyId']
+        return raw
+
     expected={item['id'] for item in items}
     saved,removed,errors=set(),set(),[]
     def received(request_id,result,exception):
+        if receipts is None:
+            return persist(request_id,result,exception)
+        page,signatures=receipts
+        marker=delta_receipt.set((archive.mailbox,'delta',page,request_id,signatures[request_id]))
+        try:
+            return persist(request_id,result,exception)
+        finally:
+            delta_receipt.reset(marker)
+
+    def persist(request_id,result,exception):
         if request_id not in expected:
             raise RuntimeError('unexpected_gmail_batch_item')
         if exception:
@@ -154,6 +200,11 @@ def sync_page(client,query,token='',changed=None):
             raise RuntimeError('invalid_gmail_batch_item')
         # Persist completed items even if a sibling or a later batch is refused.
         # The caller advances the history/page cursor only after all items finish.
+        if request_id in lightweight:
+            result=merge_labels(request_id,result)
+            if result is None:
+                needs_full.append({'id':request_id})
+                return
         view=save_raw(client,result,isolate=True)
         revision=str(result.get('historyId',''))
         if changed is None and request_id in unversioned and view and revision.isdigit() and int(revision)>0:
@@ -164,8 +215,18 @@ def sync_page(client,query,token='',changed=None):
                            (*scope,request_id,int(revision)))
         saved.add(request_id)
     from app.gmail_batch import read_many
-    read_many(client,items,
-              lambda item:client.service.users().threads().get(userId='me',id=item['id'],format='full'),received)
+    def request(item):
+        options = dict(format='minimal',fields='id,historyId,messages(id,labelIds)') if item['id'] in lightweight else dict(format='full')
+        return client.service.users().threads().get(userId='me',id=item['id'],**options)
+    try:
+        read_many(client,items,request,received)
+        if needs_full and not errors:
+            lightweight.clear()
+            read_many(client,needs_full,request,received)
+    except Exception as exc:
+        if getattr(getattr(exc,'resp',None),'status',None)==404:
+            raise RuntimeError('gmail_batch_not_found') from None
+        raise
     if errors:raise errors[0]
     if expected!=saved|removed:
         raise RuntimeError('incomplete_gmail_batch')
@@ -178,25 +239,48 @@ def sync_page(client,query,token='',changed=None):
             'thread_ids':sorted(listed)}
 
 
+def delta_page(history_id,token):
+    return hashlib.sha256(json.dumps([history_id,token or '']).encode()).hexdigest()
+
+
 def changes(client,history_id,token=''):
     response=client.service.users().history().list(userId='me',startHistoryId=history_id,
                                                   pageToken=token or None,maxResults=20).execute()
     versions={}
+    content=set()
+    fingerprints={}
     for entry in response.get('history',[]):
         revision=int(entry.get('id') or 0)
-        messages=list(entry.get('messages',[]))
+        typed=set()
         for key in ('messagesAdded','messagesDeleted','labelsAdded','labelsRemoved'):
-            messages.extend(x.get('message',{}) for x in entry.get(key,[]))
-        for message in messages:
+            for change in entry.get(key,[]):
+                message=change.get('message') or {}
+                tid=message.get('threadId')
+                if not tid:continue
+                typed.add(message.get('id') or tid)
+                fingerprints.setdefault(tid,[]).append((key,revision,change))
+                if key in ('messagesAdded','messagesDeleted'):content.add(tid)
+        for message in entry.get('messages',[]):
             tid=message.get('threadId')
-            if tid:
-                # Older records may lack an event ID. Such a change must be fetched.
-                previous=versions.get(tid,revision)
-                versions[tid]=max(previous,revision) if previous and revision else 0
-    # Whole event page is committed before advancing its cursor.
-    ordered=sorted(versions)
+            if tid and (message.get('id') or tid) not in typed:
+                content.add(tid)
+                fingerprints.setdefault(tid,[]).append(('unspecified',revision,message))
+    signatures={}
+    for tid,events in fingerprints.items():
+        versions[tid]=max(e[1] for e in events) if all(e[1] for e in events) else 0
+        encoded=json.dumps(events,sort_keys=True,separators=(',',':')).encode()
+        signatures[tid]=int.from_bytes(hashlib.sha256(encoded).digest()[:7],'big')
+    archive=store()
+    page=delta_page(history_id,token)
+    with archive.connection() as db:
+        db.execute('BEGIN IMMEDIATE')
+        archive._guard(db)
+        db.execute("DELETE FROM mail_sync_page_done WHERE mailbox=? AND stage='delta' AND page<>?",(archive.mailbox,page))
+        done=dict(db.execute("SELECT thread_id,revision FROM mail_sync_page_done WHERE mailbox=? AND stage='delta' AND page=?",(archive.mailbox,page)))
+    ordered=sorted(tid for tid in versions if done.get(tid)!=signatures[tid])
     for start in range(0,len(ordered),20):
-        sync_page(client,'',changed={tid:versions[tid] for tid in ordered[start:start+20]})
+        group={tid:versions[tid] for tid in ordered[start:start+20]}
+        sync_page(client,'',changed=group,labels_only=group.keys()-content,receipts=(page,signatures))
     return {'history_id':response.get('historyId',history_id),'token':response.get('nextPageToken','')}
 
 
@@ -215,7 +299,12 @@ def retry_one(client,tid):
 
 
 def recovery(state,phase,exc,shared_delay=0):
-    from app.gmail_quota import retry_after
+    from app.gmail_quota import CoolingDown, retry_after
+    if isinstance(exc, CoolingDown):
+        # A sibling consumed the probe or established a cooldown before our wire call.
+        if phase == "older":
+            return dict(older_next=time.time()+retry_after(exc), older_error="gmail_rate_limited")
+        return dict(next_sync=time.time()+retry_after(exc), error="gmail_rate_limited")
     code=getattr(getattr(exc,'resp',None),'status',None)
     content=getattr(exc,'content',b'')
     try:
@@ -229,22 +318,45 @@ def recovery(state,phase,exc,shared_delay=0):
         return dict(phase='recent',token='',initial_history='',next_sync=time.time()+30,
                     error='history_expired',recovery_required=True,recovery_pending=None,
                     recovery_sweep_complete=False)
-    if phase=='older':
-        count=state.get('older_failures',0)+1
-        result=dict(older_error=type(exc).__name__,older_failures=count,
-                    older_next=time.time()+max(shared_delay,retry_after(exc),min(3600,30*2**min(count,7))))
-        if (bad_token or code==404) and state.get('older_token') and not state.get('older_reset'):
-            result.update(older_token='',older_reset=True)
-        return result
-    count=state.get('failure_count',0)+1
-    delay=min(900,30*2**min(count,5))
-    delay=max(delay,retry_after(exc),shared_delay)
-    limited=code==429 or (code==403 and any(r in ('rateLimitExceeded','userRateLimitExceeded','quotaExceeded') for r in reasons))
-    result=dict(error='gmail_rate_limited' if limited else type(exc).__name__,
-                failure_count=count,next_sync=time.time()+delay)
-    if (bad_token or (code==404 and phase=='recent')) and state.get('token') and not state.get('token_reset'):
-        result.update(token='',token_reset=True)
+    older = phase == 'older'
+    count_key = 'older_failures' if older else 'failure_count'
+    count = state.get(count_key, 0) + 1
+    exhausted = count > MAX_SYNC_RETRIES
+    now = time.time()
+    minimum = max(shared_delay, retry_after(exc))
+    delay_key = 'older_retry_delay' if older else 'sync_retry_delay'
+    previous_delay = state.get(delay_key, 0) if count > 1 else 0
+    delay = max(minimum, 60 * 2 ** min(count - 1, MAX_SYNC_RETRIES - 1), previous_delay * 2)
+    limited = code == 429 or (code == 403 and any(
+        reason in ('rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded') for reason in reasons))
+    error = 'gmail_rate_limited' if limited else type(exc).__name__
+    result = {
+        count_key: count,
+        delay_key: 0 if exhausted else delay,
+        ('older_error' if older else 'error'): error,
+        ('older_paused' if older else 'sync_paused'): exhausted,
+        ('older_next' if older else 'next_sync'): now + (minimum if exhausted else delay),
+    }
+    if older and (bad_token or code == 404) and state.get('older_token') and not state.get('older_reset'):
+        result.update(older_token='', older_reset=True)
+    if not older and (bad_token or (code == 404 and phase == 'recent')) and state.get('token') and not state.get('token_reset'):
+        result.update(token='', token_reset=True)
     return result
+
+
+def next_page():
+    return time.time()+gmail_scheduler.setting('GMAIL_SYNC_PAGE_INTERVAL_SEC',4,1,60)+random.uniform(0,0.5)
+
+
+def next_idle():
+    return time.time()+gmail_scheduler.setting('GMAIL_SYNC_IDLE_INTERVAL_SEC',30,5,600)
+
+
+def sync_deferred(state, force):
+    if state.get('sync_paused') and not force:
+        return True
+    waiting = time.time() < state.get('next_sync', 0)
+    return waiting and (not force or bool(state.get('failure_count')) or state.get('error') == 'gmail_rate_limited')
 
 
 async def tick(force=False):
@@ -253,7 +365,7 @@ async def tick(force=False):
     if s.state_backend!='sqlite' or not all([s.gmail_client_id,s.gmail_client_secret,s.gmail_refresh_token]):return
     archive=await asyncio.to_thread(store)
     previous=await asyncio.to_thread(archive.state)
-    if (not force or previous.get('error')=='gmail_rate_limited') and time.time()<previous.get('next_sync',0):return
+    if sync_deferred(previous, force):return
     if await asyncio.to_thread(gmail_quota.remaining):return
     owner=uuid.uuid4().hex
     ops=await asyncio.to_thread(main.get_operations)
@@ -266,21 +378,37 @@ async def tick(force=False):
             raise LostLease()
     async def renew():
         while True:
-            await asyncio.sleep(30)
+            await asyncio.sleep(RENEW_INTERVAL)
             if not await asyncio.to_thread(ops.renew_lease,key,owner,120):
                 return
     async def commit(**values):
         return await asyncio.to_thread(archive.update_state,**values)
-    async def recover(phase,exc):
+    async def recover(phase,exc,**progress):
         delay=await asyncio.to_thread(gmail_quota.remaining) if gmail_quota.scope(exc) else 0
-        return await commit(**recovery(state,phase,exc,delay))
+        values = recovery(state,phase,exc,delay)
+        older = phase == 'older'
+        category = values.get('older_error' if older else 'error')
+        count = values.get('older_failures' if older else 'failure_count', 1)
+        paused = values.get('older_paused' if older else 'sync_paused', False)
+        saved = await commit(**values, **progress)
+        mailbox = hashlib.sha256(archive.mailbox.encode()).hexdigest()[:12]
+        log.warning('mailbox=%s phase=%s failure=%s attempt=%d paused=%s next_check=%s',
+                    mailbox, phase, category, count, paused, values.get('older_next' if older else 'next_sync'))
+        if paused:
+            alert('mail_sync_retries_exhausted')
+        return saved
     heartbeat=asyncio.create_task(renew())
+    budget=gmail_scheduler.deadline.set(time.monotonic()+gmail_scheduler.setting('GMAIL_SYNC_TICK_BUDGET_SEC',75,5,100))
     token=fence.set(check)
     mark=stage.set('profile')
     state={}
     try:
         state=await asyncio.to_thread(archive.state)
-        if (not force or state.get('error')=='gmail_rate_limited') and time.time()<state.get('next_sync',0):return
+        if sync_deferred(state, force):return
+        if force and state.get('sync_paused'):
+            state = await commit(sync_paused=False, failure_count=0)
+        if force and state.get('older_paused') and time.time() >= state.get('older_next', 0):
+            state = await commit(older_paused=False, older_failures=0)
         free=(await asyncio.to_thread(shutil.disk_usage,Path(archive.path).parent)).free
         if free < int(os.getenv('MAIL_ARCHIVE_MIN_FREE_BYTES',str(2*1024**3))):
             await commit(error='storage_low',next_sync=time.time()+60)
@@ -310,13 +438,13 @@ async def tick(force=False):
                                          recovery_sweep_complete=reconcile)
             state=await commit(token=more,error=None,failure_count=0,last_success=time.time(),
                  pages=state.get('pages',0)+1,synced_threads=state.get('synced_threads',0)+result['count'],
-                 phase='recent' if more or reconcile else 'incremental',next_sync=0,
+                 phase='recent' if more or reconcile else 'incremental',next_sync=next_page() if more or reconcile else 0,
                  token_reset=bool(more and state.get('token_reset')),history_id=state['initial_history'],
                  **recovery_progress)
         elif (phase=='incremental' and not force and not state.get('token') and state.get('history_id')
               and profile.get('historyId')==state['history_id']):
             # The authenticated profile is already a fresh mailbox high-water mark.
-            state=await commit(error=None,failure_count=0,last_success=time.time(),next_sync=time.time()+30)
+            state=await commit(error=None,failure_count=0,last_success=time.time(),next_sync=next_idle())
         elif phase!='recent':
             result=await main.gmail_call('archive_history_changes',state['history_id'],state.get('token',''))
             more=result['token']
@@ -324,7 +452,7 @@ async def tick(force=False):
                 raise RuntimeError('history_regression')
             state=await commit(token=more,error=None,failure_count=0,last_success=time.time(),
                 history_id=state['history_id'] if more else result['history_id'],
-                token_reset=bool(more and state.get('token_reset')),next_sync=0 if more else time.time()+30)
+                token_reset=bool(more and state.get('token_reset')),next_sync=next_page() if more else next_idle())
         if state.get('recovery_sweep_complete'):
             pending=state['recovery_pending']
             completed=0
@@ -332,15 +460,15 @@ async def tick(force=False):
             for tid in pending[:RECOVERY_BATCH]:
                 try:
                     await main.gmail_call('archive_retry_one',tid)
+                except gmail_scheduler.WindowEnded:
+                    outcome['next_sync']=next_page()
+                    break
                 except LostLease:
                     raise
                 except Exception as exc:
-                    delay=await asyncio.to_thread(gmail_quota.remaining) if gmail_quota.scope(exc) else 0
-                    failure=recovery(state,'recent',exc,delay)
-                    if failure['error']=='gmail_rate_limited':
-                        outcome=failure
-                        alert('sync_failed')
-                        break
+                    if recovery(state,'recent',exc).get('error') == 'gmail_rate_limited':
+                        await recover('recent', exc, recovery_pending=pending[completed:])
+                        return
                     await asyncio.to_thread(archive.repair,tid,'recent',type(exc).__name__)
                 completed+=1
             remaining=pending[completed:]
@@ -349,14 +477,14 @@ async def tick(force=False):
                                **outcome)
             if remaining:return
         if (state.get('phase')=='incremental' and os.getenv('MAIL_ARCHIVE_OLDER','').lower()=='true'
-            and not state.get('older_complete') and time.time()>=state.get('older_next',0)):
+            and not state.get('older_paused') and not state.get('older_complete') and time.time()>=state.get('older_next',0)):
             stage.set('older')
             try:
                 result=await main.gmail_call('archive_sync_page',f'before:{CUTOFF_MS//1000} -in:trash -in:spam',state.get('older_token',''))
                 await commit(older_token=result['next_page_token'],older_pages=state.get('older_pages',0)+1,
                             older_complete=not bool(result['next_page_token']),older_error=None,older_failures=0,
                             older_next=time.time()+max(15,int(os.getenv('MAIL_SYNC_OLDER_INTERVAL','30'))))
-            except LostLease:raise
+            except (LostLease, gmail_scheduler.WindowEnded):raise
             except Exception as exc:
                 alert('older_sync_failed')
                 await recover('older',exc)
@@ -364,11 +492,13 @@ async def tick(force=False):
         for item in await asyncio.to_thread(archive.failures,True,3):
             try:
                 await main.gmail_call('archive_retry_one',item['thread_id'])
-            except LostLease:raise
+            except (LostLease, gmail_scheduler.WindowEnded):raise
             except Exception:
                 # Transport failures never count as attempts to decode the message.
                 alert('repair_unavailable')
                 break
+    except gmail_scheduler.WindowEnded:
+        await commit(next_sync=next_page())
     except LostLease:
         alert('sync_lease_lost')
     except Exception as exc:
@@ -380,6 +510,7 @@ async def tick(force=False):
     finally:
         stage.reset(mark)
         fence.reset(token)
+        gmail_scheduler.deadline.reset(budget)
         heartbeat.cancel()
         with suppress(asyncio.CancelledError,Exception):await heartbeat
         await asyncio.to_thread(ops.release,key,owner)

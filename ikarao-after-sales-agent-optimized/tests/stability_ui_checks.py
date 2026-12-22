@@ -128,6 +128,14 @@ with synthetic_page(out,viewport={'width':1440,'height':900},locale='zh-CN') as 
             assert page.input_value('#editor')==cloud_draft['body']
     go()
     assert not visible('#health-strip')
+    h.update(sync_error='retries_exhausted',can_retry=True)
+    page.evaluate('refreshBackground()')
+    assert visible('#health-strip') and '已连续重试 3 次' in text('#health-strip')
+    assert visible('#health-action') and not attempts
+    h.update(sync_error=None,older_error=True,older_paused=True)
+    page.evaluate('refreshBackground()')
+    assert visible('#health-strip') and '历史邮件补同步已暂停' in text('#health-strip')
+    h.update(older_error=False,older_paused=False)
     h.update(sync_error='gmail_rate_limited',can_retry=False,next_sync=time.time()+60)
     page.evaluate('refreshBackground()')
     assert visible('#health-strip') and '同步异常' in text('#list-state') and not visible('#health-action')

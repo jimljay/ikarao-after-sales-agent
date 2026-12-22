@@ -109,3 +109,42 @@ class PageResume(unittest.TestCase):
         self.assertEqual(self.calls,[['a','b'],['b']])
         self.assertEqual(result['count'],2)
         self.assertEqual(result['thread_ids'],['a','b','c'])
+
+    def test_label_only_uses_minimal_and_preserves_archived_payload(self):
+        from app import gmail_batch
+        from app.review_attachments import mirrored_thread
+        original=raw('a','fixture')
+        mail_sync.save_raw(self.remote,original)
+        self.api.history.return_value.list.return_value.execute.return_value={
+            'historyId':'112','history':[{'id':'112','messages':[{'id':'ma','threadId':'a'}],
+                'labelsAdded':[{'message':{'id':'ma','threadId':'a'},'labelIds':['STARRED']}]}]}
+        fields={'id':'a','historyId':'112','messages':[{'id':'ma','labelIds':['INBOX','STARRED']}]}
+        self.api.threads.return_value.get.return_value=fields
+        def run(client,items,make,receive):
+            for item in items:receive(item['id'],make(item),None)
+        with patch.object(gmail_batch,'read_many',side_effect=run):
+            result=mail_sync.changes(self.remote,'111')
+        self.api.threads.return_value.get.assert_called_once_with(userId='me',id='a',format='minimal',fields='id,historyId,messages(id,labelIds)')
+        self.assertEqual(result['history_id'],'112')
+        saved=mirrored_thread(self.remote.support_email,'a','112')
+        self.assertEqual(saved['messages'][0]['payload'],original['messages'][0]['payload'])
+        self.assertIn('STARRED',saved['messages'][0]['labelIds'])
+
+    def test_deleted_thread_receipt_survives_partial_failure_and_reopen(self):
+        from googleapiclient.errors import HttpError
+        from httplib2 import Response
+        self.api.history.return_value.list.return_value.execute.return_value={
+            'historyId':'115','history':[{'id':'115','messagesDeleted':[{'message':{'threadId':'a'}}],
+                                          'messagesAdded':[{'message':{'threadId':'b'}}]}]}
+        calls=[]
+        def batch(client,items,make,receive):
+            calls.append([i['id'] for i in items])
+            if len(calls)==1:
+                receive('a',None,HttpError(Response({'status':'404'}),b'{}'))
+                raise TimeoutError('fixture')
+            receive('b',raw('b','new fixture'),None)
+        with patch('app.gmail_batch.read_many',side_effect=batch):
+            with self.assertRaises(TimeoutError):mail_sync.changes(self.remote,'110')
+            self.assertNotEqual(mail_sync.store().state().get('history_id'),'115')
+            self.assertEqual(mail_sync.changes(self.remote,'110')['history_id'],'115')
+        self.assertEqual(calls,[['a','b'],['b']])

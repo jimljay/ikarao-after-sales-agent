@@ -870,7 +870,9 @@ async def profile_readings(archive,view,latest):
                     prepared=[f for f in files if 'data' in f]
                     request={**view,'attachments':missing}
                     try:
-                        if not await asyncio.to_thread(gmail_quota.remaining):
+                        from app import storage_budget
+                        disk=await asyncio.to_thread(storage_budget.disk_state,Path(archive.path).parent)
+                        if disk['cache_allowed'] and not await asyncio.to_thread(main.scan_should_yield):
                             fetched=await main.gmail_call('prepare_document_files',request)
                             expected={file_key(f) for f in missing}
                             total=sum(len(f['data']) for f in prepared)

@@ -152,15 +152,14 @@ def list_drafts(client, page_token: str = '') -> dict:
                 errors.append(exception)
         else:
             messages[request_id] = result
-    batch = client.service.new_batch_http_request(callback=received)
-    for item in items:
-        batch.add(client.service.users().messages().get(
+    from app.gmail_batch import read_many
+    def request(item):
+        return client.service.users().messages().get(
             userId='me', id=item['message']['id'], format='metadata',
             metadataHeaders=['To', 'Cc', 'Subject', 'Date', 'X-Ikarao-Draft-Source'],
             fields='id,threadId,snippet,labelIds,payload(headers)',
-        ), request_id=item['id'])
-    if items:
-        batch.execute()
+        )
+    read_many(client,items,request,received)
     if errors:
         raise errors[0]
     rows = []
@@ -508,13 +507,12 @@ def search_threads(client, query: str = '', page_token: str = '') -> dict:
                 errors.append(exception)
         else:
             results[request_id] = result
-    batch = client.service.new_batch_http_request(callback=received)
-    for item in response.get('threads', []):
-        batch.add(client.service.users().threads().get(
+    from app.gmail_batch import read_many
+    def request(item):
+        return client.service.users().threads().get(
             userId='me', id=item['id'], format='metadata', metadataHeaders=['From', 'Subject', 'Date'],
-            fields='id,snippet,messages(id,labelIds,payload(headers))'), request_id=item['id'])
-    if response.get('threads'):
-        batch.execute()
+            fields='id,snippet,messages(id,labelIds,payload(headers))')
+    read_many(client,response.get('threads', []),request,received)
     if errors:
         raise errors[0]
     rows = []

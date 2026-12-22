@@ -156,6 +156,20 @@ def verify_leases():
             raise HTTPException(409,detail='操作租约已失效，请刷新后重试。')
 
 
+async def _finish_locked_call(call):
+    cancelled = None
+    while not call.done():
+        try:
+            await asyncio.shield(call)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is not None:
+        with contextlib.suppress(Exception):
+            call.result()
+        raise cancelled
+    return call.result()
+
+
 @contextlib.asynccontextmanager
 async def resource_lease(keys,*,wait_seconds=10,ttl=180):
     ops,owner=get_mailbox_operations(),uuid.uuid4().hex
@@ -207,21 +221,50 @@ async def generation_slot(kind,target):
                 followup.reset(token)
 
 
+from app import gmail_scheduler
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+_gmail_workers = ThreadPoolExecutor(max_workers=12,thread_name_prefix='gmail-http')
+
+
+@contextlib.asynccontextmanager
+async def _transport_slot(lane):
+    lock = transport_lock(lane)
+    limit = gmail_scheduler.deadline.get()
+    if limit is None:
+        await lock.acquire()
+    else:
+        try:
+            await asyncio.wait_for(lock.acquire(),timeout=max(0,limit-time.monotonic()))
+        except asyncio.TimeoutError:
+            raise gmail_scheduler.WindowEnded('sync_time_budget') from None
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 async def gmail_call(method: str, *args, **kwargs):
     # The discovery client/httplib2 connection is not thread-safe. Serialize it and
     # finish an in-flight write before releasing the worker lease on shutdown.
     mirror=method in {'archive_sync_page','archive_history_changes','archive_retry_one','archive_profile'}
     lane='mirror' if mirror else 'document' if method=='prepare_document_files' else 'interactive'
-    async with transport_lock(lane):
+    priority='auto_scan' if lane=='interactive' and (stability.background.get() or gmail_scheduler.lane.get()=='auto_scan') else lane
+    # Background scans have their own read transport. Keep existing write serialization.
+    read_lane='auto_scan' if priority=='auto_scan' and method in ('get_profile','list_candidate_page','fetch_thread_context') else lane
+    async with _transport_slot(read_lane):
         if method in {'create_thread_draft_and_label','label_thread_for_review','update_review_draft','send_review_snapshot',
                       'prepare_manual_supplement','prepare_manual_reply','create_workbench_mail'}:
             await asyncio.to_thread(verify_leases)
         def invoke():
+            gmail_quota.call_attempt.set(object())
+            gmail_scheduler.operation.set(method)
+            gmail_scheduler.lane.set(priority)
             mailboxes.recheck()
             gmail_quota.check(method)
             client=get_gmail_client()
-            if mirror and isinstance(client,GmailServiceClient) and '_sync_credentials' in vars(client):
-                client=client.sync_reader()
+            if isinstance(client,GmailServiceClient) and '_worker_clients' in vars(client):
+                client=client.worker_client(read_lane)
             fn=getattr(client,'get_profile' if method=='archive_profile' else method)
             if method=='send_review_snapshot':
                 from app.review_mail import send_boundary
@@ -240,18 +283,31 @@ async def gmail_call(method: str, *args, **kwargs):
                 if gmail_quota.record(exc, method):
                     raise
                 if getattr(getattr(exc,'resp',None),'status',None)==401 or (type(exc).__name__=='RefreshError' and 'invalid_grant' in str(exc)):
+                    from app.review_routes import expire_reader_identities
+                    expire_reader_identities()
                     revoked = type(exc).__name__=='RefreshError'
                     mailboxes.invalidate('revoked' if revoked else 'temporary')
                     detail = '邮箱授权已失效，请管理员重新授权。' if revoked else '暂时无法核实邮箱授权，请管理员重新检测原邮箱。'
                     raise HTTPException(503,detail=detail,headers={'X-Mailbox-State':'unavailable'}) from None
                 raise
-        call = asyncio.create_task(asyncio.to_thread(invoke))
+        loop = asyncio.get_running_loop()
+        pending = _gmail_workers.submit(copy_context().run, invoke)
+        call = asyncio.wrap_future(pending)
+        deadline = gmail_scheduler.deadline.get()
+        timer = None
+        if deadline is not None:
+            # cancel() only removes queued work. A started request retains its transport
+            # lock and the heartbeat until it returns or its HTTP timeout expires.
+            timer = loop.call_later(max(0, deadline - time.monotonic()), pending.cancel)
         try:
-            return await asyncio.shield(call)
+            return await _finish_locked_call(call)
         except asyncio.CancelledError:
-            with contextlib.suppress(Exception):
-                await call
+            if pending.cancelled() and not asyncio.current_task().cancelling():
+                raise gmail_scheduler.WindowEnded('sync_time_budget') from None
             raise
+        finally:
+            if timer is not None:
+                timer.cancel()
 
 
 async def require_secret(x_cron_secret: str | None = Header(default=None)) -> None:
@@ -278,7 +334,11 @@ def require_manual_generate() -> None:
         raise HTTPException(403, detail={"code": "manual_generate_disabled", "message": "当前实例未启用手动起草。"})
 
 
-async def verify_mailbox(background=False) -> dict:
+async def verify_mailbox(background=False, *, identity_only=False) -> dict:
+    if identity_only:
+        import sys
+        from app.review_routes import reader_identity
+        return await reader_identity(sys.modules[__name__])
     profile = await gmail_call("archive_profile" if background else "get_profile")
     if str(profile.get("emailAddress", "")).lower() != get_settings().support_email:
         await asyncio.to_thread(mailboxes.invalidate,"mismatch")
@@ -446,7 +506,10 @@ async def scan_unprocessed_inbox(payload: dict | None = None) -> dict:
     if automatic and not automatic_scan_active(payload):
         return {"scanned": 0, "failed": 0, "succeeded": 0, "skipped": 0,
                 "reason": "automatic_scan_paused", "results": []}
-    await verify_mailbox()
+    if automatic and await asyncio.to_thread(scan_should_yield):
+        return dict(scanned=0,failed=0,succeeded=0,skipped=0,results=[],reason='sync_catching_up',
+                    next_page_token=payload.get('page_token',''))
+    await verify_mailbox(identity_only=True)
     thread_ids = payload.get("thread_ids")
     next_page = ""
     if thread_ids is None:
@@ -555,6 +618,12 @@ async def execute_job(job: dict) -> dict:
         return {'failed':0,'succeeded':0,'skipped':1,'results':[]}
     if job["type"] == "notification":
         return await process_notification(job["payload"])
+    if job["type"]=="auto_scan":
+        token=gmail_scheduler.lane.set('auto_scan')
+        try:
+            return await scan_unprocessed_inbox(job["payload"])
+        finally:
+            gmail_scheduler.lane.reset(token)
     return await scan_unprocessed_inbox(job["payload"])
 
 
@@ -679,6 +748,18 @@ async def worker_loop():
             idle_delay = min(30, idle_delay * 2)
 
 
+def scan_should_yield():
+    gate=gmail_quota.gate_status()
+    if gate['delay']:
+        return True
+    if os.getenv('MAIL_SYNC_ENABLED','').lower()!='true' or get_settings().state_backend!='sqlite':
+        return False
+    from app import mail_sync
+    state=mail_sync.store().state()
+    return bool(gate['factor']<1 or state.get('token') or state.get('recovery_required') or state.get('error')
+                or (state.get('initial_history') and state.get('phase')=='recent'))
+
+
 async def automatic_scan_tick() -> dict | None:
     s = get_settings()
     if not s.worker_enabled:
@@ -689,7 +770,7 @@ async def automatic_scan_tick() -> dict | None:
     preview = await asyncio.to_thread(ops.auto_scan, s.support_email)
     if not preview.get("enabled") or time.time() < (preview.get("next_run_at") or 0):
         return None
-    if await asyncio.to_thread(gmail_quota.remaining):
+    if await asyncio.to_thread(scan_should_yield):
         return None
     owner = uuid.uuid4().hex
     if not await asyncio.to_thread(ops.acquire, "auto-scan-scheduler:" + s.support_email, owner, 30):
@@ -976,6 +1057,9 @@ async def connections_check(payload: CheckRequest = Body(default=CheckRequest())
     import time
     result = {}
     for target in dict.fromkeys(payload.targets):
+        if target=='gmail':
+            from app.review_routes import expire_reader_identities
+            expire_reader_identities()
         check = await check_connection(get_settings(), target, gmail_call)
         check["checked_at"] = int(time.time())
         _last_checks[target] = check
