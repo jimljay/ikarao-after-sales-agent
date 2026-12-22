@@ -431,6 +431,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 .rail .channel-nav[aria-expanded]>svg:first-child{width:16px;flex:none}
 .workspace.social-open :is(#board,#health-strip,#toggle-list,#new-mail,#refresh,#auto-status,.top .mailbox){display:none!important}
 #social-view{flex:1;min-height:0;display:grid;grid-template-columns:minmax(185px,25%) minmax(220px,1fr) minmax(230px,33%);background:white;border-top:1px solid var(--line);overflow:hidden}
+.ig-media-card{display:grid;gap:5px;margin-top:5px}.ig-media-open{justify-self:start;display:grid;gap:4px;padding:4px;border:1px solid var(--line);border-radius:6px;background:white;cursor:pointer}.ig-media-open :is(img,video){max-width:min(190px,100%);height:100px;object-fit:contain}.ig-limited a{display:block}#ig-media-dialog{width:min(800px,92vw);max-height:90vh;border:1px solid var(--line);border-radius:10px}#ig-media-body :is(img,video){display:block;max-width:100%;max-height:72vh;margin:12px auto;object-fit:contain}
 #social-view>section{min-width:0;min-height:0;display:flex;flex-direction:column}
 #social-view>section+section{border-left:1px solid var(--line)}
 .social-head{display:flex;align-items:center;gap:8px;padding:13px 15px;border-bottom:1px solid var(--line);min-height:46px}.social-head h2{margin:0;font-size:15px}.social-head button{margin-left:auto}
@@ -600,6 +601,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 <div class="learning-layout"><aside><button type="button" class="button primary" id="new-learning">手动新增案例</button><label>查找案例<input id="learning-search" maxlength="200" placeholder="标题、问题或标签"></label><button type="button" class="button" id="search-learning">查找</button><p class="muted" id="learning-usage"></p><div id="learning-list"></div><button type="button" class="button hidden" id="more-learning">下一页</button></aside>
 <form id="learning-form"><p class="muted" id="learning-edit-title">新增案例</p><label>案例标题<input id="case-title" required maxlength="160" placeholder="例如：Shell S2 麦克风无法充电"></label><div class="learning-pair"><label>适用产品<input id="case-product" maxlength="100" placeholder="例如：Shell S2；通用则留空"></label><label>检索标签<input id="case-tags" maxlength="250" placeholder="可填中英文关键词，便于匹配"></label></div><label>客户问题（整理成可复用描述）<textarea id="case-problem" required maxlength="2000" rows="3"></textarea></label><label>确认正确的回复（去除历史引用和客户信息）<textarea id="case-answer" required maxlength="4000" rows="7"></textarea></label><label>适用条件与限制<textarea id="case-conditions" required maxlength="1000" rows="2" placeholder="适用情形、已完成的检查，以及哪些情况不能照用"></textarea></label><label>为什么这样回复／修改原因<textarea id="case-rationale" maxlength="1000" rows="2" placeholder="例如：先确认故障表现，不在核实前承诺更换"></textarea></label><label class="check"><input id="case-active" type="checkbox" checked>启用此案例，供后续起草参考</label><label class="check"><input id="case-confirmed" type="checkbox" required>我已核对回复正确、适用条件明确，并已移除客户隐私。</label><p id="learning-error" role="alert"></p><div class="learning-actions"><button type="button" class="button" id="close-learning">关闭</button><button type="submit" class="button primary" id="save-learning">确认保存案例</button></div></form></div></dialog>
 <dialog id="attachment-dialog" aria-label="附件预览"><div class="file-bar"><strong id="attachment-name"></strong><a class="button" id="attachment-download" download>下载</a><button class="button" id="attachment-close">关闭</button></div><div id="attachment-pager" class="hidden"><button class="button" id="attachment-prev">上一页</button><span id="attachment-page"></span><button class="button" id="attachment-next">下一页</button></div><button type="button" id="attachment-play" class="button hidden">播放视频</button><video id="attachment-video" class="hidden" controls preload="none" playsinline></video><img id="attachment-image" alt="邮件附件预览"><pre id="attachment-text" class="file-text hidden"></pre></dialog>
+<dialog id="ig-media-dialog" aria-label="Instagram 附件预览"><div class="file-bar"><strong>Instagram 附件</strong><button type="button" class="button" id="ig-media-close">关闭</button></div><div id="ig-media-body"></div></dialog>
 <dialog id="opening-conflict" class="feature-dialog" aria-labelledby="opening-conflict-title"><h2 id="opening-conflict-title">这封邮件已有草稿</h2><p>选择要继续编辑的正文。</p><div class="draft-pair"><section><h3>当前编辑</h3><pre id="opening-edited" translate="no"></pre></section><section><h3>已有草稿</h3><pre id="opening-saved" translate="no"></pre></section></div><div class="feature-actions"><button class="button" id="opening-cancel">取消</button><button class="button" id="opening-use-saved">使用已有草稿</button><button class="button primary" id="opening-use-edited">保留当前编辑</button></div></dialog>
 <dialog id="profile-dialog" class="info-dialog personal-card" aria-labelledby="profile-page-title">
 <div class="file-bar"><button type="button" id="profile-back" class="panel-icon hidden" aria-label="返回我的账号" title="返回我的账号"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.5 5.5-6.5 6.5 6.5 6.5M4.5 12H20"/></svg></button><span id="profile-page-title">我的账号</span><button type="button" id="profile-close" class="panel-icon " aria-label="关闭并返回工作台" title="关闭并返回工作台"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 6.5 11 11m0-11-11 11"/></svg></button></div>
@@ -1465,6 +1467,7 @@ for(const group of ['mail','facebook','instagram']){
   toggle.onclick=()=>{folders.hidden=!folders.hidden;toggle.setAttribute('aria-expanded',String(!folders.hidden))};
 }
 async function changeTab(value){if(busy||navigating)return;navigating=true;const safe=await cleanToLeave();navigating=false;if(!safe)return;
+  if(!value.startsWith('instagram-'))stopIgMedia();
   document.querySelector('.workspace').classList.toggle('phone-open',value==='calls');
   document.querySelector('.workspace').classList.toggle('social-open',socialTab(value));
   $('social-view').hidden=!socialTab(value);
@@ -2292,6 +2295,7 @@ function updateSocialControls(){
   $('social-draft-state').textContent=!t?'':posting?'正在发送…':record.attempt?'发送结果待核实，请核对原渠道记录。':stale?'会话需要重新核对，草稿已保留。':!configured?'原渠道暂不可回复':record.text?'草稿已保存在本机':'';
 }
 function clearSocialThread(){
+  stopIgMedia();
   ++socialThreadVersion;socialSeen='';socialCurrent='';socialThread=null;socialMessages=[];socialCanPage=false;
   $('social-editor').value='';$('social-sender').textContent='';$('social-recipient').textContent='';
   $('social-messages').replaceChildren();updateSocialControls();
@@ -2307,14 +2311,83 @@ function socialContactLabel(thread){
 function paintSocialRows(){
   $('social-rows').innerHTML=socialRows.map(t=>'<button class="social-row '+(t.id===socialThread?.id?'active':'')+'" data-social-id="'+esc(t.id)+'"><time>'+esc(socialClock(t.last_timestamp_ms))+'</time><strong>'+esc(socialContactLabel(t))+'</strong><span class="excerpt">'+esc(t.last_message||'消息记录')+'</span><small>'+socialNames[t.channel]+'</small></button>').join('');
 }
+let igMediaObserver=null, igMediaQueue=Promise.resolve();
+function stopIgMedia(){
+  igMediaObserver?.disconnect();igMediaObserver=null;
+  if($('ig-media-dialog').open)$('ig-media-dialog').close();
+  $('ig-media-body').replaceChildren();
+}
+$('ig-media-close').onclick=()=>$('ig-media-dialog').close();
+$('ig-media-dialog').addEventListener('close',()=>{if(!$('ig-media-dialog').open)$('ig-media-body').replaceChildren()});
+function igMediaMarkup(m,thread){
+  if(thread.channel!=='instagram')return '';
+  if(m.limited_media)return '<div class="ig-limited"><small>限时内容，请前往 Instagram 手机端查看</small>'+
+    '<a href="https://www.instagram.com/direct/inbox/" target="_blank" rel="noopener noreferrer">打开 Instagram 收件箱</a><small>联系人：'+esc(socialContactLabel(thread))+'</small></div>';
+  return /^[a-f0-9]{64}$/.test(m.media_ref||'')?'<div class="ig-media-card" data-media-ref="'+m.media_ref+'">正在读取附件预览…</div>':'';
+}
+async function loadIgMediaCard(card,thread,version){
+  const live=()=>card.isConnected&&socialLive(version)&&socialThread?.id===thread.id&&!$('social-view').hidden;
+  if(!live())return;
+  const path=socialPath(thread.id)+'/media/'+card.dataset.mediaRef;
+  try{
+    const manifest=await socialApi(path);
+    if(!live())return;
+    if(!Array.isArray(manifest.items)||!manifest.items.length||!/^[a-f0-9]{64}$/.test(manifest.viewer))throw Error();
+    const fragment=document.createDocumentFragment();
+    for(const item of manifest.items){
+      if(!['image','video'].includes(item.kind)||!/^[a-f0-9]{64}$/.test(item.ref))throw Error();
+      const base=path+'/'+item.ref+'/',viewer='?viewer='+manifest.viewer;
+      const button=document.createElement('button'),video=item.kind==='video';
+      button.type='button';button.className='ig-media-open';
+      if(video){
+        const frame=document.createElement('video');
+        frame.preload='metadata';frame.muted=true;frame.playsInline=true;frame.setAttribute('aria-hidden','true');
+        frame.onerror=()=>frame.remove();frame.src=base+'full'+viewer+'#t=0.001';button.append(frame);
+      }else if(item.thumbnail){
+        const thumb=document.createElement('img');thumb.alt='';thumb.onerror=()=>thumb.remove();
+        thumb.src=base+'thumbnail'+viewer;button.append(thumb);
+      }
+      button.append(video?'播放视频':'查看大图');
+      button.onclick=()=>{
+        if(!live())return;
+        const body=$('ig-media-body'),media=document.createElement(video?'video':'img');
+        if(video){media.controls=true;media.playsInline=true;}else media.alt='Instagram 图片附件';
+        media.onerror=()=>{if(media.isConnected)body.textContent='Instagram 暂未提供可预览的媒体，或地址已失效。'};
+        body.replaceChildren(media);$('ig-media-dialog').showModal();media.src=base+'full'+viewer;
+        if(video)media.play().catch(()=>{});
+      };
+      fragment.append(button);
+    }
+    card.replaceChildren(fragment);
+  }catch{
+    if(!live())return;
+    const retry=document.createElement('button');retry.type='button';retry.className='button subtle';retry.textContent='重试';
+    retry.onclick=()=>{card.textContent='正在读取附件预览…';void loadIgMediaCard(card,thread,version)};
+    card.replaceChildren('暂时无法取得附件预览。',retry);
+  }
+}
+function observeIgMedia(node){
+  igMediaObserver?.disconnect();igMediaObserver=null;
+  const cards=node.querySelectorAll('.ig-media-card');
+  if(!cards.length)return;
+  const thread=socialThread,version=socialThreadVersion;
+  igMediaObserver=new IntersectionObserver((entries,observer)=>{
+    for(const entry of entries)if(entry.isIntersecting){
+      observer.unobserve(entry.target);
+      igMediaQueue=igMediaQueue.then(()=>loadIgMediaCard(entry.target,thread,version)).catch(()=>{});
+    }
+  },{root:node});
+  cards.forEach(card=>igMediaObserver.observe(card));
+}
 function paintSocialMessages(){
   const node=$('social-messages');
   node.innerHTML=(socialCanPage?'<button class="button subtle" id="social-earlier">查看更早消息</button>':'')+socialMessages.map(m=>{
     const out=m.direction==='outbound',types=Array.isArray(m.attachment_types)?m.attachment_types:[];
     return '<article class="social-message'+(out?' out':'')+'"><small>'+esc(out?'品牌回复':socialContactLabel(socialThread))+'　'+esc(socialClock(m.timestamp_ms))+'</small>'+
-      (m.text?'<p>'+esc(m.text)+'</p>':'')+(m.content_label?'<small>'+esc(m.content_label)+'</small>':types.length?'<small>附件 · '+esc(types.join('、'))+'</small>':!m.text?'<small>此条记录没有可显示的正文</small>':'')+'</article>';
+      (m.text?'<p>'+esc(m.text)+'</p>':'')+(m.limited_media?'':m.content_label?'<small>'+esc(m.content_label)+'</small>':types.length?'<small>附件 · '+esc(types.join('、'))+'</small>':!m.text?'<small>此条记录没有可显示的正文</small>':'')+igMediaMarkup(m,socialThread)+'</article>';
   }).join('');
   if(!socialMessages.length)node.textContent='此会话暂无已收录的消息';
+  observeIgMedia(node);
   if(socialCanPage)$('social-earlier').onclick=loadEarlierSocial;
 }
 async function loadEarlierSocial(){
