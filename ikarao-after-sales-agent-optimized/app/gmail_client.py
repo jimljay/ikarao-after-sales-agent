@@ -251,6 +251,11 @@ class GmailServiceClient:
             }
             is_latest = idx == len(messages) - 1
             body_text, msg_files = self._parse_parts(msg["id"], msg.get("payload", {}), collect_media=False)
+            if is_latest:
+                from app.away_receipt import receipt
+                from app.review_attachments import file_parts
+                if receipt({'subject':msg_headers.get('subject'), 'body':body_text}) and not file_parts(msg.get('payload',{})):
+                    return {'skip':True, 'reason':'away_receipt', 'latest_message_id':msg['id']}
             from app.email_parser import customer_evidence_body
             cleaned_body = customer_evidence_body(body_text)
 

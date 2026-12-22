@@ -40,7 +40,7 @@ def dispatch(ops, state):
         summary=json.loads(raw or '{}')
         if (state.get('enabled') and reply_state=='pending' and summary.get('latest_customer_message_id')==message
                 and int(summary.get('latest_customer_ms') or 0)>cutoff
-                and not summary.get('has_agent_draft')):
+                and not summary.get('has_agent_draft') and summary.get('priority_code')!='away_receipt'):
             payload=dict(thread_id=thread,message_id=message,mailbox=archive.mailbox,mailbox_revision=mailboxes.version(),
                          auto_generation=state['generation'],received_after_ms=state['received_after_ms'],
                          reply_language=batch_reply_choice(state),thread_versions={thread:summary.get('gmail_history_id')})

@@ -60,6 +60,17 @@ def parse_raw(client,raw):
         turn['profile_eligible']=not should_skip_message(headers,client.support_email)[0] and not bool(set(msg.get('labelIds',[]))&{'DRAFT','SPAM','TRASH','SENT'})
     view.update(thread_id=raw['id'],subject=(view['turns'][-1].get('subject') or '') if view['turns'] else '')
     summary=classify_thread(raw,client.support_email)
+    from app.away_receipt import receipt
+    turns=view['turns']
+    if turns and receipt(turns[-1]) and len(turns)>1:
+        # Preserve the unanswered customer's actual message ID, clock and draft.
+        receipt_ids={t['id'] for t in turns if receipt(t)}
+        previous=classify_thread({**raw,'messages':[m for m in raw['messages'] if m['id'] not in receipt_ids]},client.support_email)
+        if previous and previous['reply_state']=='pending':
+            summary=previous
+            for turn in turns:
+                if turn['id'] in receipt_ids:
+                    turn['profile_eligible']=False
     if not summary:
         latest=next((m for m in reversed(raw.get('messages',[])) if 'DRAFT' not in m.get('labelIds',[])),{})
         headers={h['name'].lower():h['value'] for h in latest.get('payload',{}).get('headers',[])}
