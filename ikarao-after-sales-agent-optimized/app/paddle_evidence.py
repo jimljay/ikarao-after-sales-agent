@@ -1,5 +1,7 @@
 """Bounded offline text/layout passes. Only typed, corroborated clues enter the normal projection."""
 import json
+import math
+from statistics import median
 import os
 from pathlib import Path
 import re
@@ -64,6 +66,59 @@ def identifiers(rows):
     return output, blocked
 
 
+_SERIAL_CELL = re.compile(r'(?:serial\s*(?:number|no\.?)|s\s*/?\s*n|序列[号號])\s*[:：#]?', re.I)
+
+
+def _cell(poly):
+    # Paddle quadrilaterals run clockwise from the upper left.
+    if len(poly) != 4 or any(len(point) != 2 for point in poly):
+        return None
+    (x0,y0), (x1,y1), (x2,y2), (x3,y3) = poly
+    width = (x1+x2-x0-x3)/2
+    height = (y2+y3-y0-y1)/2
+    if width <= 0 or height <= 0 or not all(math.isfinite(n) for point in poly for n in point):
+        return None
+    return ((x0+x1+x2+x3)/4, (y0+y1+y2+y3)/4, width, height, (y1+y2-y0-y3)/(2*width))
+
+
+def _paired_serial_rows(rows, polygons):
+    """Match a standalone SN label to its physical cell; None uses legacy text-only parsing."""
+    if len(polygons) != len(rows):
+        return None
+    cells = [_cell(poly) for poly in polygons]
+    if any(cell is None for cell in cells):
+        return None
+    # Estimate the page tilt from text baselines, not the order of detection.
+    slopes = [cell[4] for cell in cells if cell[2] >= 2*cell[3]]
+    slope = median(slopes) if slopes else 0
+    paired = []
+    labels = 0
+    for i, (label, _) in enumerate(rows):
+        if not _SERIAL_CELL.fullmatch(label.strip()):
+            continue
+        labels += 1
+        x, y, width, height, _ = cells[i]
+        right = [(j, cell) for j, cell in enumerate(cells)
+                 if cell[0]-cell[2]/2 > x+width/2]
+        aligned = [j for j, (cx, cy, _, ch, _) in right
+                   if abs((cy-y) - slope*(cx-x)) <= 0.55*min(height, ch)]
+        if not aligned and not right:
+            # A printed sticker may put the value directly below its label.
+            aligned = [j for j, (cx, cy, cw, ch, _) in enumerate(cells)
+                       if 0.65*height < cy-y <= 2.3*max(height, ch)
+                       and abs((cx-cw/2)-(x-width/2)) <= height]
+        # No choice by content if two cells share the row or an intervening label exists.
+        if len(aligned) == 1:
+            value, score = rows[aligned[0]]
+            paired.append(('SN: ' + value.strip(), score))
+    if labels > 1 and (len(paired) != labels or any(
+            not any(value for _, value in sn_device.image_serial_readings(sn_device.normalize_label(text)))
+            for text, _ in paired)):
+        # Several printed devices but not every serial cell could be bound.
+        return []
+    return paired if labels else None
+
+
 def combine(data, reading):
     from app import image_evidence
     passes = {}
@@ -73,6 +128,7 @@ def combine(data, reading):
     statuses = {}
     blocked = False
     pair = None
+    spatial = None
     if os.getenv('PADDLE_LOCAL_PAIR') == '1':
         try:
             pair = infer(data, 'pair')
@@ -83,7 +139,23 @@ def combine(data, reading):
     for branch in ('text', 'layout'):
         try:
             rows = infer(data, branch) if pair is None else pair[branch]
+            if branch == 'text' and isinstance(rows, dict):
+                polygons = rows.get('polygons', [])
+                rows = rows['rows']
+                spatial = _paired_serial_rows(rows, polygons)
             passes[branch], sensitive = identifiers(rows)
+            serial_input = '\n'.join(text for text, _ in rows)
+            if spatial is not None:
+                # Only override cross-line SN associations. Non-SN fields retain their own rules.
+                passes[branch] = {k: v for k, v in passes[branch].items() if k[0] != 'serial_number'}
+                inline = [(line, score) for value, score in rows for line in value.splitlines()]
+                serial_input = ''
+                for line, score in inline + (spatial if branch == 'text' else []):
+                    for raw, value in sn_device.image_serial_readings(sn_device.normalize_label(line.strip())):
+                        if value:
+                            passes[branch][('serial_number', value)] = score or 0
+                        if raw != value:
+                            original_tokens.append(raw)
             if branch == 'text':
                 previous_label = ''
                 for label, grade in rows:
@@ -96,7 +168,7 @@ def combine(data, reading):
                         name = match[1].casefold()
                         printed_models[name] = max(printed_models.get(name, 0), grade)
             original_tokens.extend(raw for raw, value in sn_device.image_serial_readings(
-                '\n'.join(text for text, _ in rows)) if raw != value)
+                serial_input) if raw != value)
             blocked |= sensitive
             statuses[branch] = 'read' if rows else 'empty'
         except (OSError, ValueError, KeyError, TypeError, AttributeError, TimeoutError):

@@ -18,7 +18,12 @@ def run(pixels, root, branch):
                   text_recognition_model_dir=str(root / rec))
     if branch == 'text':
         item = next(iter(PaddleOCR(**common).predict(pixels)))
-        return [[line, float(score)] for line, score in zip(item['rec_texts'], item['rec_scores'])][:500]
+        rows = [[line, float(score)] for line, score in zip(item['rec_texts'], item['rec_scores'])][:500]
+        polygons = item.get('rec_polys')
+        if polygons is None or len(polygons) < len(rows):
+            return rows
+        return {'rows': rows, 'polygons': [poly.tolist() if hasattr(poly, 'tolist') else poly
+                                          for poly in polygons[:len(rows)]]}
     parser = PPStructureV3(**common, layout_detection_model_name=layout,
                            layout_detection_model_dir=str(root / layout),
                            use_table_recognition=False, use_formula_recognition=False,
