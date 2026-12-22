@@ -106,9 +106,12 @@ class Backend(unittest.TestCase):
         os.environ['MAIL_ARCHIVE_OLDER']='true'
         a.update_state(older_token='expired')
         self.tick()
-        self.assertEqual((a.state()['phase'],a.state()['history_id'],a.state()['older_token']),('incremental','112',''))
-        self.tick()
-        self.gmail.archive_sync_page.assert_called_once()
+        self.gmail.archive_history_changes.assert_not_called()
+        with patch('time.time',return_value=a.state()['next_sync']+1):
+            self.tick()
+            self.assertEqual((a.state()['phase'],a.state()['history_id'],a.state()['older_token']),('incremental','112',''))
+            self.tick()
+            self.gmail.archive_sync_page.assert_called_once()
         self.assertTrue(a.state()['older_error'])
 
     def test_stale_owner_cannot_commit(self):

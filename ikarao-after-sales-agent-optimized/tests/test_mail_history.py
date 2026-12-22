@@ -289,6 +289,57 @@ class TestCustomerArchiveFallback(TestHistoryAPI):
         with patch.dict('os.environ',{'ARCHIVE_STORAGE_CONFIRMED':''}):
             self.assertFalse(store().status()['cloud_verified'])
 
+    def test_sync_stops_after_three_retries_and_resumes_only_on_request(self):
+        from app.review_routes import _workbench_health
+        clock_start = time.time()
+        self.gmail.archive_sync_page = MagicMock(side_effect=TimeoutError('private detail'))
+        with patch('time.time', return_value=clock_start) as clock, self.assertLogs('ikarao.mail_sync') as logs:
+            for invocation, wait in enumerate([60, 120, 240, 0], start=1):
+                asyncio.run(tick())
+                state = store().state()
+                self.assertEqual(self.gmail.archive_sync_page.call_count, invocation)
+                self.assertEqual(state['sync_paused'], invocation == 4)
+                self.assertEqual(state['next_sync'] - clock.return_value, wait)
+                if wait:
+                    clock.return_value += wait - 1
+                    asyncio.run(tick())
+                    self.assertEqual(self.gmail.archive_sync_page.call_count, invocation)
+                    clock.return_value += 1
+            clock.return_value += 86400
+            asyncio.run(tick())
+            self.assertEqual(self.gmail.archive_sync_page.call_count, 4)
+            self.assertEqual(_workbench_health(main.get_settings())['sync_error'], 'retries_exhausted')
+            self.gmail.archive_sync_page.side_effect = None
+            self.gmail.archive_sync_page.return_value = {'next_page_token':'', 'count':0}
+            asyncio.run(tick(force=True))
+            self.assertFalse(store().state()['sync_paused'])
+            self.assertEqual(store().state()['failure_count'], 0)
+        self.assertEqual(len(logs.output), 4)
+        self.assertNotIn('private detail', ''.join(logs.output))
+
+    def test_long_provider_cooldown_remains_the_base_for_subsequent_retries(self):
+        from app.mail_sync import recovery
+        for phase, key in [('incremental', 'sync_retry_delay'), ('older', 'older_retry_delay')]:
+            state = {}
+            for wait, expected in [(300, 300), (0, 600), (0, 1200), (0, 0)]:
+                state.update(recovery(state, phase, TimeoutError(), wait))
+                self.assertEqual(state[key], expected)
+
+    def test_older_pause_does_not_block_new_mail(self):
+        from app.mail_sync import recovery
+        archive = store()
+        state = {}
+        for attempt in range(4):
+            state.update(recovery(state, 'older', TimeoutError()))
+        self.assertTrue(state['older_paused'])
+        archive.update_state(**state, phase='incremental', history_id='100')
+        self.gmail.archive_sync_page = MagicMock()
+        with patch.dict('os.environ', {'MAIL_ARCHIVE_OLDER':'true'}):
+            asyncio.run(tick())
+        self.gmail.archive_sync_page.assert_not_called()
+        self.assertTrue(archive.state()['last_success'])
+        self.assertTrue(archive.state()['older_paused'])
+
     def test_gmail_rate_limit_backs_off_without_advancing_page(self):
         class QuotaError(Exception):
             resp=type('Reply',(),{'status':403})()
@@ -305,6 +356,7 @@ class TestCustomerArchiveFallback(TestHistoryAPI):
             self.assertGreaterEqual(second['next_sync'],time.time()+119)
 
 class TestSmallGmailBatches(unittest.TestCase):
+    @patch.dict('os.environ', {'MAIL_SYNC_BATCH_SIZE': '5'})
     def test_batch_concurrency_is_bounded(self):
         from app.gmail_batch import read_many
         client=MagicMock();sizes=[]

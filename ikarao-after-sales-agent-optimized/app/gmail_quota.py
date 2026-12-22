@@ -7,7 +7,10 @@ import random
 import re
 import time
 import threading
+import uuid
 from collections import Counter
+from contextvars import ContextVar
+from contextlib import contextmanager
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from types import SimpleNamespace
@@ -42,10 +45,16 @@ def count_response(method_id, status):
                      mailbox,method,code,count,elapsed)
 
 
-def counted_request(*args,**kwargs):
+def counted_request(*args,quota_keys=None,**kwargs):
     from googleapiclient.http import HttpRequest
     request = HttpRequest(*args,**kwargs)
     method_id = request.methodId
+    from app import gmail_scheduler
+    execute = request.execute
+    def admitted_execute(*args, **kwargs):
+        with identity(quota_keys or _bound_keys.get()), gmail_scheduler.dispatch([method_id]):
+            return execute(*args, **kwargs)
+    request.execute = admitted_execute
     request.add_response_callback(lambda response:count_response(method_id,response.status))
     return request
 
@@ -73,18 +82,16 @@ def retry_after(exc):
     if isinstance(exc, CoolingDown):
         return exc.seconds
     delay = _header_delay(exc)
-    if delay is not None:
-        return delay
     # Gmail can give a precise UTC retry time in the JSON error message.
     try:
         message = json.loads(exc.content)['error']['message']
         match = re.search(r'\bretry after\s+(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)', message, re.I)
         if match:
             deadline = datetime.fromisoformat(match[1].upper().replace('Z','+00:00'))
-            return max(0, math.ceil(deadline.timestamp() - time.time()))
+            return max(delay or 0, math.ceil(deadline.timestamp() - time.time()))
     except (AttributeError, ValueError, TypeError, KeyError, OverflowError):
         pass
-    return 0
+    return delay or 0
 
 
 def error_details(exc):
@@ -116,20 +123,105 @@ def scope(exc):
     return 'user' if hint == 'unspecified' else hint
 
 
-def _keys(settings):
-    project = settings.gmail_client_id.partition('-')[0]
+call_attempt = ContextVar('gmail_call_attempt', default=None)
+_bound_keys=ContextVar('gmail_quota_keys',default=None)
+
+
+def identity_keys(client_id, support_email):
+    project = client_id.partition('-')[0]
     def key(value):
         return 'gmail-cooldown:' + hashlib.sha256(value.encode()).hexdigest()
-    user = project + '\0' + settings.support_email.lower()
+    user = project + '\0' + support_email.strip().lower()
     return {'project':key(project), 'user':key(user), 'send':key(user+'\0send')}
 
 
-def remaining(operation=None):
+def _keys(settings):
+    return _bound_keys.get() or identity_keys(settings.gmail_client_id,settings.support_email)
+
+
+@contextmanager
+def identity(keys):
+    token=_bound_keys.set(keys)
+    try:
+        yield
+    finally:
+        _bound_keys.reset(token)
+
+
+class SingleProbeRequired(Exception):
+    """The batch executor must subdivide before touching the transport."""
+
+
+def gate_keys(operation=None):
     from app import main
-    ops = main.base_operations()
-    deadlines = [(ops.get(key) or {}).get('until', 0) for scope,key in _keys(main.get_settings()).items()
-                 if scope != 'send' or operation == 'send_review_snapshot']
-    return max(0, math.ceil(max(deadlines) - time.time()))
+    keys=_keys(main.get_settings())
+    return [v for k,v in keys.items() if k!='send' or operation=='send_review_snapshot']
+
+
+def _factor(row,now):
+    start=row.get('ramp_start',0)
+    if start:
+        return min(1.,row.get('factor',.25)+.10*int(max(0.,now-start)//300))
+    return row.get('factor',.25) if row.get('until') else 1.
+
+
+def gate_status(operation=None):
+    from app import main
+    ops=main.base_operations()
+    rows=[ops.get(k) or {} for k in gate_keys(operation)]
+    now=time.time()
+    end=max(max(r.get('until',0),r.get('probe_until',0)) for r in rows)
+    return dict(project_factor=_factor(rows[0],now),user_factor=min(_factor(r,now) for r in rows[1:]),
+                delay=max(0,math.ceil(end-now)),
+                probe=any(r.get('until',0)>0 for r in rows),
+                factor=min(_factor(r,now) for r in rows),
+                protected=any(r.get('count',0)>=3 and _factor(r,now)<1 for r in rows))
+
+
+def remaining(operation=None):
+    return gate_status(operation)['delay']
+
+
+def claim_probe(operation, count):
+    """CAS over the project and mailbox scopes, including a crash-expiring probe lease."""
+    from app import main
+    keys=gate_keys(operation)
+    ops=main.base_operations()
+    if not any((ops.get(k) or {}).get('until') for k in keys):
+        return None
+    owner=uuid.uuid4().hex
+    def claim(rows):
+        now=time.time()
+        writes={}
+        for k in keys:
+            row=rows[k] or {}
+            wait=max(row.get('until',0),row.get('probe_until',0))-now
+            if wait>0:raise CoolingDown(max(1,math.ceil(wait)))
+            if row.get('until'):
+                if count!=1:raise SingleProbeRequired()
+                writes[k]={**row,'probe_owner':owner,'probe_until':now+90}
+        return writes,(owner,list(writes)) if writes else None
+    return ops._atomic_multi(keys,claim)
+
+
+def finish_probe(probe, success):
+    if not probe:return
+    from app import main
+    owner,keys=probe
+    def finish(rows):
+        writes={}
+        now=time.time()
+        for k in keys:
+            row=rows[k] or {}
+            if row.get('probe_owner')!=owner:continue
+            value={**row,'probe_until':0,'probe_owner':''}
+            if success:
+                value.update(until=0,ramp_start=now,factor=min(.25,row.get('factor',.25)))
+            else:
+                value.update(until=now+5,ramp_start=0)
+            writes[k]=value
+        return writes,None
+    main.base_operations()._atomic_multi(keys,finish)
 
 
 def check(operation=None):
@@ -149,18 +241,32 @@ def record(exc, operation):
         return 0
     key = _keys(main.get_settings())[target]
     now = time.time()
+    attempt = call_attempt.get()
+    if hasattr(exc, '_gmail_recorded_delay'):
+        if attempt is not None and getattr(exc, '_gmail_recorded_attempt', None) is attempt:
+            return exc._gmail_recorded_delay
+        if attempt is None and abs(now - getattr(exc, '_gmail_recorded_at', -1)) < 1:
+            return exc._gmail_recorded_delay
     def update(old):
         old = old or {}
-        count = old.get('count', 0) if now <= old.get('until',0) + 300 else 0
+        recovering = _factor(old,now)<1
+        count = old.get('count',0) if recovering or now<=old.get('until',0)+300 else 0
+        factor = old.get('factor',.25)
         if old.get('until',0) <= now:
+            factor=max(1/64,_factor(old,now)*.5) if recovering else .25
             count += 1
             base = min(840, 60 * 2**min(count-1, 4))
             until = now + base + random.uniform(0, min(60,base/10))
         else:
             until = old['until']
         until = max(until, now + retry_after(exc))
-        return {'kind':'gmail_cooldown','until':until,'count':count}, math.ceil(until-now)
-    delay = main.base_operations()._atomic(key, update)
+        return {'kind':'gmail_cooldown','until':until,'count':count,'factor':factor}, (math.ceil(until-now),count)
+    delay,count = main.base_operations()._atomic(key, update)
+    exc._gmail_recorded_attempt = attempt
+    exc._gmail_recorded_at,exc._gmail_recorded_delay=now,delay
+    if count>=3:
+        from app.stability import alert
+        alert('gmail_low_rate_protection')
     match = re.search(r'/users/[^/]+/(messages|threads|drafts|history|profile|labels|settings)(?:/[^/?]+/(attachments))?', str(getattr(exc,'uri','')))
     resource = (match[2] or match[1]) if match else 'unknown'
     binding = mailboxes.current.get()

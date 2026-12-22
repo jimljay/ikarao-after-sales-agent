@@ -208,7 +208,8 @@ def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
                         sync=json.loads(row[0]) if row else {}
                         sources.append({**box,'sync':dict(total_threads=count,recent_threads=recent,pending_recent=pending,
                                         last_success=sync.get('last_success'),phase=sync.get('phase','recent'),
-                                        error=sync.get('error'),older_complete=bool(sync.get('older_complete')))})
+                                        error=sync.get('error'),sync_paused=bool(sync.get('sync_paused')),
+                                        older_paused=bool(sync.get('older_paused')),older_complete=bool(sync.get('older_complete')))})
                         total+=n
                         unscored_total+=unscored or 0
                         if rank_revision:

@@ -27,6 +27,9 @@ logger = logging.getLogger('ikarao.review')
 router = APIRouter()
 COOKIE = 'ikarao_workbench'
 _verified_readers = {}
+_reader_generation = 0
+from threading import Lock
+_reader_lock = Lock()
 _identity_reads = {}
 _read_cache = {}
 
@@ -146,20 +149,33 @@ async def writer():
         yield
 
 
+def expire_reader_identities():
+    global _reader_generation
+    with _reader_lock:
+        _reader_generation += 1
+        _verified_readers.clear()
+
+
 async def reader_identity(main):
     """Share a read-only identity check for the same credential and mailbox."""
-    key = main.get_gmail_client(), main.get_settings().support_email
-    if _verified_readers.get(key, 0) > time.monotonic():
-        return {'emailAddress': key[1]}
+    from app import gmail_scheduler,mailboxes
+    client=main.get_gmail_client()
+    with _reader_lock:
+        generation = _reader_generation
+        key = client, main.get_settings().support_email, mailboxes.version(), generation
+        if _verified_readers.get(key, 0) > time.monotonic():
+            return {'emailAddress': key[1]}
     flight = asyncio.get_running_loop(), key
     task = _identity_reads.get(flight)
     if task is None:
         async def verify():
             try:
                 profile = await main.verify_mailbox()
-                if len(_verified_readers) >= 32:
-                    _verified_readers.pop(min(_verified_readers, key=_verified_readers.get))
-                _verified_readers[key] = time.monotonic() + 60
+                with _reader_lock:
+                    if generation==_reader_generation:
+                        if len(_verified_readers)>=32:
+                            _verified_readers.pop(min(_verified_readers,key=_verified_readers.get))
+                        _verified_readers[key]=time.monotonic()+gmail_scheduler.setting('GMAIL_IDENTITY_TTL_SEC',300,300,600)
                 return profile
             finally:
                 _identity_reads.pop(flight, None)
@@ -612,15 +628,30 @@ def _workbench_health(settings):
     error=state.get('error')
     if error and error not in ('storage_low','gmail_rate_limited','history_expired'):
         error='sync_failed'
+    if state.get('sync_paused'):
+        error='retries_exhausted'
     last=state.get('last_success')
     # Match the readiness probe's first-sync grace period on a newly started worker.
     missing=not last and stability._started and time.monotonic()-stability._started>180
     if enabled and not error and (missing or (last and time.time()-last>900)):
         error='delayed'
-    return dict(sync_error=error,sync_enabled=enabled,last_success=last,next_sync=state.get('next_sync'),
-                older_error=bool(state.get('older_error')),recovery_required=bool(state.get('recovery_required')),
+    now=time.time()
+    main_due=not state.get('failure_count') or now>=state.get('next_sync',0)
+    older_due=not state.get('older_paused') or now>=state.get('older_next',0)
+    retryable=error in ('sync_failed','delayed','history_expired','retries_exhausted') or state.get('older_paused')
+    from app import gmail_quota
+    gate=gmail_quota.gate_status()
+    cooling=gate['delay']>0 or error=='gmail_rate_limited' and state.get('next_sync',0)>now
+    catching=bool(state.get('token') or state.get('recovery_required') or state.get('phase')=='recent')
+    phase=('rate_limited_cooling' if cooling else 'degraded' if error or gate['factor']<1
+           else 'catching_up' if catching else 'healthy')
+    retry=max(gate['delay'],int(max(0,(state.get('next_sync') or 0)-now)) if cooling else 0)
+    return dict(sync_phase_status=phase,retry_after_seconds=retry,
+                retry_at=now+retry if cooling else None,scheduler_rate_factor=gate['factor'],
+                low_rate_protection=gate['protected'],sync_error=error,sync_enabled=enabled,last_success=last,next_sync=state.get('next_sync'),
+                older_error=bool(state.get('older_error')),older_paused=bool(state.get('older_paused')),recovery_required=bool(state.get('recovery_required')),
                 repair_pending=repair,ai_paused=ai_paused,ai_configured=bool(settings.llm_api_key),
-                can_retry=bool(enabled and error in ('sync_failed','delayed','history_expired')))
+                can_retry=bool(enabled and retryable and main_due and older_due and not cooling))
 
 
 @api.post('/sync-retry')

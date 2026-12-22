@@ -739,7 +739,11 @@ async function listRequest(path){
     throw Error('邮件来源未能核实，请刷新列表。');
   if(result.threads.some(row=>!rowMailbox(row)))throw Error('邮箱权限或版本已变化，请刷新。');
   const own=result.sources?.find(box=>box.id===sourceFilter());
-  result.sync={partial:result.partial===true,sourceId:own?.id,sourceSync:own?.sync,unscored:result.unscored_total};
+  const paused=(result.sources||[]).flatMap(box=>{
+    const status=box.sync?.sync_paused?'邮件同步':box.sync?.older_paused?'历史邮件补同步':'';
+    return status?[(box.email||'所选邮箱')+' '+status+'已重试 3 次，已暂停']:[];
+  });
+  result.sync={paused,partial:result.partial===true,sourceId:own?.id,sourceSync:own?.sync,unscored:result.unscored_total};
   return result;
 }
 function rowKey(row){
@@ -2097,19 +2101,19 @@ function showListProgress(total){
     if(pageFailed){state.textContent='读取失败，请重试';return}
     const count=next?rows.length+' / '+total+' 个对话':'共 '+rows.length+' 个对话';
     const sync=mailSync.sourceSync;
-    const note=mailSync.partial?'部分邮箱暂不可用':sync?.error?'所选邮箱同步异常':!rows.length&&sync&&Number.isInteger(sync.total_threads)?'该邮箱已同步 '+sync.total_threads+' 个对话':mailSync.error?'同步异常':mailSync.phase==='recent'?'仅已同步':'';
+    const note=mailSync.paused?.length?mailSync.paused.join('；'):mailSync.sync_paused?'已重试 3 次，自动同步已暂停':mailSync.partial?'部分邮箱暂不可用':sync?.error?'所选邮箱同步异常':!rows.length&&sync&&Number.isInteger(sync.total_threads)?'该邮箱已同步 '+sync.total_threads+' 个对话':mailSync.error?'同步异常':mailSync.phase==='recent'?'仅已同步':'';
     state.textContent=[count,priorityList()&&Number.isInteger(mailSync.unscored)&&mailSync.unscored>0?mailSync.unscored+' 封待评分':'',note].filter(Boolean).join(' · ');
     return;
   }
   if(tab==='archive'&&next){
-    state.textContent=mailSync.error==='gmail_rate_limited'?'Gmail 同步暂缓，稍后自动继续':
+    state.textContent=mailSync.sync_paused?'已重试 3 次，自动同步已暂停':mailSync.error==='gmail_rate_limited'?'Gmail 同步暂缓，稍后自动继续':
       mailSync.error?'邮箱同步异常，将自动重试':'';
     return;
   }
   if(mailSync.partial){state.textContent='部分邮箱暂不可用';return}
   const unit=tab==='archive'?(archiveFilter==='no_reply'?' 条记录':' 个对话'):' 封';
   const progress=next?'正在自动载入 '+rows.length+' / '+(total??'…')+unit:'共 '+rows.length+unit;
-  const sync=mailSync.phase==='recent'?'正在同步 12 月 2 日起的邮件':mailSync.error==='gmail_rate_limited'?'Gmail 同步暂缓，稍后自动继续':mailSync.error?'邮箱同步异常，将自动重试':'';
+  const sync=mailSync.sync_paused?'已重试 3 次，自动同步已暂停':mailSync.phase==='recent'?'正在同步 12 月 2 日起的邮件':mailSync.error==='gmail_rate_limited'?'Gmail 同步暂缓，稍后自动继续':mailSync.error?'邮箱同步异常，将自动重试':'';
   state.textContent=[progress,sync].filter(Boolean).join(' · ');
 }
 async function fillList(token,total,version,wanted,state,q){const seen=new Set();while(token&&version===listVersion&&wanted===tab){if(seen.has(token))throw Error('分页未前进，请刷新');seen.add(token);const data=await listRequest('/review/mailbox?state='+state+'&q='+encodeURIComponent(q)+'&page_token='+encodeURIComponent(token)+mailboxOptions()+(wanted==='archive'?'&scope=archive':''));if(version!==listVersion||wanted!==tab)return;const merged=new Map(rows.map(r=>[rowKey(r),r]));for(const r of data.threads)merged.set(rowKey(r),r);rows=[...merged.values()];next=token=data.next_page_token||'';mailSync=data.sync||mailSync;renderList();showListProgress(data.total??total);await new Promise(resolve=>setTimeout(resolve,0));}}

@@ -1011,11 +1011,15 @@ function operationStatus(){
     }else warn('邮箱不可用',mbAdmin()?'请检查邮箱配置或选择可用的收件箱。':'请选择可用收件箱或联系管理员核对权限。',mbAdmin()?'manage':'', '邮箱管理');
   }else if(healthReadFailed)warn('状态更新失败','暂时无法核实同步和起草状态。','refresh','重新检查');
   else{
-    if(h?.sync_error){
-      const impact=({gmail_rate_limited:'邮箱服务限流，新邮件可能延迟。请等待自动重试。',storage_low:'存储空间不足，邮件同步已暂停。请联系管理员。',unavailable:'无法读取同步记录，请联系管理员检查服务。',history_expired:'同步记录已过期，部分邮件可能延迟。'})[h.sync_error]||'新邮件可能延迟，仍可查看已载入的邮件。';
+    if(h?.sync_error!=='retries_exhausted'&&h?.sync_phase_status==='rate_limited_cooling'&&h.retry_at){
+      const left=Math.max(0,Math.ceil(h.retry_at-Date.now()/1000));
+      warn('邮件同步冷却中',left?'预计 '+syncTime(h.retry_at)+' 后自动探测（约 '+left+' 秒）。':'等待后台探测，仍可查看已有邮件。');
+    }else if(h?.sync_error){
+      const impact=({retries_exhausted:'已连续重试 3 次仍失败，自动同步已暂停。请检查邮箱连接后手动重试。',gmail_rate_limited:'邮箱服务限流，新邮件可能延迟。请等待自动重试。',storage_low:'存储空间不足，邮件同步已暂停。请联系管理员。',unavailable:'无法读取同步记录，请联系管理员检查服务。',history_expired:'同步记录已过期，部分邮件可能延迟。'})[h.sync_error]||'新邮件可能延迟，仍可查看已载入的邮件。';
       warn('邮件同步异常',impact,h.can_retry?'sync':'', '立即重试');
     }
-    if(h?.recovery_required||h?.repair_pending||h?.older_error)warn('部分邮件待同步',h.recovery_required?'部分邮件可能缺失，请管理员核对同步记录。':'部分历史邮件或附件尚未同步完整。');
+    if(h?.older_paused)warn('历史邮件补同步已暂停','已连续重试 3 次仍失败，请检查邮箱连接后手动重试。',h.can_retry?'sync':'','立即重试');
+    else if(h?.recovery_required||h?.repair_pending||h?.older_error)warn('部分邮件待同步',h.recovery_required?'部分邮件可能缺失，请管理员核对同步记录。':'部分历史邮件或附件尚未同步完整。');
     if(h?.ai_paused||automation.enabled&&automation.ready===false||aiFailed){
       const paused=h?.ai_paused||automation.enabled&&!automation.ready;
       warn(paused?'AI 起草已暂停':'部分草稿生成失败',paused?'暂时无法自动起草，仍可手动回复。':'最近的起草任务有失败，仍可手动回复。','manual','手写回复');
@@ -1057,6 +1061,10 @@ renderOperational=()=>{
     b.onclick=()=>runHealth(first?.action,m);
   }
 };
+// Update text only; the countdown never issues a request.
+setInterval(()=>{
+  if(!document.hidden&&automation?.health?.sync_phase_status==='rate_limited_cooling')renderOperational();
+},1000);
 async function manageStatus(m){
   if(!mbAdmin())return;
   $('health-panel').close();await openSettings();

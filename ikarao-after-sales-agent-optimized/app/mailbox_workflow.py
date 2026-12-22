@@ -70,12 +70,11 @@ def list_threads(client, state: str, query: str = '', page_token: str = '') -> d
             else:
                 results[request_id] = result
         items = response.get('threads', [])
-        batch = client.service.new_batch_http_request(callback=received)
-        for item in items:
-            batch.add(client.service.users().threads().get(userId='me', id=item['id'], format='metadata',
-                metadataHeaders=HEADERS, fields='id,messages(id,labelIds,payload(headers))'), request_id=item['id'])
-        if items:
-            batch.execute()
+        from app.gmail_batch import read_many
+        def request(item):
+            return client.service.users().threads().get(userId='me', id=item['id'], format='metadata',
+                metadataHeaders=HEADERS, fields='id,messages(id,labelIds,payload(headers))')
+        read_many(client,items,request,received)
         if errors:
             raise errors[0]
         for item in items:
