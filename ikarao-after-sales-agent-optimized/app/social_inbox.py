@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app import instagram_connection as ig
 from app import instagram_outbound_history as ig_history
+from app import instagram_media
 from app.instagram_content import label as content_label
 from app.instagram_contacts import valid_username
 from app.meta_messaging import ASSETS, secret
@@ -461,8 +462,68 @@ def detail(thread_id: str, limit: int = Query(100, ge=1, le=100), offset: int = 
         rows = display_page(db(),thread,limit+1,offset,background_tasks)
     else:
         rows = query_rows(db(), ['social-messages:' + thread_id], 'history', limit + 1, offset)
+    messages = []
+    for row in reversed(rows[:limit]):
+        item = public(row, MESSAGE_FIELDS)
+        if thread['channel']=='instagram' and not row.get('withdrawn'):
+            if 'ephemeral' in (row.get('attachment_types') or []):
+                item['limited_media'] = True
+            elif instagram_media.ordinary(row):
+                item['media_ref'] = digest(thread_id,row['id'])
+        messages.append(item)
     return dict(view_version=view_version(thread), thread=public(thread, THREAD_FIELDS), has_more=len(rows) > limit,
-                messages=[public(row, MESSAGE_FIELDS) for row in reversed(rows[:limit])])
+                messages=messages)
+
+
+def preview_record(thread_id, media_ref):
+    thread = get_thread(thread_id)
+    if thread['channel']!='instagram' or not re.fullmatch('[a-f0-9]{64}',media_ref):
+        raise HTTPException(404)
+    store = db()
+    row = store.get('social-message:'+media_ref)
+    if (not row or row.get('kind')!='social-messages:'+thread_id or digest(thread_id,row['id'])!=media_ref
+            or not instagram_media.ordinary(row)):
+        raise HTTPException(404)
+    return thread,row
+
+
+def preview_attachments(thread_id, media_ref, refresh=False):
+    thread,row = preview_record(thread_id,media_ref)
+    def local_unique():
+        minute = str(row['timestamp_ms'] // ig_history.MINUTE)
+        nearby = ig_history.minute_rows(db(), row['kind'], minute, ig_history.PREFIX + 1)
+        return len(nearby)<=ig_history.PREFIX and sum(r['timestamp_ms']//1000==row['timestamp_ms']//1000 and
+                                          r['direction']==row['direction'] for r in nearby)==1
+    media = instagram_media.attachments(thread,row,local_unique,refresh=refresh)
+    preview_record(thread_id,media_ref)
+    return media
+
+
+@router.get('/threads/{thread_id}/media/{media_ref}')
+def media_manifest(thread_id: str, media_ref: str, actor: str = Depends(reviewer)):
+    media = preview_attachments(thread_id,media_ref)
+    return {'viewer':digest(actor),'items':[{'ref':ref,'kind':kind,'thumbnail':bool(thumb)} for ref,(kind,_,thumb) in media.items()]}
+
+
+@router.get('/threads/{thread_id}/media/{media_ref}/{ref}/{size}')
+def media_content(thread_id: str, media_ref: str, ref: str, size: Literal['thumbnail','full'], request: Request, viewer: str, actor: str = Depends(reviewer)):
+    if viewer!=digest(actor):
+        raise HTTPException(403)
+    if not re.fullmatch('[a-f0-9]{64}',ref):
+        raise HTTPException(404)
+    for refresh in (False,True):
+        media = preview_attachments(thread_id,media_ref,refresh)
+        if ref not in media:
+            raise HTTPException(404)
+        kind,url,thumb = media[ref]
+        target = thumb if size=='thumbnail' else url
+        if not target:
+            raise HTTPException(404)
+        try:
+            return instagram_media.serve(target,'image' if size=='thumbnail' else kind,request.headers.get('range'),request.headers.get('user-agent'))
+        except HTTPException as exc:
+            if refresh or exc.status_code!=424:
+                raise
 
 
 def view_version(thread):
