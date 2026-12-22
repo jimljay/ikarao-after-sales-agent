@@ -390,12 +390,17 @@ async def handle_thread(thread_id: str, dry_run: bool = False, auto_payload: dic
         ctx = await gmail_call("fetch_thread_context", thread_id)
     if ctx.get("skip"):
         return {"thread_id": thread_id, "action": "skipped", "reason": ctx.get("reason")}
+    inbox_eligible=ctx.get("automatic_inbox_eligible",True)
     if auto_payload:
+        if expected_message_id and not inbox_eligible:
+            return {"thread_id":thread_id,"action":"skipped","reason":"outside_automatic_inbox"}
         if not automatic_scan_active(auto_payload):
             return {"thread_id": thread_id, "action": "skipped", "reason": "automatic_scan_paused"}
         if int(ctx.get("latest_received_ms", 0)) <= auto_payload["received_after_ms"]:
             return {"thread_id": thread_id, "action": "skipped", "reason": "before_automatic_scan_start"}
     message_id = ctx["latest_message_id"]
+    if auto_payload and expected_message_id and message_id != expected_message_id:
+        return {"thread_id":thread_id,"action":"skipped","reason":"conversation_changed"}
     if workbench_prepare and message_id != expected_message_id:
         raise RuntimeError('conversation_changed')
     if dry_run:
@@ -447,7 +452,10 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
     ignored={'thread_id':thread_id,'message_id':message_id,'action':'skipped','reason':'no_reply'}
     if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
         return ignored
+    incremental=bool(auto_payload and auto_payload.get('message_id'))
     if ctx.get("manual_review_reason"):
+        if incremental:
+            return {"thread_id":thread_id,"action":"needs_manual","reason":ctx["manual_review_reason"]}
         await gmail_call("label_thread_for_review", thread_id)
         return {"thread_id": thread_id, "message_id": message_id, "action": "needs_manual",
                 "reason": ctx["manual_review_reason"], "status_label": "AI-Escalation"}
@@ -465,7 +473,7 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
         from app.review_routes import draft_lookup, archive
         hint=await asyncio.to_thread(archive().draft_hint,thread_id,message_id) if get_settings().state_backend=='sqlite' else None
         existing = await asyncio.shield(draft_lookup(thread_id,rfc_id,message_id,hint))
-        if existing and get_settings().state_backend=='sqlite':
+        if existing and not incremental and get_settings().state_backend=='sqlite':
             from app.review_routes import archive
             if await asyncio.to_thread(archive().legacy_preview,existing,reply_language)=={}:
                 previous=existing
@@ -473,6 +481,8 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
             if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
                 return ignored
             return {'thread_id': thread_id, 'message_id': message_id, 'action': 'draft_available', 'draft_id': existing['id']}
+        if incremental and await asyncio.to_thread(store.is_processed,message_id):
+            return {"thread_id":thread_id,"action":"skipped","reason":"already_processed"}
     elif await gmail_call("thread_has_draft_for_rfc_id", thread_id, rfc_id):
         await asyncio.to_thread(store.mark_processed, message_id, thread_id, "existing-draft")
         return {"thread_id": thread_id, "action": "skipped", "reason": "draft_already_exists"}
@@ -486,7 +496,7 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
     if await asyncio.to_thread(marked_no_reply,thread_id,message_id):
         return ignored
     # Share the rewrite/follow-up capacity across workers. Leave one slot for staff.
-    capacity=2 if stability.background.get() and not workbench_prepare else 3
+    capacity=2 if stability.background.get() and (not workbench_prepare or incremental) else 3
     async with resource_lease(['generation-slot:'+get_settings().support_email+':'+str(i)
                                for i in range(capacity)],wait_seconds=120,ttl=90):
         if workbench_prepare:
@@ -669,6 +679,22 @@ async def process_notification(payload: dict) -> dict:
 
 
 async def execute_job(job: dict) -> dict:
+    if job['type']=='inbound_draft':
+        from app.mail_sync import store
+        from app.mail_ad_gate import already_confirmed
+        from app.review_archive import score_message
+        payload=job['payload']
+        tid,mid=payload['thread_id'],payload['message_id']
+        if (payload['mailbox']!=get_settings().support_email.lower() or payload['mailbox_revision']!=mailboxes.version()
+                or not await asyncio.to_thread(automatic_scan_active,payload)):
+            return {'results':[],'skipped':1}
+        local=await asyncio.to_thread(store().get,tid,include_state=True)
+        if (not local or local.get('reply_state')!='pending' or score_message(local)!=mid
+                or await asyncio.to_thread(already_confirmed,local,payload['mailbox'],tid)):
+            return {'results':[],'skipped':1}
+        await verify_mailbox(identity_only=True)
+        row=await handle_thread(tid,auto_payload=payload,workbench_prepare=True,expected_message_id=mid)
+        return {'results':[row],'failed':0,'succeeded':int(row['action'] in ('draft_created','draft_available'))}
     if job['type'] == 'workbench_prepare':
         payload = job['payload']
         if 'requester_session' in payload:
@@ -834,6 +860,11 @@ async def automatic_scan_tick() -> dict | None:
     # Check before the scheduler lease as well: disabled/not-yet-due timers
     # must not cause two writes on every wakeup.
     preview = await asyncio.to_thread(ops.auto_scan, s.support_email)
+    if s.state_backend=='sqlite' and os.getenv('MAIL_SYNC_ENABLED','').lower()=='true':
+        from app.inbound_drafts import dispatch
+        if not preview.get('enabled') or not await asyncio.to_thread(scan_should_yield):
+            if await asyncio.to_thread(dispatch,ops,preview):
+                _wake_worker.set()
     if not preview.get("enabled") or time.time() < (preview.get("next_run_at") or 0):
         return None
     if await asyncio.to_thread(scan_should_yield):
