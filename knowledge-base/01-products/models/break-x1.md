@@ -9,7 +9,7 @@ regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
 source_ref: ["raw-sources/official-pages/ikarao-karaoke-machine-product-comparison-buying-guide.json", "raw-sources/extracted-manuals/break-x1.md", "raw-sources/official-pages/products.json"]
-updated_at: "2026-12-17"
+updated_at: "2026-12-22"
 ---
 
 # Break X1｜规格、装箱与接口
@@ -117,13 +117,13 @@ updated_at: "2026-12-17"
 > Standby Power Consumption:  
 > ≤0.5W  
 > Speaker Charging Time:  
-> ļ 4H  
+> ≤ 4H  
 > Speaker Battery Life:  
-> Ľ 6H(screen on), Ľ 10H(screen off)  
+> ≥ 6H(screen on), ≥ 10H(screen off)  
 > Microphone Charging Time:  
-> ļ 5H  
+> ≤ 5H  
 > Microphone Battery Life:  
-> Ľ 30H  
+> ≥ 30H  
 > Microphone Type:  
 > Dynamic  
 > Microphone Size:  
@@ -132,7 +132,7 @@ updated_at: "2026-12-17"
 > Microphone Battery Capacity:  
 > 1500mAH  
 > Microphone Distortion:  
-> ļ 1%  
+> ≤ 1%  
 > Microphone Frequency Response(By-Pass)  
 > 60Hz-12KHz (±1.5dB )  
 > NOTE:Specifications and performance are subject to change without notice. Ikarao will not be held liable for any errors this manual may cortain.

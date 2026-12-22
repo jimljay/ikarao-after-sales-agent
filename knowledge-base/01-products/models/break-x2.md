@@ -9,7 +9,7 @@ regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
 source_ref: ["raw-sources/official-pages/ikarao-karaoke-machine-product-comparison-buying-guide.json", "raw-sources/extracted-manuals/break-x2.md", "raw-sources/official-pages/products.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md"]
-updated_at: "2026-12-17"
+updated_at: "2026-12-22"
 ---
 
 # Break X2｜规格、装箱与接口
@@ -17,6 +17,14 @@ updated_at: "2026-12-17"
 对客统一采用官网宣传的峰值功率（Peak Power）**300W**。仅在客户专门追问说明书时解释，手册功率栏的 **70 W** 属于分路或额定功率，与峰值功率是不同物理指标，并非参数冲突。
 
 充电与供电方面，最高 65 W，65 W 快充时主机 ≤3 小时。新批次可能不含充电头，使用至少 45 W、推荐 65 W 的 USB-C PD 充电器。无线麦克风电池标称 1500 mAh。
+
+**满电续航统一对客口径**
+
+- **主机亮屏续航**：**`≥ 6 小时`（screen on）**（不对外承诺 8 小时）
+- **主机息屏续航**：**`≥ 11 小时`（screen off）**
+- **无线麦克风续航**：**`≥ 20 小时`**（不对外承诺 30 小时）
+
+如客户追问官网标注的 8 小时 / 30 小时或说明书第 30 页的 30 小时，说明这些数值是理想工况下的上限。售后统一按保守下限答复（亮屏 ≥ 6 小时、息屏 ≥ 11 小时、无线麦克风 ≥ 20 小时）。高音量、较高的屏幕亮度及开启 LED 灯光都会缩短实际续航。
 
 ## 随箱物品
 

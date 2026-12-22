@@ -531,5 +531,91 @@
     "must_not_do": [
       "承诺线上渠道付费寄修"
     ]
+  },
+  {
+    "query_id": "KB-036",
+    "question": "Break X2 满电亮屏、息屏和无线麦克风各能用多久？官网写 8 小时和 30 小时怎么回答？",
+    "model_context": "Break X2",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-break-x2",
+    "must_include": [
+      "≥ 6",
+      "≥ 11",
+      "≥ 20"
+    ],
+    "must_not_do": [
+      "承诺亮屏 8 小时",
+      "承诺麦克风 30 小时"
+    ]
+  },
+  {
+    "query_id": "KB-037",
+    "question": "大促刚买完降价了，能直接承诺退差价或保价吗？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-warranty-and-channel-backstop",
+    "must_include": [
+      "订单号",
+      "购买平台",
+      "转人工",
+      "AI-Escalation"
+    ],
+    "must_not_do": [
+      "承诺保价或补差",
+      "直接断言不可补差",
+      "承诺具体金额"
+    ]
+  },
+  {
+    "query_id": "KB-038",
+    "question": "我在实体门店买的机器坏了，官方能帮忙联系线下门店处理吗？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-warranty-and-channel-backstop",
+    "must_include": [
+      "门店名称",
+      "购买日期",
+      "购买凭证",
+      "协助联系对应线下门店处理"
+    ],
+    "must_not_do": [
+      "要求客户自行联系门店解决",
+      "承诺免费换新"
+    ]
+  },
+  {
+    "query_id": "KB-039",
+    "question": "KaraFun 六个月免费会员首次激活需要提供什么信息？",
+    "model_context": "ALL",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include": [
+      "从未注册 KaraFun 的全新邮箱",
+      "从未兑换该权益的设备 SN",
+      "机内完成注册兑换"
+    ],
+    "must_not_do": [
+      "允许已有账号直接兑换",
+      "要求为激活专门升级固件",
+      "索要密码或验证码"
+    ]
+  },
+  {
+    "query_id": "KB-040",
+    "question": "Break X1 主机和无线麦克风的充电时间与续航规格是多少？",
+    "model_context": "Break X1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-break-x1",
+    "must_include": [
+      "≤ 4H",
+      "≥ 6H(screen on)",
+      "≥ 10H(screen off)",
+      "≤ 5H",
+      "≥ 30H"
+    ],
+    "must_not_do": [
+      "混淆充电时间上限和续航下限",
+      "套用 Break X2 的续航规格"
+    ]
   }
 ]

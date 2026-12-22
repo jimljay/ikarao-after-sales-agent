@@ -1,0 +1,21 @@
+name: Knowledge base CI
+
+on:
+  push:
+    paths: ['knowledge-base/**', '.github/workflows/knowledge-base-ci.yml']
+  pull_request:
+    paths: ['knowledge-base/**', '.github/workflows/knowledge-base-ci.yml']
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 knowledge-base/scripts/validate_kb.py
+      - run: python3 knowledge-base/scripts/check_guardrail_rules.py
+      - run: python3 knowledge-base/scripts/build_kb_index.py --check
+      - run: python3 knowledge-base/scripts/eval_kb_retrieval.py --min-top3 0.95
+      - run: python3 -m unittest discover -s knowledge-base/tests -v

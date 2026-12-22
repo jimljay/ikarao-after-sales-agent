@@ -12,7 +12,7 @@ approved_by: "ai_auto_gate"
 gate_tier: "green"
 source_id: ["official-manuals-pdf", "official-products-catalog"]
 source_ref: ["raw-sources/extracted-manuals/shell-s3.md", "raw-sources/official-pages/ikarao-karaoke-machine-product-comparison-buying-guide.json", "raw-sources/official-pages/products.json", "raw-sources/extracted-manuals/break-x1.md", "raw-sources/extracted-manuals/break-x2.md", "raw-sources/extracted-manuals/shell-s1.md", "raw-sources/extracted-manuals/shell-s2.md", "raw-sources/extracted-manuals/sparkle-k1-qsg.md"]
-updated_at: "2026-12-17"
+updated_at: "2026-12-22"
 ---
 
 # 六款卡拉 OK 主机｜屏幕、声学与连接对照
@@ -37,3 +37,7 @@ updated_at: "2026-12-17"
 X1、X2、S2、S3 和 Sparkle 商品或导购列双麦。X1 导购标注麦克风续航 30 小时，S2 列 8 种麦克风音效。
 
 现售 Shell S1 标准单机版标配 **2 支无线麦克风**，4 麦套装另计。官网对比页概览所写的 1 支为旧标误差。S1 导购标注麦克风续航 20 小时。
+
+## 续航口径说明
+
+Break X2 满电续航统一按保守下限答复，**主机亮屏 ≥ 6 小时 / 息屏 ≥ 11 小时，无线麦克风 ≥ 20 小时**。客户追问官网或说明书数值时，参见 [Break X2 规格卡](break-x2.md)。
