@@ -1109,7 +1109,7 @@ async function openRow(id,rowHint=null,afterMissing=false){
       }
       renderCountdown();
     }
-    async function verifySnapshot(){
+    async function verifySnapshot(opening=false){
       const current=selected,mid=prepared.provisional.message_id;
       if(!isCurrent()||target.conflict||!current?.verifying||current.verificationBusy)return;
       if(Date.now()<retryAt){showVerificationDelay(current);return}
@@ -1117,7 +1117,7 @@ async function openRow(id,rowHint=null,afterMissing=false){
       current.verificationError=false;current.verificationBusy=true;updateSend();
       $('save-state').textContent='正在核验云端草稿…';
       try{
-        const result=await mailRead('/review/threads/'+encodeURIComponent(id)+'/verified-draft?message_id='+encodeURIComponent(mid),[target.history,prepared.provisional.draft_id]);
+        const result=await mailRead('/review/threads/'+encodeURIComponent(id)+'/verified-draft?message_id='+encodeURIComponent(mid)+(opening===true?'&opening=true':''),[target.history,prepared.provisional.draft_id]);
         if(!isCurrent()||selected!==current||target.conflict)return;
         if(result.status==='no_reply'){
           current.noReplyConflict=true;current.stale=true;detailCache.delete('drafts:'+id);$('save-state').textContent='已标记不回复';return;
@@ -1182,7 +1182,7 @@ async function openRow(id,rowHint=null,afterMissing=false){
       detailCache.set('saved-snapshot:'+id,snapshot);
       $('drafting-indicator').classList.add('hidden');
       $('verify-draft').onclick=verifySnapshot;
-      await verifySnapshot();return;
+      await verifySnapshot(true);return;
     }
     const provisional=matchingSaved&&prepared.provisional?.source!=='last_saved'
       ? {...prepared.provisional,body:draftText(cached),source:'last_saved',reply_language:cached.reply_language,language_mismatch:cached.language_mismatch===true} : prepared.provisional;
@@ -1195,18 +1195,20 @@ async function openRow(id,rowHint=null,afterMissing=false){
     if(prepared.status!=='preparing'||!prepared.job_id)throw Error('回复状态暂不可用');
     $('drafting-indicator').classList.toggle('hidden',!!selected.body);
     let job;
-    for(let i=0;i<240;i++){
-      await new Promise(resolve=>setTimeout(resolve,1000));
+    for(let i=0;isCurrent()&&!target.conflict;i++){
+      await new Promise(resolve=>setTimeout(resolve,i<15?1000:5000));
       if(!isCurrent())return;
-      job=await api('/review/jobs/'+encodeURIComponent(prepared.job_id));
+      job=await api('/review/jobs/'+encodeURIComponent(prepared.job_id),'GET',undefined,target.originalBox);
       if(!isCurrent())return;
       if(!['queued','running'].includes(job.status))break;
     }
     if(!isCurrent())return;
     const result=job?.result?.results?.[0],made=job?.result?.results?.find(r=>['draft_created','draft_available'].includes(r.action));
     if(!made)throw Error(result?.reason||'暂未生成新的回复');
-    const view=await api('/review/drafts/'+encodeURIComponent(made.draft_id));
-    if(isCurrent()&&!target.conflict)showStoredReply(view);
+    const view=await api('/review/drafts/'+encodeURIComponent(made.draft_id),'GET',undefined,target.originalBox);
+    if(!isCurrent()||target.conflict)return;
+    if(target.message_id&&latestMessageId(view)!==target.message_id)throw Error('来信已更新，请重新打开核对');
+    showStoredReply(view);
   }catch(e){
     if(!isCurrent())return;
     if(pending){

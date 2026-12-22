@@ -249,6 +249,7 @@ def changes(client,history_id,token=''):
     versions={}
     content=set()
     fingerprints={}
+    arrivals=[]
     for entry in response.get('history',[]):
         revision=int(entry.get('id') or 0)
         typed=set()
@@ -257,6 +258,11 @@ def changes(client,history_id,token=''):
                 message=change.get('message') or {}
                 tid=message.get('threadId')
                 if not tid:continue
+                if key=='messagesAdded' and message.get('id'):
+                    labels=set(message.get('labelIds') or [])
+                    if (not labels or 'INBOX' in labels) and not labels.intersection(
+                            {'SPAM','TRASH','DRAFT','SENT','CATEGORY_PROMOTIONS','CATEGORY_SOCIAL'}):
+                        arrivals.append((tid,message['id']))
                 typed.add(message.get('id') or tid)
                 fingerprints.setdefault(tid,[]).append((key,revision,change))
                 if key in ('messagesAdded','messagesDeleted'):content.add(tid)
@@ -281,7 +287,9 @@ def changes(client,history_id,token=''):
     for start in range(0,len(ordered),20):
         group={tid:versions[tid] for tid in ordered[start:start+20]}
         sync_page(client,'',changed=group,labels_only=group.keys()-content,receipts=(page,signatures))
-    return {'history_id':response.get('historyId',history_id),'token':response.get('nextPageToken','')}
+    result={'history_id':response.get('historyId',history_id),'token':response.get('nextPageToken','')}
+    if arrivals:result['inbound_arrivals']=arrivals
+    return result
 
 
 def retry_one(client,tid):
@@ -405,6 +413,10 @@ async def tick(force=False):
     try:
         state=await asyncio.to_thread(archive.state)
         if sync_deferred(state, force):return
+        if 'inbound_draft_since_ms' not in state:
+            # Enable once per mailbox, before consuming history. A pre-deployment
+            # backlog or an imported old message must not start a new draft run.
+            state=await commit(inbound_draft_since_ms=int(time.time()*1000))
         if force and state.get('sync_paused'):
             state = await commit(sync_paused=False, failure_count=0)
         if force and state.get('older_paused') and time.time() >= state.get('older_next', 0):
@@ -451,6 +463,7 @@ async def tick(force=False):
             if not more and int(result['history_id'])<int(state['history_id']):
                 raise RuntimeError('history_regression')
             state=await commit(token=more,error=None,failure_count=0,last_success=time.time(),
+                inbound_arrivals=result.get('inbound_arrivals',()),
                 history_id=state['history_id'] if more else result['history_id'],
                 token_reset=bool(more and state.get('token_reset')),next_sync=next_page() if more else next_idle())
         if state.get('recovery_sweep_complete'):

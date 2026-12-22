@@ -317,6 +317,9 @@ class GmailServiceClient:
             "thread_id": thread_id,
             "latest_message_id": latest_msg["id"],
             "latest_received_ms": int(latest_msg.get("internalDate") or 0),
+            "automatic_inbox_eligible": ("INBOX" in latest_msg.get("labelIds",[]) and
+                not set(latest_msg.get("labelIds",[])).intersection({"TRASH","SPAM","DRAFT","SENT",
+                                                                    "CATEGORY_PROMOTIONS","CATEGORY_SOCIAL"})),
             "rfc_message_id": latest_headers.get("message-id", ""),
             "subject": subject,
             "sender": reply_to_email,

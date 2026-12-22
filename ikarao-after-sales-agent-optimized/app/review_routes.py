@@ -1397,31 +1397,47 @@ def draft_lookup(tid,parent,mid,hint):
     return shared_draft_read('lookup',(tid,parent,mid),_read_current_draft,tid,parent,mid,hint)
 
 
-async def verify_current_snapshot(thread_id,message_id):
+async def verify_current_snapshot(thread_id,message_id,opening=False):
     from app.mail_sync import store
     from app.mail_disposition import active
     mirror=store()
-    view=await asyncio.to_thread(mirror.get,thread_id) or await fill_mirror(mirror,thread_id)
+    view=await asyncio.to_thread(mirror.get,thread_id,include_state=True) or await fill_mirror(mirror,thread_id)
     parent=view.get('latest_rfc_id')
     if not parent or score_message(view)!=message_id:
         raise HTTPException(409,detail='来信已有变化，请刷新。')
     if await asyncio.to_thread(active,thread_id,message_id):return {'status':'no_reply'}
     hint=await asyncio.to_thread(archive().draft_hint,thread_id,message_id)
-    found=await asyncio.shield(draft_lookup(thread_id,parent,message_id,hint))
-    latest=await asyncio.to_thread(mirror.get,thread_id)
+    # Cache only successful first-paint reads. Explicit verification and every
+    # mutation still use a live Gmail revision check. Sync changes invalidate the key.
+    key=None
+    if opening and hint and view.get('gmail_history_id'):
+        key=(services().get_gmail_client(),mirror.mailbox,'opening-draft',thread_id,message_id,
+             view['gmail_history_id'],hint['draft_id'],hint['source'],hint['body'])
+    cached=_read_cache.get(key) if key else None
+    fresh=bool(cached and time.monotonic()-cached[0]<30)
+    if fresh:
+        found=cached[1]
+    else:
+        found=await asyncio.shield(draft_lookup(thread_id,parent,message_id,hint))
+    latest=await asyncio.to_thread(mirror.get,thread_id,include_state=True)
+    if fresh and (not latest or latest.get('gmail_history_id')!=view['gmail_history_id']):
+        raise HTTPException(409,detail='邮件已更新，请刷新后核对草稿。')
     if latest and score_message(latest)!=message_id:raise HTTPException(409,detail='该线程已有新来信。')
     if await asyncio.to_thread(active,thread_id,message_id):return {'status':'no_reply'}
     if not found:
         if hint:await asyncio.to_thread(archive().forget_hint,thread_id,message_id,hint['draft_id'])
         return {'status':'missing'}
+    if key and found and not fresh and latest and latest.get('gmail_history_id')==view['gmail_history_id']:
+        if len(_read_cache)>=16:_read_cache.pop(next(iter(_read_cache)))
+        _read_cache[key]=(time.monotonic(),found)
     return {'status':'found','raw':found,'hint':hint}
 
 
 @api.get('/threads/{thread_id}/verified-draft')
-async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_length=256)):
+async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_length=256),opening:bool=False):
     from app import mailboxes
-    result=await asyncio.shield(shared_draft_read('verify',(thread_id,message_id),
-                               verify_current_snapshot,thread_id,message_id))
+    result=await asyncio.shield(shared_draft_read('verify',(thread_id,message_id,opening),
+                               verify_current_snapshot,thread_id,message_id,opening))
     await asyncio.to_thread(mailboxes.recheck)
     if result['status']!='found':return result
     saved=await draft_details(result['raw'])
@@ -1541,6 +1557,12 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
         first.update(hint,**review_quality({'turns':turns, 'body':hint['body']},payload.reply_language))
         return {'status':'preparing','thread':view,'provisional':first,'job_id':None,
                 'verification_required':True,'verification_retry_after':delay}
+    if not manual_generate:
+        from app.inbound_drafts import active_job
+        running=await asyncio.to_thread(active_job,main.get_operations(),main.get_settings().support_email.lower(),
+                                        thread_id,turns[-1]['id'])
+        if running and (payload.reply_language=='auto' or payload.reply_language==running['payload']['reply_language']):
+            return await asyncio.to_thread(current_disposition) or {**preparing,'job_id':running['id']}
     lookup=draft_lookup(thread_id,parent,turns[-1]['id'],hint)
     done,_=await asyncio.wait({lookup},timeout=.85)
     if done and not lookup.exception() and (existing:=lookup.result()):

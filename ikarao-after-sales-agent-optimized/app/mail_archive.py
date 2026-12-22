@@ -90,6 +90,9 @@ class MailArchive:
               mailbox TEXT, thread_id TEXT, stage TEXT, attempts INTEGER, status TEXT,
               error TEXT, next_retry REAL, PRIMARY KEY(mailbox,thread_id));
             CREATE INDEX IF NOT EXISTS mail_due ON mail_repair(mailbox,status,next_retry);
+            CREATE TABLE IF NOT EXISTS mail_inbound_draft(
+              mailbox TEXT NOT NULL, thread_id TEXT NOT NULL, message_id TEXT NOT NULL,
+              PRIMARY KEY(mailbox,thread_id,message_id));
             CREATE TABLE IF NOT EXISTS mail_sync(mailbox TEXT PRIMARY KEY,state TEXT);
             CREATE TABLE IF NOT EXISTS message_file_readings(mailbox TEXT,thread_id TEXT,message_id TEXT,part_index INTEGER,
               filename TEXT,engine TEXT,status TEXT,value BLOB,PRIMARY KEY(mailbox,thread_id,message_id,part_index,filename,engine));
@@ -204,6 +207,10 @@ class MailArchive:
                 new_page=delta_page(values.get('history_id',state.get('history_id')),values.get('token',state.get('token')))
                 if old_page!=new_page:
                     db.execute("DELETE FROM mail_sync_page_done WHERE mailbox=? AND stage='delta' AND page=?",(self.mailbox,old_page))
+            # Publish only new Gmail message-added events, atomically with the cursor.
+            # Neither opening the mirror nor an initial/history sweep enters this outbox.
+            db.executemany('INSERT OR IGNORE INTO mail_inbound_draft VALUES (?,?,?)',
+                           ((self.mailbox,tid,mid) for tid,mid in values.pop('inbound_arrivals',())))
             state.update(values,updated_at=time.time())
             db.execute('INSERT OR REPLACE INTO mail_sync VALUES (?,?)',(self.mailbox,json.dumps(state)))
         return state
@@ -350,7 +357,8 @@ class MailArchive:
         if include_state:
             summary=json.loads(row['summary'])
             value.update(reply_state=row['state'], latest_customer_message_id=summary.get('latest_customer_message_id'),
-                         last_reply_message_id=summary.get('last_reply_message_id'))
+                         last_reply_message_id=summary.get('last_reply_message_id'),
+                         gmail_history_id=summary.get('gmail_history_id'))
         if history:
             info=history_tiers.present(self.mailbox,value,json.loads(row['summary']),raw_loader=lambda:row['original'])
             if info:value['history_view']=info
