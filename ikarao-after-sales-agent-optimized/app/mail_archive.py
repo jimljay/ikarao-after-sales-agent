@@ -103,6 +103,8 @@ class MailArchive:
               thread_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(mailbox,stage,thread_id));
             CREATE TABLE IF NOT EXISTS mail_raw(mailbox TEXT,id TEXT,value BLOB,PRIMARY KEY(mailbox,id));''')
             db.executescript(mail_disposition.SCHEMA)
+            from app import chinese_reading
+            db.executescript(chinese_reading.SCHEMA)
             db.execute('CREATE TABLE IF NOT EXISTS mail_migrations(mailbox TEXT,name TEXT,PRIMARY KEY(mailbox,name))')
         os.chmod(self.path,0o600)
 
@@ -209,8 +211,14 @@ class MailArchive:
                     db.execute("DELETE FROM mail_sync_page_done WHERE mailbox=? AND stage='delta' AND page=?",(self.mailbox,old_page))
             # Publish only new Gmail message-added events, atomically with the cursor.
             # Neither opening the mirror nor an initial/history sweep enters this outbox.
+            arrivals = values.pop('inbound_arrivals', ())
             db.executemany('INSERT OR IGNORE INTO mail_inbound_draft VALUES (?,?,?)',
-                           ((self.mailbox,tid,mid) for tid,mid in values.pop('inbound_arrivals',())))
+                           ((self.mailbox,tid,mid) for tid,mid in arrivals))
+            from app import chinese_reading
+            if chinese_reading.enabled():
+                db.executemany(
+                    "INSERT OR IGNORE INTO mail_chinese_reading (mailbox,thread_id,message_id,mode) VALUES (?,?,?,'summary')",
+                    ((self.mailbox,tid,mid) for tid,mid in arrivals))
             state.update(values,updated_at=time.time())
             db.execute('INSERT OR REPLACE INTO mail_sync VALUES (?,?)',(self.mailbox,json.dumps(state)))
         return state
@@ -354,6 +362,7 @@ class MailArchive:
             db.execute('DELETE FROM mail_threads WHERE mailbox=? AND id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_raw WHERE mailbox=? AND id=?',(self.mailbox,tid))
+            db.execute('DELETE FROM mail_chinese_reading WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
     def get(self, tid, *, include_state=False, history=False):
         with self.connection() as db:
             row=db.execute('''SELECT snapshot,summary,state,

@@ -1683,6 +1683,8 @@ async def history_text_source(thread:str=Query(min_length=1,max_length=128),vers
 @api.get('/threads/{thread_id}')
 async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=1,max_length=128)]=None):
     from app.mail_sync import store
+    from app.reading_routes import decorate
+    from app.chinese_reading import enabled as reading_enabled
     mirror=store()
     if message_id is not None:
         from app.selected_inbound import select
@@ -1691,15 +1693,16 @@ async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=
         value=await asyncio.to_thread(mirror.get,thread_id,include_state=True,history=True)
         if value is None:
             value=await fill_mirror(mirror,thread_id,include_state=True)
-        selected=select(with_display_fields(value),mirror.mailbox,thread_id,message_id)
+        selected=await decorate(mirror,select(with_display_fields(value),mirror.mailbox,thread_id,message_id))
         binding=current.get()
         await asyncio.to_thread(recheck)
         return {**selected,**attributes(selected),'mailbox_id':binding.box['id'] if binding else 'default'}
-    value=await asyncio.to_thread(mirror.get,thread_id,history=True)
+    value=await asyncio.to_thread(mirror.get,thread_id,history=True,include_state=reading_enabled())
     if not value:
         value=await fill_mirror(mirror,thread_id)
     from app.workbench_channels import attributes
-    return {**with_display_fields(value),**attributes(value)}
+    decorated=await decorate(mirror,with_display_fields(value))
+    return {**decorated,**attributes(value)}
 
 
 @api.get('/threads/{thread_id}/customer-history')

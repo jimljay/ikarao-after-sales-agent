@@ -442,6 +442,25 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 @media(max-width:760px){.app{grid-template-columns:92px minmax(0,1fr)}.rail .channel-nav[aria-expanded]{padding-inline:1px;gap:2px}
 #social-view{display:block;overflow:auto}#social-view>section{display:none;height:100%}#social-view[data-pane="list"] .social-list,#social-view[data-pane="thread"] .social-thread,#social-view[data-pane="draft"] .social-draft{display:flex}.social-mobile{display:inline-flex}}
 :where(#phone-view) .recognition{flex:0 1 auto;max-height:min(30dvh,220px);min-height:0;overflow:auto;overscroll-behavior:contain;padding:5px 14px;background:#f8f9f7;border-top:1px solid var(--line);scrollbar-width:thin}:where(#phone-view) .recognition[hidden]{display:none}:where(#phone-view) #phone-recognition{padding-block:2px}:where(#phone-view) #phone-recognition [data-sources]+[data-edit]{margin-left:0}:where(#phone-view) #phone-recognition .rec-fields{margin-block:1px;row-gap:2px}:where(#phone-view) .rec-head{display:flex;align-items:center;gap:8px}:where(#phone-view) .rec-name{font-size:13px}:where(#phone-view) .rec-note,:where(#phone-view) .rec-sources{color:var(--sub);font-size:12px}:where(#phone-view) .rec-head button{margin-left:auto}:where(#phone-view) .rec-head .button,:where(#phone-view) .recognition>.button{font-size:12px;padding:1px 5px;min-height:23px;height:auto}:where(#phone-view) .rec-fields{display:flex;flex-wrap:wrap;gap:3px 12px;margin:3px 0}:where(#phone-view) .rec-fields>div{display:flex;gap:4px;align-items:baseline;min-width:0}:where(#phone-view) .rec-fields dt{white-space:nowrap;color:var(--sub);font-size:12px}:where(#phone-view) .rec-fields dd.device-value{font-size:12px;padding:1px 5px;margin:0}:where(#phone-view) .rec-sources summary{cursor:pointer}:where(#phone-view) .rec-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:4px 9px}:where(#phone-view) .rec-form label{font-size:12px}:where(#phone-view) .rec-form :is(input,select){width:100%;min-width:0;font:inherit;padding:4px;border:1px solid var(--line);border-radius:5px}:where(#phone-view) .rec-actions{align-self:end;display:flex;gap:4px}:where(#phone-view) .rec-actions .button{font-size:12px;min-height:26px;padding:2px 6px}
+.message .sender .cn-entry {margin-inline-start:auto;align-self:center;flex-shrink:0;border:1px solid #d6e2da;border-radius:12px;padding:3px 9px;color:#365e49;background:#edf4ef;font:500 12px/18px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;cursor:pointer}
+.message .sender .cn-entry:hover,.message .sender .cn-entry[aria-expanded=true]{background:#e0ece4;border-color:#b8cebf}
+.cn-panel {background:#f4f7f4;color:#263b30;border-left:2px solid #8ca998;border-radius:0 5px 5px 0;padding:8px 12px 10px;margin:0 0 14px;font-size:13px}
+.cn-panel[hidden]{display:none}
+.cn-tabs{display:flex;gap:12px;margin-bottom:7px}
+.cn-tabs button{font:inherit;font-size:12px;color:#606d64;background:none;border:0;border-bottom:1px solid transparent;padding:2px 0;cursor:pointer}
+.cn-tabs button[aria-pressed=true]{color:#254f37;font-weight:600;border-color:#6b947a}
+.cn-panel dl,.cn-panel dd{margin:0}
+.cn-line{display:grid;grid-template-columns:2.1em minmax(0,1fr);column-gap:8px;padding:2px 0;line-height:1.55}
+.cn-line dt,.cn-original-tag{font-size:12px;color:#5a6a60}
+.cn-translation{white-space:pre-wrap;line-height:1.6}
+.cn-panel:not([hidden])+.email-body::before{content:"来信原文";display:block;margin-bottom:4px;color:#637168;font-size:12px}
+.cn-entry:focus-visible,.cn-tabs button:focus-visible{outline:2px solid #72947e;outline-offset:2px}
+.cn-entry::after{content:'⌄';display:inline-block;margin-inline-start:4px}
+.cn-entry[aria-expanded=true]::after{transform:rotate(180deg)}
+.cn-retry{background:none;border:0;color:#365e49;text-decoration:underline;cursor:pointer;font:inherit}
+.message .sender:has(.cn-entry)>div{min-width:0;overflow-wrap:anywhere}
+.message .sender .cn-entry{max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
 </style><style>#purchase-channel-options{display:flex;flex-wrap:wrap;gap:4px 8px}#purchase-channel-options label{display:inline-flex;align-items:center;gap:3px}#purchase-channel-options input{width:auto;min-width:0;margin:0}</style>
 </head>
 <body>
@@ -896,6 +915,7 @@ function paintThreadMessages(view){
   const historyLabel=current===turns.at(-1)||(current?.id&&current.id===turns.at(-1)?.id)?'之前的对话':'其他往来';
   panel.innerHTML=current?message(current)+(history.length?'<details class="history-messages"><summary>'+historyLabel+' · '+history.length+' 封</summary>'+history.map(message).join('')+'</details>':''):'<div class="empty-state">暂时没有对话正文</div>';
   const tier=detail.history_view;
+  if (!notice && current) bindChineseReadings(panel,view,detail,[current,...history],target?.originalBox||inbox);
   if(tier?.items?.length){
     const summary=document.createElement('details'),heading=document.createElement('summary');
     heading.textContent=tier.mode==='long_archive'?'长期归档 · 往来摘要':'往来摘要';
@@ -2599,6 +2619,171 @@ $('social-send').onclick=async()=>{
     }
   }
 };
+
+// Opening an inbox reads labels from its existing turns. Generation requires expanding a message.
+async function readChineseMessage({box, thread, id, mode, actor, retry, active, controller, revision}) {
+  const path = '/review/threads/'+encodeURIComponent(thread)+'/messages/'+encodeURIComponent(id)+'/chinese-reading?mode='+mode;
+  let sourceRevision=revision, pending=false;
+  const timeout=setTimeout(()=>controller.abort('timeout'),45000);
+  const request=async method=>{
+    if(!active())throw Error('来信已变化');
+    const response=await fetch(path,{method,credentials:'same-origin',signal:controller.signal,
+      headers:{...mailboxHeaders(box),'X-Workbench-Actor':actor}});
+    if(!response.ok)throw Error('邮件辅助阅读暂不可用');
+    const data=await response.json();
+    if(!active() || data.thread_id!==thread || data.message_id!==id || data.mode!==mode ||
+       (box && data.mailbox_id!==box.id))throw Error('来信已变化');
+    if(typeof data.source_revision!=='string'||!data.source_revision)throw Error('缺少原文版本');
+    if(sourceRevision && sourceRevision!==data.source_revision)return {status:'changed'};
+    sourceRevision=data.source_revision;
+    return data;
+  };
+  try {
+    let data=await request('GET');
+    if(data.status==='missing'||(data.status==='failed'&&retry))data=await request('POST');
+    let interval=1000;
+    while(data.status==='pending'){
+      pending=true;
+      await new Promise(resolve=>setTimeout(resolve,interval));
+      if(controller.signal.aborted)break;
+      data=await request('GET');
+      interval=Math.min(3000,interval+1000);
+    }
+    return data;
+  } catch(error) {
+    if(controller.signal.reason==='timeout' && pending)return {status:'pending',source_revision:sourceRevision};
+    throw error;
+  } finally {clearTimeout(timeout)}
+}
+
+// One open conversation owns its per-message presentation and transient read results.
+let chineseReadingContext = null;
+function bindChineseReadings(panel, view, detail, turns, box) {
+  const thread = view.thread_id;
+  const actor = status.user?.id;
+  if (!actor || !thread || !currentBox() || (detail.mailbox_id && box && detail.mailbox_id !== box.id)) return;
+  const key = JSON.stringify([actor, box?.id, box?.revision, inboxEpoch, tab, opening, thread]);
+  if (chineseReadingContext?.key !== key) {
+    for (const old of chineseReadingContext?.messages.values() || []) old.job?.abort();
+    chineseReadingContext = {key, messages:new Map()};
+  }
+  const context = chineseReadingContext;
+  const current = () => chineseReadingContext === context && status.user?.id === actor &&
+    selected?.thread_id === thread && currentBox() &&
+    key === JSON.stringify([actor, inbox?.id, inbox?.revision, inboxEpoch, tab, opening, thread]);
+  const articles = panel.querySelectorAll('article.message');
+  turns.forEach((turn, i) => {
+    const original = turn?.display_body ?? turn?.body;
+    if (!articles[i] || !turn?.id || turn.chinese_reading_eligible===false || turn.is_support || turn.is_draft ||
+        ['support','draft','system'].includes(turn.role) || !original?.trim()) return;
+    const revision=turn.chinese_reading_source_revision;
+    let state = context.messages.get(turn.id);
+    if (!state || state.original !== original || (revision && revision!==state.revision)) {
+      state?.job?.abort();
+      state = {original, revision, label:'', open:false, mode:'summary', results:new Map()};
+      context.messages.set(turn.id,state);
+    }
+    const article = articles[i];
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'cn-entry';
+    const section = document.createElement('section');
+    section.id = 'cn-reading-'+i; section.className = 'cn-panel';
+    section.lang = 'zh-CN'; section.translate = false;
+    section.setAttribute('aria-label','本封来信中文辅助阅读');
+    button.setAttribute('aria-controls',section.id);
+    article.querySelector('.sender').append(button);
+    article.querySelector('.email-body').before(section);
+    const tabs = document.createElement('div');
+    tabs.className = 'cn-tabs';
+    const contents = document.createElement('div');
+    contents.setAttribute('aria-live','polite');
+    section.append(tabs,contents);
+    const controls = new Map();
+    const stop = () => {
+      if (!state.job) return;
+      state.job.abort();
+      state.job = null;
+    };
+    for (const [mode,title] of [['summary','本封摘要'],['translation','全文翻译']]) {
+      const tabButton = document.createElement('button');
+      tabButton.type = 'button'; tabButton.textContent = title;
+      tabButton.onclick = () => { if (current()) {if (state.mode !== mode) stop(); state.mode = mode; load(mode)} };
+      controls.set(mode,tabButton); tabs.append(tabButton);
+    }
+    const render = () => {
+      if (!current() || !article.isConnected) return;
+      button.textContent = state.label || '中文摘要';
+      button.setAttribute('aria-expanded', String(state.open));
+      section.hidden = !state.open;
+      if (!state.open) return;
+      const mode = state.mode, result = state.results.get(mode);
+      for (const [m,control] of controls) control.setAttribute('aria-pressed',String(mode===m));
+      contents.replaceChildren();
+      contents.className='';
+      if (!result || state.job) {contents.textContent = mode === 'summary'?'正在读取本封摘要…':'正在读取全文翻译…';return}
+      if (result.status !== 'ready') {
+        const names={failed:'暂时无法读取。', pending:'仍在准备中。', empty:'没有可用内容。', unavailable:'当前服务不可用。',changed:'原文版本已变化，请重新打开来信。'};
+        contents.textContent=(mode==='summary'?'本封摘要：':'本封翻译：')+(names[result.status] || names.failed);
+        if (['pending','failed','unavailable'].includes(result.status)) {
+          const retryButton=document.createElement('button');
+          retryButton.type='button';retryButton.className='cn-retry';
+          retryButton.textContent=result.status==='pending'?'查看进度':'重试';
+          retryButton.onclick=()=>{if(current()){state.results.delete(mode);load(mode,true)}};
+          contents.append(' ',retryButton);
+        }
+        return;
+      }
+      if (mode === 'translation') {
+        contents.className='cn-translation';
+        contents.textContent = result.translation || '本封暂无全文翻译。';return;
+      }
+      contents.className='';
+      const list=document.createElement('dl');
+      const summary = result.summary || {};
+      const facts = Array.isArray(summary.facts)?summary.facts.filter(v=>typeof v==='string').join('；'):'';
+      for (const [name,value] of [['诉求',summary.request],['事实',facts],['时限',summary.deadline]]) {
+        if(typeof value!=='string'||!value.trim())continue;
+        const row=document.createElement('div'),term=document.createElement('dt'),description=document.createElement('dd');
+        row.className='cn-line';term.textContent=name;description.textContent=value;
+        row.append(term,description);list.append(row);
+      }
+      if(list.childElementCount)contents.append(list);
+      else contents.textContent='本封暂无可用中文摘要。';
+    };
+    state.render=render;
+    const load=async (mode,retry=false)=>{
+      if(!current())return;
+      if(state.results.has(mode)||state.job){state.render();return}
+      const controller=new AbortController();
+      state.job=controller;
+      const active=()=>current() && context.messages.get(turn.id)===state && state.job===controller && state.open && state.mode===mode;
+      state.render();
+      try {
+        const result=await readChineseMessage({box,thread,id:turn.id,mode,actor,retry,active,controller,revision:state.revision});
+        if(!active())return;
+        if(result.status==='changed'){
+          state.results.clear();state.label='';state.results.set('translation',result);state.results.set('summary',result);
+        } else {
+          state.revision=result.source_revision;
+          if(mode==='summary' && result.status==='ready')state.label=typeof result.intent_label==='string'?result.intent_label.trim():'';
+          state.results.set(mode,result);
+        }
+      } catch {
+        if(!active())return;
+        state.results.set(mode,{status:'failed'});
+      } finally {
+        if(state.job===controller){state.job=null;state.render()}
+      }
+    };
+    button.onclick=()=>{
+      if(!current())return;
+      state.open=!state.open;
+      if(state.open){state.mode='summary';load('summary')}else {stop();state.render()}
+    };
+    if(!state.results.has('summary') && typeof turn.intent_label_zh==='string')state.label=turn.intent_label_zh.trim();
+    render();
+  });
+}
 
 /*__FEATURES__*/
 init();
