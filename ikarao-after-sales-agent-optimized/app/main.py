@@ -926,10 +926,17 @@ async def lifespan(app):
     maintenance=asyncio.create_task(stability.maintenance()) if s.worker_enabled and s.state_backend=='sqlite' else None
     from app.ticket_triage_worker import loop as triage_loop
     triage_task=asyncio.create_task(triage_loop()) if s.worker_enabled and s.state_backend=='sqlite' else None
+    from app import chinese_reading
+    reading_task = None
+    if s.worker_enabled and chinese_reading.enabled() and s.state_backend == 'sqlite':
+        reading_task = asyncio.create_task(chinese_reading.loop())
     from app.facebook_inbound_sync import configured as facebook_sync_configured, loop as facebook_sync_loop
     facebook_sync = asyncio.create_task(facebook_sync_loop()) if s.worker_enabled and facebook_sync_configured() else None
     stability.watch(worker=worker,scheduler=scheduler,sync=mirror,profiles=profiles,maintenance=maintenance)
     yield
+    if reading_task:
+        reading_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):await reading_task
     if facebook_sync:
         facebook_sync.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -1344,6 +1351,8 @@ async def gmail_pubsub_webhook(payload: PubSubEnvelope):
 # Human review endpoints are separate from all automatic model tools/jobs.
 from app.review_routes import router as review_router
 app.include_router(review_router)
+from app.reading_routes import router as reading_router
+app.include_router(reading_router)
 from app import unified_inbox  # register aggregate read route before including the router
 app.include_router(mailboxes.router)
 from app.feature_routes import router as feature_router, public as public_mail_router
