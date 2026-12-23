@@ -522,6 +522,7 @@ $('verify-send').onclick=async()=>{
     // Missing receipts, idle and an unrelated ready preview do not prove non-delivery.
     if(['sent','blocked','unknown','sending'].includes(state)){delivery.set(key,state);terminalRecord(replyRecord,state)}
     else notify('暂时无法确认，请核对 Gmail 已发送记录。');
+    if(state==='sent'){callClearFailure('send');callClearModalError()}
   }catch(e){notify(e.message)}finally{setBusy(false)}
 };
 function samePreview(context){
@@ -1824,7 +1825,9 @@ $('write-send').onclick=()=>{
 };
 $('write-verify').onclick=()=>writeAction(async w=>{
   const result=await api(newPath(w)+'/send-status','GET',undefined,w.box);
-  if(write===w)writeOutcome(w,['sent','blocked'].includes(result.state)?result.state:'unknown');
+  if(write!==w)return;
+  writeOutcome(w,['sent','blocked'].includes(result.state)?result.state:'unknown');
+  if(result.state==='sent')callClearFailure('write');
 });
 
 // Settings writes use the revision returned for the selected scope.

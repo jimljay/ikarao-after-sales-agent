@@ -1,6 +1,8 @@
 """Offline coverage for the human send path and Gmail worker transports."""
 import base64
+import gzip
 import hashlib
+import http.client
 import os
 import ssl
 import threading
@@ -15,7 +17,7 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from app import diagnostics, gmail_scheduler, main, review_mail, review_routes, stability, workbench_channels
-from app.gmail_client import GmailServiceClient
+from app.gmail_client import GmailServiceClient, _NoPostRetryHttp
 from tests import test_api
 
 
@@ -347,6 +349,53 @@ class TestSendSnapshot(unittest.TestCase):
         self.assertEqual(response.headers['X-Send-State'], 'changed')
         self.assertEqual(self.threads.get.call_args.kwargs['format'], 'metadata')
         self.drafts.send.assert_not_called()
+
+
+class TestNoPostRetryHttp(unittest.TestCase):
+    def setUp(self):
+        self.http = _NoPostRetryHttp()
+        self.url = 'https://example.invalid/messages'
+        self.conn = Mock(sock=None)
+        self.http.connections['https:example.invalid'] = self.conn
+        self.disconnect = http.client.RemoteDisconnected('Remote end closed connection without response')
+        self.response = Mock(spec=http.client.HTTPResponse, status=200, reason='OK', version=11)
+        self.response.getheaders.return_value = [('Content-Encoding', 'gzip')]
+        self.response.read.return_value = gzip.compress(b'ok')
+
+    def test_post_disconnect_closes_without_replay(self):
+        self.conn.getresponse.side_effect = [self.disconnect, self.response]
+        with self.assertRaises(http.client.RemoteDisconnected) as raised:
+            self.http.request(self.url, method='POST', body=b'message')
+        self.assertIs(raised.exception, self.disconnect)
+        self.conn.request.assert_called_once()
+        self.conn.getresponse.assert_called_once_with()
+        self.conn.close.assert_called_once_with()
+
+    def test_get_retries_disconnect_and_returns_second_response(self):
+        self.conn.getresponse.side_effect = [self.disconnect, self.response]
+        response, content = self.http.request(self.url, method='GET')
+        self.assertEqual(self.conn.request.call_count, 2)
+        self.assertEqual(self.conn.getresponse.call_count, 2)
+        self.assertEqual((response.status, content), (200, b'ok'))
+
+    def test_post_reads_and_decompresses_once(self):
+        self.conn.getresponse.return_value = self.response
+        response, content = self.http.request(self.url, method='POST', body=b'message')
+        self.conn.connect.assert_called_once_with()
+        self.conn.request.assert_called_once()
+        self.response.read.assert_called_once_with()
+        self.assertEqual((response.status, content), (200, b'ok'))
+
+    def test_gmail_transports_use_single_attempt_writes(self):
+        with patch('googleapiclient.discovery.build') as build, patch('app.document_reading.prepare_context'):
+            gmail = GmailServiceClient('client', 'secret', 'refresh')
+            gmail.worker_client('interactive')
+            gmail.prepare_document_files({})
+        self.assertEqual(build.call_count, 3)
+        for invocation in build.call_args_list:
+            transport = invocation.kwargs['http'].http
+            self.assertIsInstance(transport, _NoPostRetryHttp)
+            self.assertEqual(transport.timeout, 30)
 
 
 class TestGmailTransport(unittest.IsolatedAsyncioTestCase):

@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import base64
 import re
+import socket
 import threading
 from email.message import EmailMessage
 from email.utils import formataddr
 from typing import Any, Dict, List, Optional, Set, Tuple
 from functools import partial
+
+import httplib2
+
 from app.gmail_quota import counted_request, identity_keys
 
 from app.email_parser import (
@@ -31,6 +35,35 @@ DRAFT_ONLY_SCOPES = [
 
 STATUS_LABELS = ("AI-Draft-Ready", "AI-Need-Order-ID", "AI-Escalation")
 PROCESSED_LABEL = "AI-Processed"
+
+
+class _NoPostRetryHttp(httplib2.Http):
+    """A lost response can follow a successful Gmail write. Never replay it here."""
+
+    def _conn_request(self, conn, request_uri, method, body, headers):
+        if str(method).upper() in ('GET', 'HEAD', 'OPTIONS'):
+            return super()._conn_request(conn, request_uri, method, body, headers)
+
+        try:
+            if conn.sock is None:
+                conn.connect()
+            conn.request(method, request_uri, body, headers)
+            response = conn.getresponse()
+            content = response.read()
+        except socket.gaierror:
+            conn.close()
+            raise httplib2.ServerNotFoundError(f"Unable to find the server at {conn.host}") from None
+        except Exception:
+            conn.close()
+            raise
+
+        response = httplib2.Response(response)
+        content = httplib2._decompressContent(response, content, getattr(self, 'limit_kwargs', {}))
+        return response, content
+
+
+def _make_http() -> _NoPostRetryHttp:
+    return _NoPostRetryHttp(timeout=30)
 
 
 class GmailServiceClient:
@@ -61,7 +94,6 @@ class GmailServiceClient:
             client_secret=client_secret,
             scopes=DRAFT_ONLY_SCOPES,
         )
-        import httplib2
         from google_auth_httplib2 import AuthorizedHttp
         import copy
         self._worker_clients=threading.local()
@@ -71,7 +103,7 @@ class GmailServiceClient:
         self._sync_reader=None
         self._document_credentials=copy.copy(creds)
         self._document_reader=None
-        self.service = build("gmail", "v1", http=AuthorizedHttp(creds, http=httplib2.Http(timeout=30)),
+        self.service = build("gmail", "v1", http=AuthorizedHttp(creds, http=_make_http()),
                              requestBuilder=self._request_builder,cache_discovery=False)
         self.support_email = support_email.lower()
         self.min_attachment_bytes = min_attachment_bytes
@@ -564,12 +596,11 @@ class GmailServiceClient:
             clients=self._worker_clients.clients={}
         if lane not in clients:
             import copy
-            import httplib2
             from google_auth_httplib2 import AuthorizedHttp
             from googleapiclient.discovery import build
             reader=copy.copy(self)
             credentials=copy.copy(self._sync_credentials)
-            http=AuthorizedHttp(credentials,http=httplib2.Http(timeout=30))
+            http=AuthorizedHttp(credentials,http=_make_http())
             reader.service=build('gmail','v1',http=http,requestBuilder=self._request_builder,cache_discovery=False)
             reader._label_cache={}
             reader._document_reader=reader
@@ -611,11 +642,10 @@ class GmailServiceClient:
         # Independent HTTP connection so a large attachment cannot monopolize
         # the transport used to open a thread, find a draft, or finish a save.
         if self._document_reader is None:
-            import httplib2
             from google_auth_httplib2 import AuthorizedHttp
             from googleapiclient.discovery import build
             from types import SimpleNamespace
-            http=AuthorizedHttp(self._document_credentials,http=httplib2.Http(timeout=30))
+            http=AuthorizedHttp(self._document_credentials,http=_make_http())
             self._document_reader=SimpleNamespace(support_email=self.support_email,
                 service=build('gmail','v1',http=http,requestBuilder=self._request_builder,cache_discovery=False))
         return prepare_context(self._document_reader, context)

@@ -115,7 +115,7 @@ async function checkSendFeedback(){
       }
     }finally{context.fetch=previousFetch}
   }
-  async function verifyBlocked(id,path){
+  async function verifyDelivery(id,path){
     assert.equal(hidden(id),false);
     await element(id).onclick();
     assert.equal(calls.at(-1).url,path+'/send-status');
@@ -142,7 +142,8 @@ async function checkSendFeedback(){
   assert.equal(element('toast').textContent,reason);
   checkFailure('发送邮件失败',replyPath+'/send');
   assert.ok(hidden('send'));
-  await verifyBlocked('verify-send',replyPath);
+  await verifyDelivery('verify-send',replyPath);
+  checkFailure('发送邮件失败',replyPath+'/send');
   await element('send').onclick();
   checkCleared();
   assert.equal(element('approved').checked,false);
@@ -172,10 +173,44 @@ async function checkSendFeedback(){
   await checkPost('write-send',writePath+'/send',failure(),'compose-1');
   checkFailure('发送新邮件失败',writePath+'/send');
   assert.ok(hidden('write-preview'));
-  await verifyBlocked('write-verify',writePath);
+  await verifyDelivery('write-verify',writePath);
+  checkFailure('发送新邮件失败',writePath+'/send');
   await previewNewMail('compose-2');
   await checkPost('write-send',writePath+'/send',Response.json({status:'sent'}),'compose-2');
   assert.equal(element('write-title').textContent,'邮件已发送');
+  checkCleared();
+
+  // A lost POST response can be resolved by checking the receipt, without re-previewing.
+  const lostReply={...reply,id:'lost-reply',thread_id:'lost-reply-thread'};
+  const lostWrite={...compose,id:'lost-write',thread_id:'lost-write-thread'};
+  const lostReplyPath='/review/drafts/'+lostReply.id,lostWritePath='/review/drafts/'+lostWrite.id;
+  const previousHandler=handler;
+  handler=async(url,...args)=>{
+    if(url.endsWith('/send-status'))return {state:'sent'};
+    if(url===lostReplyPath+'/prepare-send')return {token:'reply-3',draft:lostReply,mailbox};
+    if(url==='/review/compose/drafts')return {draft:lostWrite};
+    return previousHandler(url,...args);
+  };
+  element('write-reset').onclick();
+  for(const field of ['to','subject','body'])element('write-'+field).value=lostWrite[field];
+  await checkPost('write-preview',lostWritePath+'/prepare-send',Response.json({token:'compose-3',draft:lostWrite,mailbox}));
+  approve('write-approved');
+  await checkPost('write-send',lostWritePath+'/send',failure(),'compose-3');
+  checkFailure('发送新邮件失败',lostWritePath+'/send');
+  assert.match(element('write-note').textContent,/发送结果未确认/);
+  await verifyDelivery('write-verify',lostWritePath);
+  assert.equal(element('write-title').textContent,'邮件已发送');
+  checkCleared();
+  element('write-close').onclick();
+
+  await openDraft(lostReply);
+  await element('send').onclick();
+  approve('approved');
+  await checkPost('final-send',lostReplyPath+'/send',failure(),'reply-3');
+  checkFailure('发送邮件失败',lostReplyPath+'/send');
+  assert.match(element('delivery-state').textContent,/发送结果未确认/);
+  await verifyDelivery('verify-send',lostReplyPath);
+  assert.match(element('delivery-state').textContent,/此草稿已发送/);
   checkCleared();
 }
 (async()=>{
