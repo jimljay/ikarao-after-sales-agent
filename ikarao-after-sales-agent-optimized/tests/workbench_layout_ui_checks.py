@@ -547,6 +547,10 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
       return openRow('alpha')
     }""")
     loaded('alex@example.test')
+    # Opening an already selected conversation may reuse the old profile. Start
+    # the late-photo scenario only after its initial profile has been loaded.
+    page.evaluate("document.getElementById('customer-retry').onclick()")
+    page.wait_for_function("document.getElementById('consultation-models').textContent==='Ikarao Break X1'")
     assert chips.inner_text()=='Ikarao Break X1'
     page.evaluate("selected.subject='Break X1 label';showThread(selected)")
     page.locator('#editor').fill('Please keep this unsaved text.')
@@ -574,6 +578,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.evaluate("delete fixture.semanticTurns;openRow('beta')");loaded('blair@example.test')
     assert serial not in panel.inner_text()
     page.evaluate("openRow('alpha')");loaded('alex@example.test')
+    page.wait_for_function("n=>document.querySelector('.serial-field dd')?.textContent===n",arg=serial)
     assert full.inner_text()==serial
     passed('Late same-revision label OCR fills the original SN field without re-drafting, survives narrow layout, switching and reopening')
     page.evaluate("""()=>{
