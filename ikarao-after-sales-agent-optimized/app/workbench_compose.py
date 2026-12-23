@@ -9,6 +9,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from app import review_routes as review
 from app.feature_routes import store, actor
@@ -212,15 +213,36 @@ async def phone_status(request:Request):
 
 @router.get('/phone-sync/{key}/{kind}')
 def phone_media(request:Request,key:str,kind:Literal['audio','transcript']):
-    from app.zoom_phone import authorized_record
-    from app.zoom_phone_media import get_media,selected_transcript
-    record=authorized_record(key,request.state.actor)
-    if kind=='transcript':
-        data=selected_transcript(record)
-        if authorized_record(key,request.state.actor).get('transcript_file')!=record.get('transcript_file'):
-            raise HTTPException(409,'通话转写已更新，请重新打开。')
-        return {'text':data['text']}
-    return get_media(record,kind,request.headers.get('range'))
+    from app.zoom_phone import authorized_record, channel_target
+    from app.zoom_phone_media import get_media
+    from app.zoom_personal_media import read, session
+    from app import zoom_call_summary
+    from time import time
+    actor = request.state.actor
+    byte_range = request.headers.get('range') if kind == 'audio' else None
+    member_key = key.startswith('zoom_history_')
+    record = None if member_key else authorized_record(key, actor)
+    recording_id = record['recording_id'] if record else None
+    if kind == 'transcript' and zoom_call_summary.enabled() and zoom_call_summary.target_802():
+        saved = zoom_call_summary.cached_transcript(key, actor, recording_id=recording_id)
+        state = saved['state']
+        if state == 'restricted':
+            raise HTTPException(403, '文字稿本人访问受限。')
+        if state == 'ready':
+            from app.main import get_settings
+            summary = saved['summary'] if zoom_call_summary.configured(get_settings()) else {'state':'unavailable'}
+            data = {'text': saved['text'], 'summary': summary, 'source_state': state}
+        else:
+            data = {'source_state': state}
+        return JSONResponse(data, headers={'Cache-Control': 'private, no-store'})
+    if (kind == 'audio' and record and record.get('confirmed_audio_file')
+            and record['confirmed_audio_file'] == record.get('audio_file')
+            and not session(channel_target(), time())):
+        return get_media(record, kind, byte_range)
+    result = read(key, actor, kind, byte_range, recording_id=recording_id)
+    if kind == 'audio':
+        return result
+    return JSONResponse({'text': result['text']}, headers={'Cache-Control': 'private, no-store'})
 
 
 

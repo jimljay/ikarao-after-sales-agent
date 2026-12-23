@@ -44,7 +44,9 @@ def clean(row, target, start, end):
                      if isinstance(row.get(name),str) and 0<len(row[name])<=160),None)
     return dict(key='zoom_history_'+hashlib.sha256(json.dumps([*target,*identity]).encode()).hexdigest(),
                 date_time=utc(ts), caller_number=peer, result=LABELS.get(row.get('result'),'来电'),
-                call_id=row.get('call_id') or '', recording_id=record_id, metadata_only=True)
+                call_id=row.get('call_id') or '', recording_id=record_id, call_element_id=eid, metadata_only=True,
+                member_automatic=(row.get('callee_user_id') == target[2]
+                                  and str(row.get('recording_type','')).casefold() == 'automatic'))
 
 def reconcile(fetch, store, target, now):
     """The caller must have verified 802's user-level token; commit only after all pages."""
@@ -84,6 +86,15 @@ def reconcile(fetch, store, target, now):
 def merge(history, recordings, fields, now=None):
     allowed=[r for r in recordings if not r.get('restricted')]
     items={r['key']:{k:r[k] for k in fields if k in r} for r in allowed}
+    for record in allowed:
+        item = items[record['key']]
+        item['audio_ready'] = bool(record.get('audio_file') and record.get('confirmed_audio_file') == record['audio_file'])
+        # A recording-level owner flag does not grant independent transcript access.
+        item['transcript_ready'] = False
+        if record.get('audio_file') and not item['audio_ready']:
+            item['media_state'] = '本人录音权限待核实'
+        if record.get('transcript_file'):
+            item['transcript_state'] = '本人文字稿权限待核实'
     if history and 0 <= (time.time() if now is None else now)-history.get('synced_at',0) < 600:
         rows=history['rows']
         by_recording={r['recording_id']:r for r in recordings if r.get('recording_id')}
@@ -96,9 +107,15 @@ def merge(history, recordings, fields, now=None):
             if not rid and cid and count_media[cid]==count_calls[cid]==1:
                 match=by_call[cid]
             if match and not match.get('restricted'):
-                items[match['key']]['result']=row['result']
+                item=items[match['key']]
+                item['result']=row['result']
+                item['member_key']=row['key']
                 continue
             item={k:row[k] for k in ('key','date_time','caller_number','result','metadata_only')}
             item['media_state']='录音受限' if match else ('录音尚未就绪' if rid else '无可用录音')
+            item['transcript_state']=(
+                '工作台未取得这通来电的文字稿访问许可。' if match else
+                '已收到录音编号，暂未取得对应的录音或文字稿。' if rid else
+                '尚未匹配到这通来电的录音，暂无文字稿。')
             items[item['key']]=item
     return sorted(items.values(),key=lambda r:r.get('date_time',''),reverse=True)

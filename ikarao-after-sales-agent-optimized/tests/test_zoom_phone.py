@@ -105,7 +105,7 @@ class ZoomPhoneEvents(unittest.TestCase):
             response = self.notification('phone.recording_transcript_completed', call_id='other',
                                          owner=dict(owner, has_access_permission=False))
             self.assertEqual(response.status_code, 204)
-            self.assertEqual(self.rows(), [{**original, 'restricted': True}])
+            self.assertEqual(self.rows(), [{**original, 'restricted': True, 'owner_denied': True}])
 
     def test_soft_deleted_webhook_only_restricts_existing_record(self):
         owner = {'type': 'user', 'id': 'target', 'extension_number': 802, 'has_access_permission': True}
@@ -120,10 +120,10 @@ class ZoomPhoneEvents(unittest.TestCase):
             original['revocation_seq'] = seq
             response = self.notification('phone.recording_transcript_completed', owner=owner, soft_deleted=True)
             self.assertEqual(response.status_code, 204)
-            self.assertEqual(self.rows(), [{**original, 'restricted': True}])
+            self.assertEqual(self.rows(), [{**original, 'restricted': True, 'owner_denied': True}])
 
         self.assertEqual(self.notification(owner=owner).status_code, 204)
-        self.assertEqual(self.rows(), [{**original, 'restricted': True}])
+        self.assertEqual(self.rows(), [{**original, 'restricted': True, 'owner_denied': True}])
 
     def test_filtered_webhook_revocation_only_restricts_existing_record(self):
         owner = {'type': 'user', 'id': 'target', 'has_access_permission': True}
@@ -145,7 +145,7 @@ class ZoomPhoneEvents(unittest.TestCase):
                         original['revocation_seq'] = seq
                         response = self.notification('phone.recording_transcript_completed', **event)
                         self.assertEqual(response.status_code, 204)
-                        self.assertCountEqual(self.rows(), [*before, {**original, 'restricted': True}])
+                        self.assertCountEqual(self.rows(), [*before, {**original, 'restricted': True, 'owner_denied': True}])
 
     def test_soft_deleted_webhook_still_validates_recording_and_call_ids(self):
         for change in ({'id': ''}, {'id': 1}, {'call_id': 1}):
@@ -269,7 +269,7 @@ class ZoomPhoneEvents(unittest.TestCase):
                 start = time.monotonic()
                 try:
                     with self.assertRaises(HTTPException) as error:
-                        media.get_media({'audio_file': 'file'}, 'audio')
+                        media.get_media({'audio_file': 'file', 'confirmed_audio_file': 'file'}, 'audio')
                     elapsed = time.monotonic() - start
                     self.assertEqual((error.exception.status_code, error.exception.detail),
                                      (504, 'Zoom 媒体读取超时。'))
@@ -346,8 +346,6 @@ class ZoomPhoneEvents(unittest.TestCase):
         from app import zoom_phone_media as media
         from fastapi import HTTPException
         calls=[]
-        self.configure_oauth()
-
         def streamed_json(data):
             return httpx.Response(200, stream=httpx.ByteStream(json.dumps(data).encode()))
 
@@ -361,9 +359,9 @@ class ZoomPhoneEvents(unittest.TestCase):
             return streamed_json({'segments':[{'text':'Synthetic transcript.'}]})
         with patch.object(httpx,'HTTPTransport',side_effect=lambda **kw:httpx.MockTransport(transport)):
             for _ in range(2):
-                result=media.get_media({'transcript_file':'example-id'},'transcript')
+                result=media.get_media({'transcript_file':'example-id'},'transcript',member_token='member-fixture')
                 self.assertEqual(result['text'],'Synthetic transcript.')
-        self.assertEqual(calls.count(('zoom.us','/oauth/token',True)),1)
+        self.assertEqual(calls.count(('zoom.us','/oauth/token',True)),0)
         self.assertEqual(calls.count(('example.zoom.us','/transcript/content',False)),2)
         self.assertIsNone(media.media_id('https://example.org/recording/download/audio','audio'))
 
@@ -375,12 +373,10 @@ class ZoomMediaLimits(unittest.IsolatedAsyncioTestCase):
         self.factory = self.enterContext(patch.object(httpx, 'HTTPTransport'))
         self.transport = self.factory.return_value
         self.token = self.enterContext(patch.object(media, 'token', return_value='synthetic'))
-        self.enterContext(patch.object(media, '_transcripts', {}))
+        self.enterContext(patch.object(media, '_inflight_text', {}))
         self.enterContext(patch.object(media, '_audio_slots', threading.BoundedSemaphore(1)))
 
-    def test_transcript_deadline_spans_redirect_and_body_then_retry_is_cached(self):
-        record = {'key': 'one', 'transcript_file': 'file'}
-
+    def test_transcript_deadline_spans_redirect_and_body_then_allows_retry(self):
         def slow_body():
             yield b'{"text":'
             self.clock.return_value = 131.0
@@ -398,25 +394,25 @@ class ZoomMediaLimits(unittest.IsolatedAsyncioTestCase):
 
         self.transport.handle_request.side_effect = download
         with self.assertRaises(HTTPException) as error:
-            media.selected_transcript(record)
+            media.member_transcript('file', None, 'member-fixture')
         self.assertEqual((error.exception.status_code, error.exception.detail), (504, 'Zoom 媒体读取超时。'))
-        self.token.assert_called_once_with(self.transport, deadline=130.0)
+        self.token.assert_not_called()
         self.assertTrue(late.is_closed)
         self.transport.close.assert_called_once_with()
-        self.assertEqual(media._transcripts, {})
+        self.assertEqual(media._inflight_text, {})
 
         def retry(request):
             self.clock.return_value = 150.0
             return httpx.Response(200, stream=httpx.ByteStream(b'{"text":"ready"}'))
 
         self.transport.handle_request.side_effect = retry
-        self.assertEqual(media.selected_transcript(record)['text'], 'ready')
+        self.assertEqual(media.member_transcript('file', None, 'member-fixture')['text'], 'ready')
         self.clock.return_value = 161.0
-        self.assertEqual(media.selected_transcript(record)['text'], 'ready')
-        self.assertEqual(self.factory.call_count, 2)
+        self.assertEqual(media.member_transcript('file', None, 'member-fixture')['text'], 'ready')
+        self.assertEqual(self.factory.call_count, 3)
 
     def audio(self):
-        return media.get_media({'audio_file': 'file'}, 'audio')
+        return media.get_media({'audio_file': 'file', 'confirmed_audio_file': 'file'}, 'audio')
 
     def assert_slot_free(self):
         self.assertTrue(media._audio_slots.acquire(blocking=False))
@@ -429,7 +425,7 @@ class ZoomMediaLimits(unittest.IsolatedAsyncioTestCase):
                                                         'content-type': 'audio/mpeg'}, content=iter([b'unread']))
                 self.transport.handle_request.return_value = response
                 with self.assertRaises(HTTPException) as error:
-                    media.get_media({kind + '_file': 'file'}, kind)
+                    media.get_media({kind + '_file': 'file'}, kind, member_token='member-fixture')
                 self.assertEqual((error.exception.status_code, error.exception.detail),
                                  (502, 'Zoom 返回了不支持的内容编码。'))
                 self.assertFalse(response.is_stream_consumed)
@@ -475,7 +471,7 @@ class ZoomMediaLimits(unittest.IsolatedAsyncioTestCase):
         response = httpx.Response(200, content=stalled_body())
         self.transport.handle_request.return_value = response
         with self.assertRaises(HTTPException) as error:
-            media.get_media({'transcript_file': 'file'}, 'transcript')
+            media.get_media({'transcript_file': 'file'}, 'transcript', member_token='member-fixture')
         self.assertEqual((error.exception.status_code, error.exception.detail), (504, 'Zoom 媒体读取超时。'))
         self.assertTrue(response.is_closed)
         self.transport.close.assert_called_once_with()

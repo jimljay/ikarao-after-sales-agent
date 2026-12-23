@@ -64,3 +64,5 @@ systemctl enable --now ikarao-zoom-802.timer
 运行结果用 `journalctl -u ikarao-zoom-802.service` 查看。日志仅含计数或错误类型。停用本项使用 `systemctl disable --now ikarao-zoom-802.timer`，保留已接收的来电和已授权的访问设置。
 
 802 本人通话历史使用单独的用户级授权，仅需 phone:read:list_call_logs。将发证后已核对 802 所有者的刷新凭据保存在系统专用的 0700 目录中，文件模式 0600，保存于 /opt/ikarao-zoom-802/user-history-private，主机脚本原子轮换，短期读取令牌仅通过标准输入交给工作台。安装 scripts/sync_history_host.py 到 /opt/ikarao-zoom-802/sync_history_host.py。不要挂到业务 .data、镜像、升级压缩包或代码库。原有录音账号授权单独管理。工作台新版已核实且个人授权已就绪后才安装启用 ikarao-zoom-802-history.service/timer。在激活前先运行一次 service 核对本人、返回元素及当日数量。每两分钟重读最多近 28 天的本人呼入，保存最近 1000 个元素并在完整分页后替换；超过十分钟无成功授权查询的历史快照不向客服显示。无录音、录音受限的来电不获得播放器或转写访问权限。停止仅使用 systemctl disable --now ikarao-zoom-802-history.timer。
+
+802 本人媒体可选。继续使用同一单成员授权和同一个历史定时器。保留通话历史 scope，可额外允许 phone:read:call_recording 逐通检查及播放，phone:read:recording_transcript 只读取 Zoom 已生成的文字稿。两项均使用用户令牌。主机端换证和成员校验通过后，只将短期凭据经标准输入传递给容器，短暂保存在私有 tmpfs 文件，过期后拒绝读取；刷新凭据仍留在主机。定时器按历史中的录音和通话分段标识检查，不需要全账号或录音列表权限。打开媒体时重新检查本人通话归属及 Zoom 的实际读取响应。已有权限拒绝、服务异常、无录音分别显示；不把管理员可获取的文件链接用于开放受限录音。上线新代码后，先核对历史-only 模式的两轮成功同步，再更新仅 802 的授权。

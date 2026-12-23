@@ -54,12 +54,12 @@ class ZoomCatchup(unittest.TestCase):
         self.owner = {'id': 'owner', 'type': 'user', 'extension_number': 802}
         self.row = dict(owner={**self.owner,'has_access_permission':True}, recording_type='Automatic',
                         id='r1', call_id='c1', call_element_id='e1', direction='inbound', date_time=zoom.iso(self.now))
-        self.detail = {}
+        self.detail = None
         self.rows = [self.row]
 
     def get(self, path):
         if path.startswith('call_element/'):
-            return self.detail
+            return self.row if self.detail is None else self.detail
         from urllib.parse import parse_qs, urlsplit
         query = parse_qs(urlsplit(path).query)
         self.assertRegex(query['from'][0], r'Z$')
@@ -115,7 +115,20 @@ class ZoomCatchup(unittest.TestCase):
         self.row['owner'] = dict(self.owner,has_access_permission=True)
         store_events(*self.target,'audio_ready',[self.row],self.begin)
         self.assertEqual(len(self.visible()),1)
+        self.assertFalse(self.visible()[0]['audio_ready'])
+
+    def test_list_alone_cannot_authorize_an_audio_file(self):
+        self.row['download_url']='https://zoom.us/recording/download/file'
+        for detail in (dict(self.row,owner=self.owner),dict(self.row,call_element_id='different')):
+            self.detail=detail
+            self.run_scan()
+            self.assertEqual(self.visible(),[])
+        self.detail=dict(self.row)
+        self.run_scan(self.now+901)
         self.assertTrue(self.visible()[0]['audio_ready'])
+        self.detail=dict(self.row,owner=self.owner)
+        self.run_scan(self.now+1802)
+        self.assertFalse(self.visible()[0]['audio_ready'])
 
     def test_existing_explicit_denial_can_only_change_on_matching_permission(self):
         self.row['owner'] = dict(self.owner,has_access_permission=False)
@@ -148,7 +161,7 @@ class ZoomCatchup(unittest.TestCase):
         with self.assertRaises(HTTPException) as error:
             authorized_record(original['key'], self.agent)
         self.assertEqual(error.exception.status_code, 404)
-        self.assertEqual(self.store.get(original['key'])['revocation_seq'], 1)
+        self.assertEqual(self.store.get(original['key'])['revocation_seq'], original['revocation_seq']+1)
 
     def test_recheck_revokes_previous_access_when_only_details_deny(self):
         self.run_scan()
@@ -183,7 +196,8 @@ class ZoomCatchup(unittest.TestCase):
         counts = zoom.reconcile(self.get, self.store, self.target, self.begin, self.now,
                                 check_details=True, new_from=self.begin)
         self.assertEqual(counts, {'eligible': 1, 'deleted': 1})
-        self.assertEqual(self.store.zoom_recordings(*self.target), [{**original, 'restricted': True}])
+        self.assertEqual(self.store.zoom_recordings(*self.target),
+                         [{**original, 'restricted': True, 'owner_denied': True, 'revocation_seq': 1}])
         self.assertEqual(self.visible(), [])
 
     def test_matches_requires_explicit_automatic_type_and_owner_extension(self):
@@ -237,7 +251,7 @@ class ZoomCatchup(unittest.TestCase):
         responses = [{'recordings':[self.row], 'next_page_token':'another'}, zoom.ListError(429,300)]
         def get(path):
             if path.startswith('call_element/'):
-                return {}
+                return self.row if self.detail is None else self.detail
             item = responses.pop(0)
             if isinstance(item,Exception):
                 raise item
@@ -249,4 +263,5 @@ class ZoomCatchup(unittest.TestCase):
         self.run_scan(self.now+301)
         self.row['transcript_download_url'] = 'https://zoom.us/phone/recording_transcript/download/late'
         self.run_scan(self.now+zoom.DAY*3)
-        self.assertTrue(self.visible()[0]['transcript_ready'])
+        self.assertFalse(self.visible()[0]['transcript_ready'])
+        self.assertEqual(self.store.zoom_recordings(*self.target)[0]['transcript_file'], 'late')

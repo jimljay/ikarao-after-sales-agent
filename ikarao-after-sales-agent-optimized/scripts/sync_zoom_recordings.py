@@ -9,7 +9,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from app.zoom_phone import channel_target, recording_eligible, store_events, timestamp
+from app.zoom_phone import channel_target, member_binding, recording_eligible, recording_key, store_events, timestamp
 from app.zoom_phone_media import limited, media_id, request, token
 
 DAY = 86400
@@ -74,15 +74,21 @@ def exact_detail_permission(get, row, target, start, end):
         if exc.status in (403, 404):
             return None
         raise
-    if detail.get('id') == row['id'] and matches(detail, target, start, end):
+    if (detail.get('id') == row['id'] and detail.get('call_element_id') == element
+            and row.get('call_id') and detail.get('call_id') == row['call_id']
+            and matches(detail, target, start, end)):
         return _SOFT_DELETED if detail.get('soft_deleted') is True else detail['owner'].get('has_access_permission')
     return None
 
 
 def restrict_existing(store, key):
     def restrict(current):
-        if current and not current.get('restricted'):
-            return {**current, 'restricted': True}, None
+        if current and (not current.get('restricted') or not current.get('owner_denied')
+                        or current.get('confirmed_audio_file')):
+            record = {**current, 'restricted': True, 'owner_denied': True,
+                      'revocation_seq': (current.get('revocation_seq') or 0) + 1}
+            record.pop('confirmed_audio_file', None)
+            return record, None
         return None, None
 
     store._atomic(key, restrict)
@@ -94,7 +100,7 @@ def reconcile(get, store, target, start, end, check_details, new_from):
         if not matches(row, target, start, end):
             continue
         counts['eligible'] += 1
-        key = 'zoom_recording_' + hashlib.sha256(json.dumps([*target, row['id']]).encode()).hexdigest()
+        key = recording_key(target, row['id'])
         previous = store.get(key)
         if row.get('soft_deleted') is True:
             restrict_existing(store, key)
@@ -105,30 +111,36 @@ def reconcile(get, store, target, start, end, check_details, new_from):
         permission = row['owner'].get('has_access_permission')
         # The admin list and signed media URLs alone do not establish the owner's permission.
         pending = not previous or previous.get('kind') == 'zoom_access_pending'
+        audio = media_id(row.get('download_url'), 'audio')
+        needs_grant = pending or previous.get('restricted') or (
+            audio and previous.get('confirmed_audio_file') != audio)
         if permission is not False and (check_details or (
-                permission is True and (pending or previous.get('restricted')))):
+                permission is True and needs_grant)):
             detail_permission = exact_detail_permission(get, row, target, start, end)
             if detail_permission is _SOFT_DELETED:
                 restrict_existing(store, key)
                 counts['deleted'] += 1
                 continue
-            if type(detail_permission) is bool or (previous and previous.get('restricted')):
-                permission = detail_permission
+            permission = detail_permission
         if pending and type(permission) is not bool:
             # Keep a private receipt under the same ID. The regular signed ingress can still
             # supersede it if a delayed webhook arrives. No playable record is created.
             pending_row = {'kind': 'zoom_access_pending', 'date_time': row['date_time']}
-            store._atomic(key, lambda old: (pending_row if old is None else None, None))
+            binding = member_binding(row)
+            if binding:
+                pending_row['member_binding'] = binding
+            store._atomic(key, lambda old: (pending_row if old is None or
+                          (old.get('kind') == 'zoom_access_pending' and not old.get('owner_denied') and old != pending_row)
+                          else None, None))
             counts['pending_permission'] += 1
             continue
         item = dict(row, owner=dict(row['owner']))
-        if permission is False:
-            item['owner']['has_access_permission'] = False
+        item['owner']['has_access_permission'] = permission
         if previous and previous.get('restricted') and permission is True:
             # Require an unchanged restricted snapshot. A concurrent provider event wins.
             def grant(current):
                 if current == previous:
-                    return {**current, 'restricted': False}, True
+                    return {**current, 'restricted': False, 'owner_denied': False}, True
                 return None, False
             store._atomic(key, grant)
         fields = []
@@ -137,7 +149,7 @@ def reconcile(get, store, target, start, end, check_details, new_from):
             if media_id(row.get(url), kind):
                 fields.append(field)
         for field in fields or ['recording_listed']:
-            store_events(*target, field, [item], start, allow_create_restricted=True)
+            store_events(*target, field, [item], start, list_snapshot=True)
         current = store.get(key)
         counts['new' if previous is None else 'changed' if current != previous else 'matched'] += 1
         if current.get('restricted'):

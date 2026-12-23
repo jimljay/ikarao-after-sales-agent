@@ -48,6 +48,24 @@ def timestamp(value):
         return None
 
 
+def recording_key(target, rid):
+    digest = hashlib.sha256(json.dumps([*target, rid]).encode()).hexdigest()
+    return 'zoom_recording_' + digest
+
+
+def member_binding(item):
+    # From a signed event or the configured recording list. This identifies a
+    # resource; only the member-authenticated content operation can authorize it.
+    owner = item.get('owner') or {}
+    accepted = item.get('accepted_by') or {}
+    if (isinstance(accepted, dict) and item.get('recording_type') == 'Automatic' and item.get('direction') == 'inbound'
+            and str(owner.get('extension_number')) == '802'
+            and str(accepted.get('extension_number', '802')) == '802'
+            and item.get('call_id') and item.get('call_element_id')):
+        return dict(call=item['call_id'], element=item['call_element_id'], rid=item['id'],
+                    audio=media_id(item.get('download_url'), 'audio'))
+
+
 def recording_eligible(item, owner_type, owner_id, extension, cutoff, *, end=None, require_explicit=False):
     """Webhooks may omit the owner extension and recording type. Poll results must supply both."""
     if not isinstance(item, dict) or item.get('direction') != 'inbound':
@@ -76,19 +94,19 @@ def recording_eligible(item, owner_type, owner_id, extension, cutoff, *, end=Non
     return started is not None and started >= cutoff and (end is None or started <= end)
 
 
-def store_events(account, owner_type, owner_id, field, recordings, cutoff, *, allow_create_restricted=False):
+def store_events(account, owner_type, owner_id, field, recordings, cutoff, *, list_snapshot=False, allow_create_restricted=False):
     from app.main import base_operations
     extension = os.environ.get('ZOOM_PHONE_EXTENSION', '')
 
-    def recording_key(recording_id):
-        identity = json.dumps([account, owner_type, owner_id, recording_id]).encode()
-        return 'zoom_recording_' + hashlib.sha256(identity).hexdigest()
+    target = (account, owner_type, owner_id)
 
     def restrict(old):
-        if not old:
+        if old is None:
             return None, None
-        # Even a repeated denial must invalidate an in-flight poll's snapshot.
-        return {**old, 'restricted': True, 'revocation_seq': (old.get('revocation_seq') or 0) + 1}, None
+        record = dict(old)
+        record.update(restricted=True, owner_denied=True, revocation_seq=(record.get('revocation_seq') or 0)+1)
+        record.pop('confirmed_audio_file', None)
+        return record, None
 
     for item in recordings:
         if not isinstance(item, dict):
@@ -100,15 +118,15 @@ def store_events(account, owner_type, owner_id, field, recordings, cutoff, *, al
         eligible = recording_eligible(item, owner_type, owner_id, extension, cutoff, require_explicit=False)
         if not eligible:
             if revoked and isinstance(item.get('id'), str) and item['id']:
-                base_operations()._atomic(recording_key(item['id']), restrict)
+                base_operations()._atomic(recording_key(target, item['id']), restrict)
             continue
         recording_id = item.get('id')
         call_id = item.get('call_id')
         if not isinstance(recording_id, str) or not recording_id or (call_id is not None and not isinstance(call_id, str)):
             raise HTTPException(400)
-        key = recording_key(recording_id)
+        key = recording_key(target, recording_id)
         if item.get('soft_deleted') is True or (
-                owner.get('has_access_permission') is False and not allow_create_restricted):
+                owner.get('has_access_permission') is False and not (list_snapshot or allow_create_restricted)):
             base_operations()._atomic(key, restrict)
             continue
 
@@ -121,8 +139,11 @@ def store_events(account, owner_type, owner_id, field, recordings, cutoff, *, al
                 if record.get('call_id') and record['call_id'] != call_id:
                     raise HTTPException(409)
                 record['call_id'] = call_id
-            if item['owner'].get('has_access_permission') is False:
+            if owner.get('has_access_permission') is False or item.get('soft_deleted') is True:
                 record['restricted']=True
+                record['owner_denied']=True
+                record['revocation_seq']=(record.get('revocation_seq') or 0)+1
+                record.pop('confirmed_audio_file', None)
             record[field] = True
             record['key']=key
             for source,dest in [('date_time','date_time'),('caller_number','caller_number'),('callee_number','callee_number')]:
@@ -135,6 +156,21 @@ def store_events(account, owner_type, owner_id, field, recordings, cutoff, *, al
             fid=media_id(item.get(url_field),kind)
             if fid:
                 record[kind+'_file']=fid
+            if not list_snapshot and field == 'transcript_ready' and fid:
+                record['transcript_signal'] = time.time()
+            if list_snapshot and (owner.get('has_access_permission') is not True or not item.get('download_url')):
+                record.pop('confirmed_audio_file', None)
+            if field == 'audio_ready':
+                if fid and owner.get('has_access_permission') is True and not record.get('restricted'):
+                    record['confirmed_audio_file'] = fid
+                else:
+                    record.pop('confirmed_audio_file', None)
+            binding = member_binding(item)
+            if binding:
+                if (not list_snapshot and not binding['audio'] and field == 'transcript_ready'
+                        and (record.get('member_binding') or {}).get('element') == binding['element']):
+                    binding['audio'] = record['member_binding'].get('audio')
+                record['member_binding'] = binding
             return (record if record != old else None), None
         base_operations()._atomic(key, merge)
 
@@ -216,5 +252,12 @@ def channel_status(actor):
     records=base_operations().zoom_recordings(*target)
     fields=('key','date_time','caller_number','duration','call_id','audio_ready','transcript_ready')
     from app.zoom_user_history import key, merge
-    items = merge(base_operations().get(key(target)), records, fields)
+    history=base_operations().get(key(target))
+    items = merge(history, records, fields)
+    from app.zoom_personal_media import annotate
+    annotate(items,history,base_operations(),target,time.time())
+    from app import zoom_call_summary
+    if zoom_call_summary.enabled() and zoom_call_summary.target_802() == target:
+        for item in items:
+            item['summary_enabled'] = True
     return dict(configured=True,status='connected' if items else 'waiting',records=items,last_sync=None)

@@ -404,7 +404,19 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 #phone-state{margin:0;color:var(--sub);padding:14px 18px}#phone-state:empty,#phone-recording-state:empty,#phone-case-state:empty{display:none}
 #phone-content{flex:1;display:grid;min-height:0;grid-template-columns:clamp(215px,19vw,285px) minmax(280px,1fr) clamp(255px,23vw,340px)}
 .phone-column{min-width:0;min-height:0;display:flex;flex-direction:column}.phone-column+.phone-column{border-left:1px solid var(--line)}
-.phone-bar{min-height:49px;flex:none;display:flex;align-items:center;gap:8px;padding:6px 16px;border-bottom:1px solid var(--line)}.phone-bar h2,.phone-bar h3,#phone-detail h4{font-size:16px;margin:0}.phone-bar small,#phone-detail-date{color:var(--sub);font-size:12px}.phone-bar button{margin-left:auto}
+.phone-bar{min-height:49px;flex:none;display:flex;align-items:center;gap:8px;padding:6px 16px;border-bottom:1px solid var(--line)}.phone-bar h2,.phone-bar h3,#phone-summary{margin:0;border-top:1px solid var(--line);background:var(--paper, #fff)}
+#phone-summary-summary{display:list-item;padding:6px 20px;cursor:pointer;font-weight:650;font-size:13px}
+#phone-summary-status{font-weight:400;color:var(--sub);margin-inline-start:8px}
+#phone-summary-content{max-height:min(40vh,305px);overflow:auto;overscroll-behavior:contain;padding:0 20px 8px;font-size:13px;line-height:1.55}
+#phone-summary-content:empty{padding:0}
+#phone-summary-content h5{font-size:13px;margin:5px 0 2px}
+#phone-summary-content ul{margin:0 0 5px;padding:0;list-style:none}
+#phone-summary-content li{margin:1px 0 4px;overflow-wrap:anywhere}
+#phone-summary-content blockquote{margin:2px 0 3px;padding-left:8px;border-left:2px solid var(--line);font-size:12px;color:var(--sub)}
+.phone-summary-link{cursor:pointer;border:0;background:transparent;color:var(--green);font:inherit;font-size:12px;text-decoration:underline;padding:0 3px}
+.phone-source-focus{background:var(--soft);outline:0}
+@media(max-width:650px){#phone-summary-summary,#phone-summary-content{padding-inline:12px}#phone-summary-content{max-height:28vh}}
+#phone-detail h4{font-size:16px;margin:0}.phone-bar small,#phone-detail-date{color:var(--sub);font-size:12px}.phone-bar button{margin-left:auto}
 #phone-list,#phone-transcript-scroll,.phone-case-scroll{overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin}
 #phone-list{flex:1;padding:5px 7px}.phone-row{width:100%;text-align:left;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 5px;background:#fff;color:var(--ink);border:1px solid transparent;border-bottom:1px solid var(--line);padding:10px;border-radius:6px;cursor:pointer;font:inherit}
 .phone-row:hover,.social-row:not(.active):hover{background:#f5f8f5}.phone-row[aria-pressed=true]{background:var(--soft);border-color:#d9e8dd;box-shadow:inset 3px 0 var(--green)}.phone-row strong{overflow-wrap:anywhere}.phone-row time,.phone-row small{color:var(--sub);font-size:12px}.phone-row small{grid-column:1/-1}
@@ -524,6 +536,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
       <div class="phone-record"><div class="phone-record-heading"><h3 id="phone-detail-title"></h3><time id="phone-detail-date"></time></div>
         <audio id="phone-audio" controls preload="none" hidden></audio><p id="phone-recording-state" role="status"></p></div>
       <section id="phone-recognition" class="recognition product-compact" aria-label="来电识别信息" hidden></section>
+      <details id="phone-summary" hidden><summary id="phone-summary-summary">中文来电摘要<span id="phone-summary-status" role="status"></span></summary><div id="phone-summary-content"></div></details>
       <h4>通话文字稿</h4><div id="phone-transcript-scroll" tabindex="0" aria-label="通话文字稿正文"><p id="phone-transcript" role="status"></p></div>
     </section>
     <section id="phone-case" class="phone-column" aria-label="工单跟进">
@@ -1653,7 +1666,150 @@ $('phone-case-save').onclick=async()=>{
   }catch(error){if(version===phoneCaseVersion)$('phone-case-state').textContent=error.message}
   finally{if(version===phoneCaseVersion)disablePhoneFields(false)}
 };
+const phoneSummaryLabels={
+  requests:'客户诉求',checks:'已做排查',results:'处理结果',commitments:'双方承诺',next_steps:'下一步',
+  name:'客户姓名',email:'口述邮箱',callback_number:'口述回拨号',model:'设备型号',
+  serial_number:'序列号',order_number:'订单号'
+};
+let phoneSummaryCheckedAt=0, phoneSummarySnapshot=null;
+function clearPhoneSummary(){
+  phoneSummarySnapshot=null;
+  $('phone-summary').hidden=true;
+  $('phone-summary').open=false;
+  $('phone-summary-status').textContent='';
+  $('phone-summary-content').replaceChildren();
+  phoneSummaryCheckedAt=0;
+}
+function focusPhoneSource(line){
+  const node=$('phone-transcript').querySelector('[data-source-line="'+Number(line)+'"]');
+  if(!node)return;
+  const pane=$('phone-transcript-scroll');
+  const prior=pane.querySelector('.phone-source-focus');
+  prior?.classList.remove('phone-source-focus');
+  node.classList.add('phone-source-focus');
+  pane.scrollTop+=node.getBoundingClientRect().top-pane.getBoundingClientRect().top-10;
+  node.focus({preventScroll:true});
+}
+function phoneSummaryLine(parent,text,evidence,record){
+  const item=document.createElement('li');
+  item.textContent=text;
+  if(evidence){
+    const source=document.createElement('button');
+    source.type='button';source.className='phone-summary-link';source.textContent='原句 · 第 '+evidence.line+' 行';
+    source.setAttribute('aria-expanded','false');
+    const quote=document.createElement('blockquote');quote.textContent=evidence.quote;quote.hidden=true;
+    source.onclick=()=>{
+      const open=quote.hidden;
+      quote.hidden=!open;source.setAttribute('aria-expanded',String(open));
+      if(open)focusPhoneSource(evidence.line);
+    };
+    item.append(' ',source);
+    if(Number.isFinite(evidence.seconds)&&record.personal_media&&record.audio_ready){
+      const seek=document.createElement('button'), audio=$('phone-audio'), seconds=evidence.seconds;
+      seek.type='button';seek.className='phone-summary-link';seek.dataset.phoneSeek=String(seconds);
+      seek.hidden=audio.readyState<1||audio.error||!(seconds<audio.duration);
+      seek.textContent='录音 '+Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
+      seek.onclick=()=>{
+        if(audio.readyState>=1&&!audio.error&&seconds<audio.duration){
+          audio.currentTime=seconds;
+          audio.focus({preventScroll:true});
+        }
+      };
+      item.append(' ',seek);
+    }
+    item.append(quote);
+  }
+  parent.append(item);
+}
+function updatePhoneAudioLinks(){
+  const audio=$('phone-audio');
+  for(const button of $('phone-summary-content').querySelectorAll('[data-phone-seek]')){
+    button.hidden=audio.readyState<1||Boolean(audio.error)||!(Number(button.dataset.phoneSeek)<audio.duration);
+  }
+}
+$('phone-audio').addEventListener('loadedmetadata',updatePhoneAudioLinks);
+$('phone-audio').addEventListener('emptied',updatePhoneAudioLinks);
+$('phone-audio').addEventListener('error',updatePhoneAudioLinks);
+function renderPhoneSummary(record,data){
+  const panel=$('phone-summary'),content=$('phone-summary-content'),status=$('phone-summary-status');
+  if(!record.summary_enabled){clearPhoneSummary();return}
+  const snapshot=JSON.stringify(data||null);
+  if(phoneSummarySnapshot===snapshot)return;
+  phoneSummarySnapshot=snapshot;
+  const state=data?.state;
+  const wasReady=panel.dataset.state==='ready'&&!panel.hidden;
+  panel.hidden=false;panel.dataset.state=state||'missing';content.replaceChildren();
+  if(state!=='ready'){
+    panel.open=false;
+    status.textContent={
+      pending:'等待后台生成',failed:'生成失败，仍可查看原文',unavailable:'这份文字稿暂无法生成摘要',
+      restricted:'文字稿访问受限',not_ready:'文字稿尚未就绪',no_recording:'无可用录音或留言',
+      checking:'正在核对文字稿',temporary:'暂时无法读取文字稿'
+    }[state]||'暂无可读文字稿';
+    return;
+  }
+  status.textContent='';if(!wasReady)panel.open=true;
+  for(const key of ['requests','next_steps','checks','results','commitments']){
+    if(!data[key]?.length)continue;
+    const heading=document.createElement('h5'),items=document.createElement('ul');
+    heading.textContent=phoneSummaryLabels[key];content.append(heading,items);
+    for(const item of data[key]){
+      const owner={customer:'客户',support:'客服'}[item.owner];
+      phoneSummaryLine(items,[owner,item.text].filter(Boolean).join(' · '),item,record);
+    }
+  }
+  const heading=document.createElement('h5'),contacts=document.createElement('ul');
+  heading.textContent='来电与识别信息';content.append(heading,contacts);
+  phoneSummaryLine(contacts,'来电号码 · '+(data.caller_number||'号码未提供'),null,record);
+  for(const item of data.contacts||[]){
+    const value=[item.value,item.uncertain?'待核对':''].filter(Boolean).join(' · ');
+    phoneSummaryLine(contacts,phoneSummaryLabels[item.type]+' · '+value,item,record);
+  }
+}
+function showPhoneTranscript(record,data){
+  const transcript=$('phone-transcript');
+  if(!record.summary_enabled){
+    // Join an existing speaker/time line to its utterance; unlabelled text stays as supplied.
+    transcript.textContent=data.text.replace(/^(客户|客服|Customer|Agent|Support)([^\S\n]+\d{1,2}:\d{2}(?::\d{2})?)[ \t]*\r?\n(?=\S)/gim,'$1$2　');
+    return;
+  }
+  if(transcript.textContent===data.text&&transcript.firstElementChild)return;
+  const lines=document.createDocumentFragment();
+  data.text.split('\n').forEach((value,index)=>{
+    if(index)lines.append('\n');
+    const node=document.createElement('span');
+    node.dataset.sourceLine=index+1;node.tabIndex=-1;node.textContent=value;
+    lines.append(node);
+  });
+  transcript.replaceChildren(lines);
+}
+async function loadPhoneTranscript(record,mediaBase,version){
+  const selected=()=>tab==='calls'&&version===phoneDetailVersion;
+  phoneSummaryCheckedAt=Date.now();
+  try{
+    const data=await api(mediaBase+'/transcript');
+    if(!selected())return;
+    if(data.source_state&&data.source_state!=='ready'){
+      const state={
+        pending:['文字稿正在后台准备。','checking'],
+        not_ready:['Zoom 尚未提供文字稿。','not_ready'],
+        temporary:['后台暂时未能核实文字稿。','temporary']
+      }[data.source_state]||['暂无可读文字稿。','not_ready'];
+      $('phone-transcript').textContent=state[0];
+      renderPhoneSummary(record,{state:state[1]});
+      return;
+    }
+    showPhoneTranscript(record,data);
+    renderPhoneSummary(record,data.summary);
+  }catch(error){
+    if(!selected())return;
+    $('phone-transcript').textContent=error.message||'文字稿暂时无法读取。';
+    renderPhoneSummary(record,{state:/权限|许可|授权|受限/.test(error.message)?'restricted':
+      /尚未提供/.test(error.message)?'not_ready':'temporary'});
+  }
+}
 function clearPhoneContent(){
+  clearPhoneSummary();
   clearRecognition($('phone-recognition'));
   ++phoneDetailVersion;++phoneCaseVersion;
   $('phone-content').hidden=true;$('phone-list').replaceChildren();
@@ -1662,6 +1818,7 @@ function clearPhoneContent(){
 }
 async function showPhoneRecord(record){
   const version=++phoneDetailVersion;
+  clearPhoneSummary();
   phoneSelectedKey=record.key;
   ++phoneCaseVersion;
   $('phone-case').hidden=Boolean(record.metadata_only);
@@ -1675,29 +1832,32 @@ async function showPhoneRecord(record){
   if(!record.metadata_only)loadRecognition($('phone-recognition'),base,()=>tab==='calls'&&version===phoneDetailVersion,record.caller_number||'');
   const audio=$('phone-audio');
   audio.pause();audio.removeAttribute('src');audio.load();audio.hidden=!record.audio_ready;
-  if(record.audio_ready)audio.src=base+'/audio';
+  audio.preload=record.personal_media?'none':'metadata';
+  const mediaBase=record.personal_media && record.member_key
+    ? '/review/phone-sync/'+encodeURIComponent(record.member_key) : base;
+  if(record.audio_ready)audio.src=mediaBase+'/audio';
   $('phone-recording-state').textContent=record.media_state||(record.audio_ready?'':'等待 Zoom 提供录音');
-  audio.onerror=()=>{if(record.audio_ready&&version===phoneDetailVersion)$('phone-recording-state').textContent='录音暂时无法播放，请重新读取。'};
-  if(record.metadata_only){
-    const explanation={
-      '录音受限':'工作台未取得这通来电的文字稿访问许可。',
-      '录音尚未就绪':'已收到录音编号，暂未取得对应的录音或文字稿。',
-      '无可用录音':'尚未匹配到这通来电的录音，暂无文字稿。'
-    };
-    $('phone-transcript').textContent=explanation[record.media_state]||'暂未取得这通来电的文字稿。';
+  audio.onerror=()=>{
+    if(version!==phoneDetailVersion||!record.audio_ready)return;
+    $('phone-recording-state').textContent='录音暂时无法播放，请重新读取。';
+    if(record.personal_media)void readPhoneStatus(true);
+  };
+  const transcriptHint={
+    '录音受限':'工作台未取得这通来电的文字稿访问许可。',
+    '录音尚未就绪':'已收到录音编号，暂未取得对应的录音或文字稿。',
+    '无可用录音':'尚未匹配到这通来电的录音，暂无文字稿。'
+  };
+  $('phone-transcript').textContent=record.transcript_state||
+    (record.transcript_ready?'正在读取文字稿…':
+      (record.metadata_only?(transcriptHint[record.media_state]||'暂未取得这通来电的文字稿。'):'等待 Zoom 提供转写'));
+  if(!record.transcript_ready){
+    const hint=record.transcript_state||record.media_state||'';
+    renderPhoneSummary(record,{state:/权限|许可|授权|受限/.test(hint)&&record.media_state!=='无可用录音'
+      ?'restricted':record.media_state==='无可用录音'?'no_recording':'not_ready'});
     return;
   }
-  $('phone-transcript').textContent=record.transcript_ready?'正在读取文字稿…':'等待 Zoom 提供转写';
-  if(!record.transcript_ready)return;
-  try{
-    const data=await api(base+'/transcript');
-    if(tab==='calls'&&version===phoneDetailVersion){
-      // Join an existing speaker/time line to its utterance; unlabelled text stays as supplied.
-      $('phone-transcript').textContent=data.text.replace(/^(客户|客服|Customer|Agent|Support)([^\S\n]+\d{1,2}:\d{2}(?::\d{2})?)[ \t]*\r?\n(?=\S)/gim,'$1$2　');
-    }
-  }catch(error){
-    if(tab==='calls'&&version===phoneDetailVersion)$('phone-transcript').textContent=error.message||'文字稿暂时无法读取。';
-  }
+  renderPhoneSummary(record,{state:'checking'});
+  await loadPhoneTranscript(record,mediaBase,version);
 }
 let phoneListSnapshot=[];
 function showPhoneList(records,background=false){
@@ -1720,6 +1880,10 @@ function showPhoneList(records,background=false){
     button.append(caller,when,meta);button.onclick=()=>{$('phone-content').dataset.pane='detail';void showPhoneRecord(record)};list.appendChild(button);
   }
   if(records.length&&!keep)void showPhoneRecord(selected||records[0]);
+  if(keep&&selected.summary_enabled&&selected.transcript_ready&&Date.now()-phoneSummaryCheckedAt>30000){
+    const key=selected.personal_media&&selected.member_key?selected.member_key:selected.key;
+    void loadPhoneTranscript(selected,'/review/phone-sync/'+encodeURIComponent(key),phoneDetailVersion);
+  }
   if(!records.length)clearPhoneContent();
 }
 let phoneBackgroundBusy=false;

@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
-SCOPE = {'phone:read:call_recording:admin', 'phone:read:recording_transcript:admin'}
+SCOPE = {'phone:read:call_recording:admin'}
 OAUTH_DEADLINE = 15.0
 TRANSCRIPT_DEADLINE = 30.0
 AUDIO_SETUP_DEADLINE = 20.0
@@ -230,7 +230,7 @@ def token(transport, *, deadline=None):
             if type(lifetime) is not int or lifetime<=0:
                 raise HTTPException(502,detail='Zoom 授权响应无效。')
             if not isinstance(data.get('scope'),str) or not SCOPE.issubset(data['scope'].split()):
-                raise HTTPException(403,detail='Zoom 应用缺少电话录音或转写权限。')
+                raise HTTPException(403,detail='Zoom 应用缺少电话录音读取权限。')
             _cached=(identity,time.monotonic()+min(3600,lifetime)-60,data['access_token'])
             return _cached[2]
         finally:
@@ -239,46 +239,34 @@ def token(transport, *, deadline=None):
         _token_lock.release()
 
 
-# Opening the transcript and its fields may race. Share the per-record download
-# for the short interval while the two views open. Never write raw text to disk.
-_transcripts = {}
-_transcript_lock = threading.Lock()
+_inflight_text = {}
+_text_lock = threading.Lock()
 
 
-def selected_transcript(record):
-    identity=(record['key'],record.get('account_id'),record.get('owner_id'),record.get('transcript_file'))
-    now=time.monotonic()
-    with _transcript_lock:
-        for key,(future,until) in list(_transcripts.items()):
-            if future.done() and now>=until:
-                del _transcripts[key]
-        item=_transcripts.get(identity)
-        if item is None:
-            if len(_transcripts)>=4:
-                done=next((k for k,(f,_) in _transcripts.items() if f.done()),None)
-                if done is None:
-                    raise HTTPException(503,'转写读取繁忙，请稍后重试。')
-                del _transcripts[done]
-            future=Future()
-            _transcripts[identity]=(future,now+12)
-        else:
-            future=item[0]
-    if item is not None:
+def member_transcript(file_id, byte_range, access):
+    """Share overlapping reads by this member; the next open checks Zoom again."""
+    key = (hashlib.sha256(access.encode()).digest(), file_id, byte_range)
+    with _text_lock:
+        pending = _inflight_text.get(key)
+        if pending is None:
+            if len(_inflight_text) >= 4:
+                raise HTTPException(503, '转写读取繁忙，请稍后重试。')
+            future = _inflight_text[key] = Future()
+    if pending is not None:
         try:
-            return future.result(timeout=45)
+            return pending.result(timeout=45)
         except TimeoutError:
-            raise HTTPException(503,'转写读取暂时超时。') from None
+            raise HTTPException(503, '转写读取暂时超时。') from None
     try:
-        result=get_media(record,'transcript')
+        result = get_media({'transcript_file':file_id}, 'transcript', byte_range, member_token=access)
+        future.set_result(result)
+        return result
     except BaseException as exc:
         future.set_exception(exc)
-        with _transcript_lock:
-            _transcripts.pop(identity,None)
         raise
-    with _transcript_lock:
-        _transcripts[identity] = (future, time.monotonic() + 12)
-        future.set_result(result)
-    return result
+    finally:
+        with _text_lock:
+            del _inflight_text[key]
 
 
 class _GuardedAudioResponse(StreamingResponse):
@@ -303,10 +291,13 @@ class _GuardedAudioResponse(StreamingResponse):
             self._finalizer.detach()
 
 
-def get_media(record, kind, byte_range=None):
+def get_media(record, kind, byte_range=None, *, member_token=None):
     file_id = record.get(kind+'_file')
     if not file_id:
         raise HTTPException(404,detail='Zoom 尚未提供可读的媒体文件。')
+    if member_token is None and (kind != 'audio' or record.get('restricted')
+                                 or record.get('confirmed_audio_file') != file_id):
+        raise HTTPException(403, detail='缺少本项媒体的本人访问许可。')
     folder='recording' if kind=='audio' else 'recording_transcript'
     path='https://api.zoom.us/v2/phone/'+folder+'/download/'+file_id
     slot_acquired = False
@@ -342,7 +333,7 @@ def get_media(record, kind, byte_range=None):
     try:
         deadline = time.monotonic() + (AUDIO_SETUP_DEADLINE if kind == 'audio' else TRANSCRIPT_DEADLINE)
         transport = httpx.HTTPTransport(trust_env=False, retries=0)
-        headers={'Authorization':'Bearer '+token(transport, deadline=deadline), 'Accept-Encoding':'identity'}
+        headers={'Authorization':'Bearer '+(token(transport, deadline=deadline) if member_token is None else member_token), 'Accept-Encoding':'identity'}
         if byte_range and re.fullmatch(r'bytes=\d{0,15}-\d{0,15}',byte_range) and byte_range!='bytes=-':
             headers['Range']=byte_range
         response=request(transport,'GET',path,headers,deadline=deadline,on_timeout=close)
@@ -361,13 +352,19 @@ def get_media(record, kind, byte_range=None):
         _check_deadline(deadline)
         if response.status_code not in (200,206):
             status=response.status_code if response.status_code in (403,404,416,429) else 502
+            if member_token and response.status_code==401:status=401
+            if member_token:
+                label='文字稿' if kind=='transcript' else '录音'
+                message={401:'本人授权需要重新验证',403:'本人访问受限',404:'尚未提供',429:'读取受限流影响'}.get(status,'暂时无法读取')
+                raise HTTPException(status,detail=label+message+'。')
             raise HTTPException(status,detail='Zoom 暂未提供可访问的录音或文字稿。')
         if kind=='transcript':
             try:
                 data=json.loads(limited(response, 4 * 1024 * 1024, deadline=deadline, on_timeout=close))
             finally:
                 close()
-            return {'text':transcript_text(data),'recognition_text':transcript_text(data,mark_staff=True)}
+            text, cues = transcript_lines(data)
+            return {'text':text,'cues':cues,'recognition_text':transcript_text(data,mark_staff=True)}
         _reject_encoded(response)
         mime=response.headers.get('content-type','').split(';')[0].lower()
         if not (mime.startswith('audio/') or mime in ('application/octet-stream','video/mp4')):
@@ -417,7 +414,23 @@ def get_media(record, kind, byte_range=None):
 
 
 def transcript_text(data, *, mark_staff=False):
+    return transcript_lines(data, mark_staff=mark_staff)[0]
+
+
+def transcript_lines(data, *, mark_staff=False):
     lines=[]
+    cues={}
+
+    def start_seconds(value):
+        for field, factor in (('start_time_ms', .001), ('start_ms', .001), ('start_seconds', 1)):
+            offset = value.get(field)
+            if type(offset) in (int, float) and 0 <= offset <= 172800 / factor:
+                return offset * factor
+        offset = value.get('start_time')
+        if isinstance(offset, str) and re.fullmatch(r'(?:[0-9]{1,2}:)?[0-5]?[0-9]:[0-5][0-9](?:[.,][0-9]{1,3})?', offset):
+            return sum(float(part.replace(',', '.')) * 60**i
+                       for i, part in enumerate(reversed(offset.split(':'))))
+        return None
     def visit(value, staff=False):
         if isinstance(value,list):
             for item in value:
@@ -428,7 +441,13 @@ def transcript_text(data, *, mark_staff=False):
             for key in ('text','transcript','transcript_text','transcription','sentence','content'):
                 if isinstance(value.get(key),str) and value[key].strip():
                     line=value[key].strip()
-                    lines.append('\n'.join('Agent: '+part for part in line.splitlines()) if staff and mark_staff else line)
+                    offset = start_seconds(value)
+                    if offset is not None:
+                        cues[str(len(lines)+1)] = offset
+                    if staff and mark_staff:
+                        lines.extend('Agent: '+part for part in line.splitlines())
+                    else:
+                        lines.extend(line.split('\n'))
                     return
             for key in ('transcript','transcripts','transcription','segments','lines','result','data','recording_transcript','content','timeline'):
                 if isinstance(value.get(key),(dict,list)):
@@ -437,4 +456,4 @@ def transcript_text(data, *, mark_staff=False):
     visit(data)
     if not lines:
         raise HTTPException(502,detail='Zoom 返回了尚不能解析的文字稿格式。')
-    return '\n'.join(lines)
+    return '\n'.join(lines), cues
