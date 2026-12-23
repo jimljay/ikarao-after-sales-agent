@@ -8,21 +8,36 @@ const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1].replace(/\nini
 const elements = new Map();
 function element(id) {
   if (!elements.has(id)) {
-    const classes = new Set();
+    const classes = new Set(), attributes = new Map();
     elements.set(id, {id, value:'', innerHTML:'', textContent:'', disabled:false, checked:false, open:false,
-      selectedOptions:[{textContent:'跟随客户语言'}], style:{setProperty(){}}, dataset:{}, listeners:{}, addEventListener(event,fn){this.listeners[event]=fn}, setAttribute(){}, appendChild(){},
+      selectedOptions:[{textContent:'跟随客户语言'}], style:{setProperty(){}}, dataset:{}, listeners:{}, addEventListener(event,fn){this.listeners[event]=fn}, appendChild(){},
+      setAttribute(k,v){attributes.set(k,String(v))},getAttribute(k){return attributes.get(k)??null},removeAttribute(k){attributes.delete(k)},
       classList:{add(...c){c.forEach(v=>classes.add(v))},remove(...c){c.forEach(v=>classes.delete(v))},
         toggle(c,on){const value=on??!classes.has(c);if(value)classes.add(c);else classes.delete(c)},contains(c){return classes.has(c)}},
-      querySelector(selector){return element(id+selector)},showModal(){this.open=true},close(){this.open=false}});
+      querySelector(selector){return selector==='svg'&&!this.innerHTML.includes('<svg')?null:element(id+selector)},showModal(){this.open=true},close(){this.open=false}});
   }
   return elements.get(id);
+}
+// Seed the actual controls. Assigning textContent to an icon button destroys its SVG.
+for(const id of ['save','send']){
+  const [,attrs,contents]=html.match(new RegExp('<button([^>]*id="'+id+'"[^>]*)>([\\s\\S]*?)</button>'));
+  const button=element(id);
+  button.classList.add(...attrs.match(/class="([^"]+)"/)[1].split(/\s+/));
+  button.innerHTML=contents;
+  Object.defineProperty(button,'textContent',{
+    get(){return this.innerHTML.replace(/<[^>]+>/g,'')},set(text){this.innerHTML=text}
+  });
+}
+for(const id of ['global-loading-bar','view-loading-bar','error-banner']){
+  assert.match(html,new RegExp('<div id="'+id+'" class="[^"]*\\bhidden\\b'));
+  element(id).classList.add('hidden');
 }
 const filters=['all','ready','attention'].map(filter=>{
   const button=element('filter-'+filter);button.dataset.filter=filter;return button;
 });
 const calls = [];
 const context = vm.createContext({
-  console, URLSearchParams, AbortController,
+  console, URLSearchParams, AbortController, navigator:{},
   document:{getElementById:element,querySelector:element,querySelectorAll:selector=>selector==='[data-filter]'?filters:[],createElement:element},
   window:{addEventListener(){}}, location:{search:'',hash:'',pathname:'/workbench'}, history:{replaceState(){}},
   setTimeout:(callback,ms)=>{if(ms===0)setImmediate(callback);return 1}, clearTimeout(){}, setInterval:()=>1, clearInterval(){}, confirm:()=>true,
@@ -33,6 +48,148 @@ const context = vm.createContext({
 });
 vm.runInContext(script, context);
 function run(code){return vm.runInContext(code,context)}
+const hidden=id=>element(id).classList.contains('hidden');
+const clockTime=/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
+function checkButton(id,loading,label){
+  const button=element(id);
+  assert.equal(button.classList.contains('is-loading'),loading,id);
+  assert.equal(button.getAttribute('aria-busy'),loading?'true':null,id);
+  assert.equal(button.textContent,label,id);
+  assert.ok(button.classList.contains('button'));
+  assert.ok(button.classList.contains(id==='save'?'icon-save':'primary'));
+}
+function checkViewLoading(){
+  // Drive the actual timer callbacks without wall-clock sleeps or scheduler jitter.
+  const {setTimeout,clearTimeout}=context,timers=new Map();
+  let now=0;
+  context.setTimeout=(fn,delay)=>{timers.set(fn,now+delay);return fn};
+  context.clearTimeout=fn=>timers.delete(fn);
+  function advance(ms){
+    now+=ms;
+    for(const [fn,due] of timers)if(due<=now){timers.delete(fn);fn()}
+  }
+  const show=run('showViewLoading'),hide=run('hideViewLoading');
+  try{
+    const quick=show('快');
+    assert.ok(hidden('view-loading-bar'));
+    advance(149);assert.ok(hidden('view-loading-bar'));
+    hide(quick);advance(1);assert.ok(hidden('view-loading-bar'));
+    const slow=show('正在加载列表…');
+    advance(149);assert.ok(hidden('view-loading-bar'));
+    advance(1);assert.equal(hidden('view-loading-bar'),false);
+    assert.equal(element('view-loading-text').textContent,'正在加载列表…');
+    const newer=show('正在读取邮件内容…');
+    advance(150);hide(slow);
+    assert.equal(hidden('view-loading-bar'),false);
+    assert.equal(element('view-loading-text').textContent,'正在读取邮件内容…');
+    hide(newer);assert.ok(hidden('view-loading-bar'));
+  }finally{Object.assign(context,{setTimeout,clearTimeout})}
+}
+function holdFetch(){
+  const pending=[];
+  context.fetch=(url,{method})=>new Promise((resolve,reject)=>pending.push({url,method,resolve,reject}));
+  return pending;
+}
+const response=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers});
+async function checkApi(){
+  const api=run('api'),bar='global-loading-bar',pending=holdFetch();
+  assert.ok(hidden(bar));
+  for(const path of ['/review/automation','/review/status?poll=1','/review/auth-state']){
+    const poll=api(path);
+    assert.ok(hidden(bar),path);
+    pending.shift().resolve(response({}));
+    await poll;assert.ok(hidden(bar));
+  }
+  const first=api('/review/mailbox'),second=api('/review/drafts/r1');
+  assert.equal(hidden(bar),false);
+  pending.pop().resolve(response({}));await second;
+  assert.equal(hidden(bar),false,'the older request is still pending');
+  pending.shift().resolve(response({}));await first;assert.ok(hidden(bar));
+
+  async function failure(path,method,finish,endpoint,code,status,requestId=''){
+    const request=api(path,method);
+    assert.equal(hidden(bar),false);
+    finish(pending.shift());
+    await assert.rejects(request,error=>{
+      assert.equal(error.name,'Error');
+      assert.equal(error.code,code);
+      assert.equal(error.status,status);
+      assert.equal(error.requestId,requestId);
+      assert.equal(error.endpoint,endpoint);
+      assert.match(error.time,clockTime);
+      return true;
+    });
+    assert.ok(hidden(bar));
+  }
+  const denied=({resolve})=>resolve(response({detail:'预览已过期'},409,
+    {'X-Error-Code':'PREVIEW_EXPIRED','X-Request-Id':'req-expired'}));
+  for(const [path,method,endpoint] of [
+    ['/review/send-previews/one-use-token?mailbox_id=private','DELETE','DELETE /review/send-previews/[redacted]'],
+    ['/review/customers/alice@example.com/history','GET','GET /review/customers/[redacted]/history'],
+    ['/review/customers/bob%40example.com?cursor=private','GET','GET /review/customers/[redacted]']
+  ])await failure(path,method,denied,endpoint,'PREVIEW_EXPIRED',409,'req-expired');
+  const path='/review/mailbox?q=private',endpoint='GET /review/mailbox';
+  await failure(path,'GET',({reject})=>reject(Object.assign(Error('aborted'),{name:'AbortError'})),
+    endpoint,'CLIENT_TIMEOUT',0);
+  await failure(path,'GET',({resolve})=>resolve(new Response('<html>bad gateway</html>',
+    {status:502,headers:{'X-Request-Id':'req-html'}})),endpoint,'CLIENT_INVALID_RESPONSE',502,'req-html');
+  await failure(path,'GET',({reject})=>reject(new TypeError('offline')),endpoint,'CLIENT_NETWORK_ERROR',0);
+}
+async function checkPreview(){
+  const pending=holdFetch(),send=element('send'),original=send.textContent;
+  assert.ok(original);
+  const path='/review/drafts/r1/prepare-send';
+  function start(){
+    const task=send.onclick();
+    assert.equal(pending.length,1);
+    assert.equal(pending[0].url,path);
+    assert.equal(pending[0].method,'POST');
+    checkButton('send',true,'核验预览中…');
+    return task;
+  }
+  const failed=start(),reason='无法核验预览，请重试。';
+  pending.shift().resolve(response({detail:reason},503,{'X-Error-Code':'PREVIEW_FAILED','X-Request-Id':'req-preview'}));
+  await failed;
+  checkButton('send',false,original);
+  assert.equal(send.disabled,false);
+  assert.equal(element('confirmation').open,false);
+  assert.equal(hidden('error-banner'),false);
+  assert.equal(hidden('toast'),false);
+  assert.equal(element('toast').textContent,reason);
+  const title=element('error-banner-title').textContent,meta=element('error-banner-meta').textContent;
+  assert.equal(title,'预览发送失败');
+  assert.equal(element('error-banner-message').textContent,reason);
+  assert.match(html,/id="error-banner-meta" class="error-banner-meta"/);
+  assert.match(html,/\.error-banner-meta\s*\{[^}]*font-family:[^;}]*\bmonospace\b/);
+  for(const value of ['PREVIEW_FAILED','HTTP 503','req-preview','POST '+path])assert.ok(meta.includes(value),value);
+  assert.match(meta,/\b\d\d:\d\d:\d\d\b/);
+
+  const copied=[],copy=element('error-copy');
+  context.navigator.clipboard={writeText:async text=>copied.push(text)};
+  await copy.onclick();
+  assert.deepEqual(copied,[[title,reason,meta].join('\n')]);
+  assert.equal(element('toast').textContent,'已复制报错信息。');
+  for(const clipboard of [undefined,{writeText(){throw Error('denied')}},{writeText:async()=>{throw Error('denied')}}]){
+    if(clipboard)context.navigator.clipboard=clipboard;
+    else delete context.navigator.clipboard;
+    element('toast').textContent='';
+    await copy.onclick();
+    assert.equal(element('toast').textContent,'复制失败，请手动复制报错信息。');
+    assert.equal(hidden('error-banner'),false);
+    assert.equal(element('error-banner-meta').textContent,meta);
+  }
+  element('error-dismiss').onclick();
+  assert.ok(hidden('error-banner'));
+  for(const field of ['title','message','meta'])assert.equal(element('error-banner-'+field).textContent,'');
+  assert.equal(copy.onclick,null);
+
+  const success=start();
+  pending.shift().resolve(response({token:'preview',draft:run('selected')}));
+  await success;
+  checkButton('send',false,original);
+  assert.equal(element('confirmation').open,true);
+  element('cancel').onclick();
+}
 run(`status={mailbox:'support@example.com',send_enabled:true,model_provider:'fake',model_host:'fake.example'};
 showDraft({id:'r1',thread_id:'t1',subject:'Re: Question',to:'customer@example.com',body:'Reply only.\\n\\nOn Tuesday, Alex wrote:\\n> Old quote',reply_body:'Reply only.',quoted_body:'\\n\\nOn Tuesday, Alex wrote:\\n> Old quote',revision:'${'a'.repeat(64)}',thread_revision:'${'b'.repeat(64)}',turns:[{sender:'customer@example.com',body:'Question\\n\\n> Old quote',display_body:'Question',quoted_body:'\\n\\n> Old quote'}]});`);
 assert.equal(element('editor').value, 'Reply only.');
@@ -64,6 +221,10 @@ assert.equal(element('final-send').disabled, false);
   assert.equal(element('confirmation').open,false);
   assert.equal(calls.some(c=>c.url.endsWith('/send')||c.method==='PUT'),false);
 
+  checkViewLoading();
+  await checkApi();
+  await checkPreview();
+
   // Typing never writes; one explicit save captures only the clicked version.
   const waiters=[];
   context.fetch=async(url,options)=>{const body=JSON.parse(options.body||'{}');calls.push({url,method:options.method,body});return await new Promise(resolve=>waiters.push(()=>resolve({ok:true,json:async()=>({id:'r1',thread_id:'t1',subject:'Re: Question',to:'customer@example.com',body:body.body,reply_body:body.body,revision:'c'.repeat(64),thread_revision:'b'.repeat(64),turns:[]})})));};
@@ -71,10 +232,16 @@ assert.equal(element('final-send').disabled, false);
   element('editor').value='First edit';element('editor').oninput();
   assert.equal(calls.length,beforeTyping);
   assert.equal(element('send').disabled,false);
+  const saveIcon=element('save').innerHTML;
+  assert.match(saveIcon,/<svg\b/);
   const saving=run('save()');await new Promise(resolve=>setImmediate(resolve));
   assert.equal(waiters.length,1);
+  checkButton('save',true,'');
+  assert.equal(element('save').innerHTML,saveIcon);
   element('editor').value='Newer edit while saving';element('editor').oninput();
   waiters.shift()();assert.equal(await saving,true);
+  checkButton('save',false,'');
+  assert.equal(element('save').innerHTML,saveIcon);
   assert.equal(element('editor').value,'Newer edit while saving');
   assert.equal(waiters.length,0);assert.equal(run('dirty()'),true);
   assert.equal(run('selected.reply_body'),'First edit');
@@ -85,6 +252,8 @@ assert.equal(element('final-send').disabled, false);
   // A failed explicit save keeps local edits while staying on this email.
   context.fetch=async()=>({ok:false,status:409,json:async()=>({detail:'Another staff member edited this draft'})});
   assert.equal(await run('save()'),false);
+  checkButton('save',false,'');
+  assert.equal(element('save').innerHTML,saveIcon);
   assert.equal(element('editor').value,'Newer edit while saving');
   assert.ok(element('save-state').classList.contains('error'));
   // Switching discards unsaved edits without save requests or a popup.

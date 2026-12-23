@@ -13,10 +13,13 @@ const script=html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1].replace('/*__FEA
 const elements=new Map();
 function element(id){
   if(!elements.has(id)){
-    const classes=new Set(),children=[];
+    const classes=new Set(),children=[],attributes=new Map();
     elements.set(id,{id,value:'',innerHTML:'',textContent:'',disabled:false,checked:false,open:false,files:[],dataset:{},
-      style:{setProperty(){}},selectedOptions:[{textContent:'英语'}],addEventListener(){},setAttribute(){},removeAttribute(key){delete this[key]},
-      appendChild(node){children.push(node)},querySelector(selector){return element(id+selector)},querySelectorAll(){return []},
+      style:{setProperty(){}},selectedOptions:[{textContent:'英语'}],addEventListener(){},
+      setAttribute(key,value){attributes.set(key,String(value))},getAttribute(key){return attributes.get(key)??null},
+      removeAttribute(key){attributes.delete(key);delete this[key]},
+      appendChild(node){children.push(node)},replaceChildren(...nodes){children.splice(0,children.length,...nodes)},
+      querySelector(selector){return selector==='svg'&&!this.innerHTML.includes('<svg')?null:element(id+selector)},querySelectorAll(){return []},
       classList:{add(...x){x.forEach(v=>classes.add(v))},remove(...x){x.forEach(v=>classes.delete(v))},contains(x){return classes.has(x)},toggle(x,on){const yes=on??!classes.has(x);if(yes)classes.add(x);else classes.delete(x)}},
       showModal(){this.open=true},close(){this.open=false},pause(){},click(){},remove(){},focus(){}});
   }
@@ -40,6 +43,140 @@ const initial={id:'r1',thread_id:'t1',to:'customer@example.com',body:'Original a
   revision:'a'.repeat(64),thread_revision:'b'.repeat(64),turns:[{id:'m1',sender:'customer@example.com',body:'Question?',is_support:false}]};
 async function openDraft(extra={}){
   context.view={...initial,...extra};run(`status={mailbox:'support@example.com',send_enabled:true,user:{id:'staff1',name:'Staff',role:'staff'}};tab='drafts';showDraft(view)`);await tick();await tick();
+}
+async function checkSendFeedback(){
+  const hidden=id=>element(id).classList.contains('hidden');
+  const mailbox='support@example.com',reply={...initial,id:'reviewed',thread_id:'reviewed-thread'};
+  const compose={...initial,id:'new-mail',thread_id:'new-thread',new_mail:true,subject:'New message'};
+  const replyPath='/review/drafts/reviewed',writePath='/review/drafts/new-mail';
+  const reason='Gmail 连接已中断，请核对发送状态。';
+  const failure=()=>Response.json({detail:reason},{status:502,headers:{
+    'X-Error-Code':'GMAIL_CONNECTION_RESET','X-Request-Id':'req-deadbeef'
+  }});
+  function checkFailure(title,path){
+    assert.equal(hidden('error-banner'),false);
+    assert.equal(element('error-banner-title').textContent,title);
+    assert.equal(element('error-banner-message').textContent,reason);
+    const meta=element('error-banner-meta').textContent;
+    for(const value of ['GMAIL_CONNECTION_RESET','HTTP 502','req-deadbeef','POST '+path])assert.ok(meta.includes(value),value);
+  }
+  function checkCleared(){
+    for(const id of ['error-banner','confirm-error']){
+      assert.ok(hidden(id),id);
+      for(const field of ['title','message','meta'])assert.equal(element(id+'-'+field).textContent,'');
+    }
+  }
+  function approve(id){
+    element(id).checked=true;element(id).onchange();
+  }
+  // Hold the actual POST open until the busy state has been observed.
+  async function checkPost(id,path,response,token){
+    const button=element(id),original=button.textContent,previousFetch=context.fetch;
+    const requests=[];
+    context.fetch=(url,options)=>url===path?new Promise(resolve=>{
+      requests.push({method:options.method,body:JSON.parse(options.body),resolve});
+    }):previousFetch(url,options);
+    try{
+      assert.equal(hidden(id),false);
+      assert.equal(button.disabled,false);
+      const task=button.onclick();
+      await tick();
+      assert.equal(requests.length,1,path);
+      assert.equal(requests[0].method,'POST');
+      if(token)assert.deepEqual(requests[0].body,{token,confirmed:true});
+      assert.ok(button.classList.contains('is-loading'));
+      assert.equal(button.textContent,id==='write-preview'?'预览中…':'发送中…');
+      assert.equal(button.disabled,true);
+      if(id==='final-send'){
+        assert.equal(element('confirmation').open,true);
+        assert.equal(hidden('confirm-progress'),false);
+        assert.equal(element('cancel').disabled,true);
+      }
+      button.onclick();await tick();
+      assert.equal(requests.length,1,'repeat click must not submit a second POST');
+      if(token&&response.ok){
+        // Re-preview already cleared the first failure. Simulate a late diagnostic
+        // so the successful send itself must also clear its own feedback.
+        const actionKey=id==='final-send'?'send':'write';
+        run(`reportFailure(Error('Late failure'),'Retry',{actionKey:'${actionKey}'})`);
+        assert.equal(hidden('error-banner'),false);
+        if(id==='final-send'){
+          run("reportFailure(Error('Late failure'),'Retry',{targetModal:true,actionKey:'send'})");
+          assert.equal(hidden('confirm-error'),false);
+        }
+      }
+      requests[0].resolve(response);await task;
+      assert.equal(button.classList.contains('is-loading'),false);
+      assert.equal(button.textContent,original);
+      if(id==='final-send'){
+        assert.equal(element('confirmation').open,false);
+        assert.ok(hidden('confirm-progress'));
+        assert.equal(element('cancel').disabled,false);
+      }
+    }finally{context.fetch=previousFetch}
+  }
+  async function verifyBlocked(id,path){
+    assert.equal(hidden(id),false);
+    await element(id).onclick();
+    assert.equal(calls.at(-1).url,path+'/send-status');
+    assert.equal(calls.at(-1).method,'GET');
+    assert.ok(hidden(id));
+  }
+  let previews=0;
+  handler=async url=>{
+    if(url.endsWith('/composer'))return {uploads:[],tracking:false};
+    if(url===replyPath+'/prepare-send')return {token:'reply-'+(++previews),draft:reply,mailbox};
+    if(url.endsWith('/send-status'))return {state:'blocked'};
+    if(url.startsWith('/review/mailbox?'))return {threads:[],total:0};
+    if(url==='/review/settings')return {personal:{revision:1,signature:''},company:{revision:1}};
+    if(url==='/review/channels')return {channels:[{id:'official',mailbox,available:true,can_compose:true,can_send:true}]};
+    if(url==='/review/compose/drafts')return {draft:compose};
+    return {};
+  };
+  element('phone-audio').load=()=>{}; // Successful send switches tabs and resets the audio player.
+  await openDraft(reply);
+  await element('send').onclick();
+  assert.ok(hidden('confirm-progress'));
+  approve('approved');
+  await checkPost('final-send',replyPath+'/send',failure(),'reply-1');
+  assert.equal(element('toast').textContent,reason);
+  checkFailure('发送邮件失败',replyPath+'/send');
+  assert.ok(hidden('send'));
+  await verifyBlocked('verify-send',replyPath);
+  await element('send').onclick();
+  checkCleared();
+  assert.equal(element('approved').checked,false);
+  assert.equal(element('final-send').disabled,true);
+  approve('approved');
+  await checkPost('final-send',replyPath+'/send',Response.json({status:'sent'}),'reply-2');
+  assert.equal(run('tab'),'mail');
+  checkCleared();
+
+  // The synthetic DOM does not parse select options, form validity or static labels.
+  element('write-language').options=[element('write-language-option')];
+  for(const field of ['to','cc','bcc'])element('write-'+field).checkValidity=()=>true;
+  for(const id of ['write-preview','write-send']){
+    element(id).textContent=html.match(new RegExp('<button[^>]*id="'+id+'"[^>]*>([^<]+)</button>'))[1];
+  }
+  await element('new-mail').onclick();
+  for(const field of ['to','subject','body'])element('write-'+field).value=compose[field];
+  await checkPost('write-preview',writePath+'/prepare-send',failure());
+  checkFailure('预览新邮件失败',writePath+'/prepare-send');
+  async function previewNewMail(token){
+    await checkPost('write-preview',writePath+'/prepare-send',Response.json({token,draft:compose,mailbox}));
+    checkCleared();
+    assert.equal(element('write-send').disabled,true);
+    approve('write-approved');
+  }
+  await previewNewMail('compose-1');
+  await checkPost('write-send',writePath+'/send',failure(),'compose-1');
+  checkFailure('发送新邮件失败',writePath+'/send');
+  assert.ok(hidden('write-preview'));
+  await verifyBlocked('write-verify',writePath);
+  await previewNewMail('compose-2');
+  await checkPost('write-send',writePath+'/send',Response.json({status:'sent'}),'compose-2');
+  assert.equal(element('write-title').textContent,'邮件已发送');
+  checkCleared();
 }
 (async()=>{
   handler=async(url)=>url.endsWith('/composer')?{uploads:[],tracking:true}:{};
@@ -675,5 +812,6 @@ async function openDraft(extra={}){
   context.setTimeout=originalTimeout;context.clearTimeout=originalClear;
   context.localStorage=storage;
 
+  await checkSendFeedback();
   console.log('Business UI checks passed: direct unsaved send preview/cancel without Save, supplement composer, discard, rewrite comparison, staff settings and video preview.');
 })().catch(e=>{console.error(e);process.exitCode=1});

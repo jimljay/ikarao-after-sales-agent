@@ -1,6 +1,29 @@
 /* Inlined by the server under the page nonce. Never sends without the existing
    authenticated preview + final confirmation flow. */
 {
+const callButtonLoading = (id, label, fn) => typeof withButtonLoading === 'function' ? withButtonLoading(id, label, fn) : fn();
+const callShowViewLoading = label => typeof showViewLoading === 'function' ? showViewLoading(label) : null;
+const callHideViewLoading = token => { if (typeof hideViewLoading === 'function') hideViewLoading(token); };
+const callReportFailure = (err, title, opts) => { if (typeof reportFailure === 'function') reportFailure(err, title, opts); };
+const callClearFailure = (key='') => { if (typeof clearFailure === 'function') clearFailure(key); };
+const callClearModalError = () => { if (typeof clearModalError === 'function') clearModalError(); };
+
+// Keep the page's API errors intact, including retry and delivery state.
+async function featureRequest(path,method='GET',...args){
+  try{
+    if(typeof api!=='function')throw Object.assign(Error('请求功能未加载，请刷新后重试。'),{code:'CLIENT_UNAVAILABLE'});
+    return await api(path,method,...args);
+  }catch(e){
+    const error=e?.message?e:Error('请求失败，请检查网络。');
+    error.status??=0;
+    error.code||=error.status?'HTTP_'+error.status:error.name==='AbortError'?'CLIENT_TIMEOUT':'CLIENT_NETWORK_ERROR';
+    error.requestId??='';
+    error.endpoint??=method+' '+(typeof diagnosticPath==='function'?diagnosticPath(path):path.split('?')[0]);
+    error.time??=new Date().toTimeString().slice(0,8);
+    throw error;
+  }
+}
+
 let composerState=null, composerServerState=null, composerBaseline='', composerLoading=false, uploading=false;
 let settingsData=null, customerData=null, customerThread='', followupData=null, followupThread='';
 let composerTask=null,bindingDraft=false,conflictAction='',dispositionBusy=false;
@@ -224,13 +247,14 @@ function journalEligible(r){
   return true;
 }
 function isStaleReplyKey(key){return key===replyRecord?.key&&!!selected?.stale}
-async function syncRecord(key){
+async function syncRecord(key,manual=false){
   if(activeSync.has(key))return activeSync.get(key);
   const run=async()=>{
     let r=readRecord(key);if(!journalEligible(r))return;
     if(r.retryAt>Date.now()){scheduleRecord(key,Math.min(2147483647,r.retryAt-Date.now()));return}
-    const call=(path,method,body)=>api(path,method,body,r.owner.box,r.owner.actor);
+    const call=(path,method,body)=>featureRequest(path,method,body,r.owner.box,r.owner.actor);
     const kind=r.kind;
+    let syncingUpload=false;
     try{
       if(r.shadowEdit===r.editId&&!r.shadowAttempt)return;
       const incomplete=r.invalidEdit===r.editId||!r.fields.body.trim()||kind==='write'&&(!r.fields.to||!r.fields.subject);
@@ -248,7 +272,10 @@ async function syncRecord(key){
         r=patchRecord(key,{shadowEdit:snapshot.edit_id,shadowAttempt:null});
         if(!r)return;
         if(r.editId!==snapshot.edit_id){scheduleRecord(key);return}
-        if(incomplete){noteRecord(patchRecord(key,{message:'已保存到工作台，发送前请点击保存草稿或直接预览发送'}));return}
+        if(incomplete){
+          noteRecord(patchRecord(key,{message:'已保存到工作台，发送前请点击保存草稿或直接预览发送'}));
+          callClearFailure('save');return;
+        }
       }
       if(!r.draft){
         let result;
@@ -293,9 +320,12 @@ async function syncRecord(key){
         r=patchRecord(key,{files:opts.uploads,tracking:opts.tracking});if(!r)return;
       }
       for(const f of r.files.filter(f=>f.local)){
+        syncingUpload=true;
         const blob=await fileStorage('get',f.id);if(!blob)throw Object.assign(Error('本机附件不可用，请重新选择。'),{status:422});
         const item=await uploadOne(blob,did,()=>{},r.owner.box,r.owner.actor,f.id);
+        syncingUpload=false;
         const latest=readRecord(key);if(!latest||latest.terminal)return;
+        callClearFailure('upload');
         r=patchRecord(key,{files:latest.files.map(x=>x.id===f.id?item:x)});
         if(r?.key===replyRecord?.key&&composerState){composerState.uploads=r.files;renderComposer()}
         if(r?.key===writeRecord?.key&&write){write.files=r.files;renderWrite()}
@@ -338,6 +368,7 @@ async function syncRecord(key){
       if(latest.paused)return;
       const pending=latest.editId!==r.editId;
       const updated=patchRecord(key,{draft:{id:v.id,revision:v.revision,thread_revision:v.thread_revision},pending,shadowEdit:null,shadowSlot:null,retryAt:0,failures:0,message:''});
+      if(!pending)callClearFailure('save');
       if(key===replyRecord?.key&&selected){
         if(selected.localReply&&!pending){showDraft(v)}
         else if(selected.id===did){
@@ -358,6 +389,7 @@ async function syncRecord(key){
       if(!existing||existing.terminal||existing.paused)return;
       if(isStaleReplyKey(key)){updateSend();return}
       const stop=[401,403,404,409,410].includes(e.status)&&!String(e.message).includes('该资源正在处理中'),invalid=e.status===422||e.status===413;
+      if(syncingUpload)callReportFailure(e,'上传附件失败',{actionKey:'upload'});
       if(e.status===422&&r.draft&&!r.shadowAttempt&&r.invalidEdit!==r.editId){
         patchRecord(key,{invalidEdit:r.editId,retryAt:0});scheduleRecord(key,0);return;
       }
@@ -365,7 +397,12 @@ async function syncRecord(key){
       const retryAt=Math.max(Date.now()+delay,e.retryAt||0);
       const current=patchRecord(key,{paused:stop,failures,retryAt:stop||invalid?0:retryAt,
         message:'已保存到本机 · '+(stop||invalid?e.message:'待同步，将自动重试')});
-      noteRecord(current);if(!stop&&!invalid&&current)scheduleRecord(key,retryAt-Date.now());
+      noteRecord(current);
+      if(!syncingUpload&&current){
+        if(manual)callReportFailure(e,'保存草稿失败',{actionKey:'save'});
+        else if(stop||invalid)callReportFailure(e,'自动保存草稿失败',{actionKey:'save'});
+      }
+      if(!stop&&!invalid&&current)scheduleRecord(key,retryAt-Date.now());
     }
   };
   const job=(navigator.locks?navigator.locks.request(key,run):run()).finally(()=>activeSync.delete(key));
@@ -385,10 +422,14 @@ function fileStorage(op,key,file){
     tx.oncomplete=()=>resolve(req.result);tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error);
   }));
 }
+function uploadFailure(message,error=Error(message)){
+  notify(message);
+  callReportFailure(error,'上传附件失败',{actionKey:'upload'});
+}
 async function queueFiles(kind,files){
   const target=kind==='write'?write:composerState;if(!target)return;
   const existing=kind==='write'?target.files:target.uploads;
-  if(existing.length+files.length>20||[...existing,...files].reduce((s,f)=>s+f.size,0)>50*1048576)return notify('每封最多 20 个附件，合计不超过 50 MB。');
+  if(existing.length+files.length>20||[...existing,...files].reduce((s,f)=>s+f.size,0)>50*1048576)return uploadFailure('每封最多 20 个附件，合计不超过 50 MB。');
   fileTransactions++;updateSend();if(write)renderWrite();
   try{
     for(const file of files){
@@ -396,8 +437,8 @@ async function queueFiles(kind,files){
       existing.push({id,local:true,filename:file.name,size:file.size});
     }
     if(kind==='write')renderWrite();else renderComposer();
-    captureRecord(kind);
-  }catch{recordFailure(kind);notify('附件未保存，请保留原文件并重新选择。')}
+    if(!captureRecord(kind))uploadFailure('附件未保存，请保留原文件并重新选择。');
+  }catch(e){recordFailure(kind);uploadFailure('附件未保存，请保留原文件并重新选择。',e)}
   finally{fileTransactions--;updateSend();if(write)renderWrite()}
 }
 
@@ -490,20 +531,38 @@ function samePreview(context){
 confirmReviewedSend=async()=>{
   const preview=approval;
   if(!preview?.context||!$('confirmation').open||busy||!$('approved').checked)return;
-  approval=null;$('approved').checked=false;$('final-send').disabled=true;$('confirmation').close();
+  approval=null;$('approved').checked=false;$('final-send').disabled=true;
   const {key,view}=preview.context;
-  if(deliveryLocked()||savePromise||!samePreview(preview.context)||view.stale)return notify('内容已变更，请重新预览。');
-  if(demo)return notify('演示完成，没有发送真实邮件。');
-  if(!preview.token)return notify('预览无效，请重新审核。');
-  if(!replyRecord)captureRecord('reply');terminalRecord(replyRecord,'sending');delivery.set(key,'sending');setBusy(true);
+  const stop=message=>{$('confirmation').close();notify(message)};
+  if(deliveryLocked()||savePromise||!samePreview(preview.context)||view.stale)return stop('内容已变更，请重新预览。');
+  if(demo)return stop('演示完成，没有发送真实邮件。');
+  if(!preview.token)return stop('预览无效，请重新审核。');
+  callClearModalError();
+  $('confirm-progress')?.classList?.remove?.('hidden');
+  const cancelBtn=$('cancel');if(cancelBtn)cancelBtn.disabled=true;
+  $('approved').disabled=true;
   let outcome;
   try{
-    outcome=await api('/review/drafts/'+encodeURIComponent(view.id)+'/send','POST',{token:preview.token,confirmed:true});
-    delivery.set(key,outcome.status==='sent'?'sent':'unknown');
+    await callButtonLoading('final-send','发送中…',async()=>{
+      if(!replyRecord)captureRecord('reply');
+      terminalRecord(replyRecord,'sending');delivery.set(key,'sending');setBusy(true);
+      outcome=await featureRequest('/review/drafts/'+encodeURIComponent(view.id)+'/send','POST',{token:preview.token,confirmed:true});
+      if(outcome?.status!=='sent')throw Error(deliveryText.unknown);
+      delivery.set(key,'sent');
+      callClearModalError();callClearFailure('send');
+      $('confirmation').close();
+    });
   }catch(e){
     flagDisposition(e,view);delivery.set(key,Object.hasOwn(deliveryText,e.sendState)?e.sendState:e.replyState==='no_reply'?'blocked':'unknown');
+    // The preview is consumed. Keep the failure visible beside the delivery status.
+    $('confirmation').close();
     notify(e.message);
-  }finally{setBusy(false)}
+    callReportFailure(e,'发送邮件失败',{targetModal:Boolean($('confirmation')?.open),actionKey:'send'});
+  }finally{
+    $('confirm-progress')?.classList?.add?.('hidden');
+    if(cancelBtn)cancelBtn.disabled=false;
+    $('approved').disabled=false;setBusy(false);
+  }
   if(outcome?.status==='sent')terminalRecord(replyRecord,'sent');
   else if(['blocked','changed','expired','forbidden'].includes(delivery.get(key)))terminalRecord(replyRecord,delivery.get(key));
   if(outcome?.status==='sent'&&draftKey(selected)===key){
@@ -714,7 +773,7 @@ async function stagedFiles(view,state,staged){
       if(composerState!==state||editorLocked())return;
       const item=items.find(i=>i.id===button.dataset.restoreUpload);
       if(!item||state.uploads.some(u=>u.id===item.id))return;
-      if(state.uploads.length>=20||state.uploads.reduce((sum,u)=>sum+u.size,item.size)>50*1048576)return notify('每封最多 20 个附件，合计不超过 50 MB。');
+      if(state.uploads.length>=20||state.uploads.reduce((sum,u)=>sum+u.size,item.size)>50*1048576)return uploadFailure('每封最多 20 个附件，合计不超过 50 MB。');
       state.uploads.push(item);captureRecord('reply');button.remove();region.classList.toggle('hidden',!region.childElementCount);renderComposer();
     });
     updateSend();
@@ -749,12 +808,23 @@ showDraft=function(view){
 };
 $('track-mail').onchange=()=>{if(composerState){composerState.tracking=$('track-mail').checked;markChanged();captureRecord('reply')}};
 save=async function(){
-  if(!demo){
-    if(dirty()&&(!replyRecord?.pending||replyRecord.fields.body!==$('editor').value))captureRecord('reply');
-    if(replyRecord?.pending)await syncRecord(replyRecord.key);
-    return !replyRecord?.pending&&!storageFailures.has('reply');
-  }
-  return originalSave();
+  return callButtonLoading('save','',async()=>{
+    try{
+      if(demo)return await originalSave();
+      if(dirty()&&(!replyRecord?.pending||replyRecord.fields.body!==$('editor').value)&&!captureRecord('reply')){
+        const e=Error(storageFailures.has('reply')?$('save-state').textContent:'当前草稿无法保存，请核对后重试。');
+        callReportFailure(e,'保存草稿失败',{actionKey:'save'});return false;
+      }
+      if(replyRecord?.pending)await syncRecord(replyRecord.key,true);
+      const saved=!replyRecord?.pending&&!storageFailures.has('reply');
+      if(saved)callClearFailure('save');
+      return saved;
+    }catch(e){
+      $('save-state').textContent='保存失败：'+e.message;
+      $('save-state').classList.add('error');
+      callReportFailure(e,'保存草稿失败',{actionKey:'save'});return false;
+    }
+  });
 };
 modal=function(view){
   originalModal({...view,body:personalMode?view.reply_body??view.body:view.body});
@@ -766,6 +836,12 @@ modal=function(view){
   $('confirm-files-row').classList.toggle('hidden',!names.length);
 };
 prepareSend=async function(){
+  return callButtonLoading('send','核验预览中…',async()=>{
+    try{await prepareReplyPreview()}
+    catch(e){notify(e.message);callReportFailure(e,'预览发送失败',{actionKey:'send'})}
+  });
+};
+async function prepareReplyPreview(){
   if(replyRecord?.terminal||replyRecord?.paused||composerState?.uploads.some(f=>f.local))return notify('本机草稿或附件尚未核实，请先核对同步状态。');
   if(replyRecord&&activeSync.has(replyRecord.key)){const previous=replyRecord.key;await activeSync.get(previous);if(previous!==resourceKey(journalOwner(),replyResource()))return}
   if(routeBlock(selected)||personalMode&&!signatureReady()||editorLocked()||composerFailed||$('confirmation').open)return;
@@ -777,16 +853,16 @@ prepareSend=async function(){
   const context={view:current,box:inbox,boxRevision:inbox?.revision,key:draftKey(current),revision:current.revision,threadRevision:current.thread_revision,body:snapshot.body,files:fingerprint(),copies:replyCopies()};
   approval=null;setBusy(true);
   try{
-    const value=demo?{draft:{...current,...context.copies,body:snapshot.body}}:await api('/review/drafts/'+encodeURIComponent(current.id)+'/prepare-send','POST',snapshot);
+    const value=demo?{draft:{...current,...context.copies,body:snapshot.body}}:await featureRequest('/review/drafts/'+encodeURIComponent(current.id)+'/prepare-send','POST',snapshot);
     if(!samePreview(context)||current.stale||value.draft?.id!==current.id||value.draft?.thread_id!==current.thread_id||
         (value.mailbox&&status.mailbox&&value.mailbox!==status.mailbox))throw Error('草稿已变化，请重新预览。');
     if(!sameAddresses(value.draft.to,current.to)||copyFields.some(k=>!sameAddresses(value.draft[k],context.copies[k])))throw Error('审核收件人与当前编辑不一致，请重新核对。');
-    delivery.delete(context.key);approval={...value,context};modal(value.draft);
+    delivery.delete(context.key);approval={...value,context};modal(value.draft);callClearFailure('send');
   }catch(e){
     flagDisposition(e,current);if(Object.hasOwn(deliveryText,e.sendState))delivery.set(context.key,e.sendState);
-    notify(e.message);
+    throw e;
   }finally{setBusy(false)}
-};
+}
 $('send').onclick=prepareSend;
 function openDraftChoice(action=''){
   if(!savedAlternative||savedAlternative.thread_id!==selected?.thread_id)return;
@@ -817,14 +893,21 @@ async function bindLocalReply(action){
   $('drafting-indicator').classList.add('hidden');
   bindingDraft=request;updateSend();
   try{
-    const result=await api('/review/threads/'+encodeURIComponent(thread)+'/manual-draft','POST',{confirmed:true,message_id:message});
+    const result=await featureRequest('/review/threads/'+encodeURIComponent(thread)+'/manual-draft','POST',{confirmed:true,message_id:message});
     if(request!==opening||selected?.thread_id!==thread)return false;
     if(result.draft?.thread_id!==thread||(latestMessageId(result.draft)&&latestMessageId(result.draft)!==message))throw Error('草稿与选中的来信不一致，请重新载入');
     if(result.existing&&hasReplyContent(draftText(result.draft))&&$('editor').value!==(draftText(result.draft))){
       savedAlternative=result.draft;$('compare-existing').classList.remove('hidden');openDraftChoice(action);return false;
     }
     return await useBoundDraft(result.draft,$('editor').value,action);
-  }catch(e){flagDisposition(e,current);if(request===opening)$('save-state').textContent=e.message+' · 当前编辑已保留';return false}
+  }catch(e){
+    flagDisposition(e,current);
+    if(request===opening){
+      $('save-state').textContent=e.message+' · 当前编辑已保留';
+      if(action==='preview')throw e;
+    }
+    return false;
+  }
   finally{if(bindingDraft===request)bindingDraft=false;updateSend()}
 }
 $('compare-existing').onclick=()=>openDraftChoice();
@@ -874,6 +957,7 @@ $('opening-use-edited').onclick=async()=>{
   await useBoundDraft(savedAlternative,$('editor').value,conflictAction);
 };
 async function cancelSendPreview(){
+  if($('cancel')?.disabled)return;
   const token=modalMode==='send'?approval?.token:null;
   $('confirmation').close();approval=null;
   if(token)try{await api('/review/send-previews/'+encodeURIComponent(token),'DELETE')}catch{}
@@ -889,35 +973,62 @@ $('supplement-reply').onclick=async()=>{
   if(demo)return notify('演示不创建真实补充回复');
   const tid=selected.thread_id;setBusy(true);
   try{
-    const value=await api('/review/threads/'+encodeURIComponent(tid)+'/supplement','POST',{confirmed:true});
-    showDraft(value.draft);$('board').classList.add('mobile-open');$('editor').focus();
-  }catch(e){notify(e.message)}finally{setBusy(false)}
+    await callButtonLoading('supplement-reply','准备中…',async()=>{
+      const value=await featureRequest('/review/threads/'+encodeURIComponent(tid)+'/supplement','POST',{confirmed:true});
+      if(tab!=='mail'||selected?.thread_id!==tid)return;
+      showDraft(value.draft);$('board').classList.add('mobile-open');$('editor').focus();
+      callClearFailure('supplement');
+    });
+  }catch(e){
+    notify(e.message);callReportFailure(e,'准备补充回复失败',{actionKey:'supplement'});
+  }finally{setBusy(false)}
 };
 function uploadOne(file,draftId,onProgress,box=inbox,owner=null,uploadKey=null){
   return new Promise((resolve,reject)=>{
-    const xhr=new XMLHttpRequest();xhr.open('POST','/review/drafts/'+encodeURIComponent(draftId)+'/uploads?filename='+encodeURIComponent(file.name));
+    const path='/review/drafts/'+encodeURIComponent(draftId)+'/uploads';
+    const xhr=new XMLHttpRequest();xhr.open('POST',path+'?filename='+encodeURIComponent(file.name));
+    const header=name=>xhr.getResponseHeader?.(name)||'';
+    const safeCode=value=>typeof value==='string'&&/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(value)&&
+      !(file.name&&value.toLowerCase().includes(file.name.toLowerCase()))?value:'';
+    function fail(message,detail=null,clientCode=''){
+      const status=xhr.status||0,requestId=header('X-Request-Id');
+      const error=Object.assign(Error(message),{
+        code:clientCode||safeCode(header('X-Error-Code'))||safeCode(detail?.code)||'HTTP_'+status,
+        status,requestId:/^[a-zA-Z0-9_.-]{1,128}$/.test(requestId)?requestId:'',
+        endpoint:'POST '+(typeof diagnosticPath==='function'?diagnosticPath(path):path),
+        time:new Date().toTimeString().slice(0,8)
+      });
+      const retry=header('Retry-After');
+      if(retry)error.retryAt=/^\d+$/.test(retry)?Date.now()+Number(retry)*1000:Date.parse(retry);
+      reject(error);
+    }
     for(const [k,v] of Object.entries(mailboxHeaders(box)))xhr.setRequestHeader(k,v);
     if(owner)xhr.setRequestHeader('X-Workbench-Actor',owner);
     if(uploadKey)xhr.setRequestHeader('X-Upload-Request',uploadKey);
     xhr.withCredentials=true;xhr.timeout=180000;xhr.setRequestHeader('Content-Type','application/octet-stream');
     xhr.upload.onprogress=e=>onProgress(e.lengthComputable?Math.round(e.loaded/e.total*100):null);
-    xhr.onerror=()=>reject(Error('上传连接失败，请检查网络。'));
-    xhr.ontimeout=()=>reject(Error('附件上传超时，请重试。'));
+    xhr.onerror=()=>fail('上传连接失败，请检查网络。',null,'CLIENT_NETWORK_ERROR');
+    xhr.ontimeout=()=>fail('附件上传超时，请重试。',null,'CLIENT_TIMEOUT');
     xhr.onload=()=>{
-      if(mailboxDirectory&&!liveBox(box))return reject(Error('附件所属邮箱已变更，请核对原邮箱。'));
-      if(xhr.getResponseHeader?.('X-Mailbox-State'))mailboxFailure?.(box,{status:403});
-      let value;try{value=JSON.parse(xhr.responseText)}catch{return reject(Error('服务器未能接收附件。'))}if(xhr.status>=200&&xhr.status<300)resolve(value);else{
-        const e=Error(typeof value.detail==='string'?value.detail:'附件上传失败');e.status=xhr.status;
-        const retry=xhr.getResponseHeader?.('Retry-After');if(retry)e.retryAt=/^\d+$/.test(retry)?Date.now()+Number(retry)*1000:Date.parse(retry);reject(e)}};
+      if(mailboxDirectory&&!liveBox(box))return fail('附件所属邮箱已变更，请核对原邮箱。',null,'MAILBOX_CHANGED');
+      if(header('X-Mailbox-State'))mailboxFailure?.(box,{status:403});
+      let value;
+      try{value=JSON.parse(xhr.responseText)}catch{return fail('服务器未能接收附件。')}
+      if(xhr.status>=200&&xhr.status<300)return resolve(value);
+      const detail=value?.detail;
+      fail(typeof detail==='string'?detail:detail?.message||'附件上传失败',detail);
+    };
     xhr.send(file);
   });
 }
 async function uploadFiles(files){
   if(!composerState||editorLocked())return;
   const list=[...files];if(!list.length)return;
-  if(list.length+composerState.uploads.length>20)return notify('每封最多 20 个附件');
-  if(list.reduce((n,f)=>n+f.size,0)+composerState.uploads.reduce((n,f)=>n+f.size,0)>50*1048576)return notify('附件合计不能超过 50 MB');
-  try{await queueFiles('reply',list)}finally{$('upload-input').value=''}
+  try{
+    if(list.length+composerState.uploads.length>20)return uploadFailure('每封最多 20 个附件');
+    if(list.reduce((n,f)=>n+f.size,0)+composerState.uploads.reduce((n,f)=>n+f.size,0)>50*1048576)return uploadFailure('附件合计不能超过 50 MB');
+    await queueFiles('reply',list);
+  }finally{$('upload-input').value=''}
 }
 $('add-upload').onclick=()=>$('upload-input').click();
 $('upload-input').onchange=()=>uploadFiles($('upload-input').files);
@@ -1612,13 +1723,14 @@ $('write-edit').addEventListener('input',()=>{
   renderWriteCopies();clearSuggestion();captureRecord('write');showSignature($('write-signature'),$('write-body').value);
   $('write-reset').classList.add('hidden');
 });
-async function writeAction(work){
+async function writeAction(work,onFailure){
   const current=write;
   if(!current||fileTransactions||current.busy||current.loading)return;
-  if(mailboxDirectory&&!liveBox(current.box))return writeNote('发件邮箱不可用。',true);
+  const fail=e=>{if(write===current){writeNote(e.message,true);onFailure?.(e)}};
+  if(mailboxDirectory&&!liveBox(current.box))return fail(Error('发件邮箱不可用。'));
   current.busy=true;writeNote('正在处理…');renderWrite();
   try{await work(current)}
-  catch(error){if(write===current)writeNote(error.message,true)}
+  catch(error){fail(error)}
   finally{current.busy=false;if(write===current)renderWrite()}
 }
 $('write-assist').onclick=()=>writeAction(async w=>{
@@ -1642,7 +1754,7 @@ function checkWrite(requireText){
 }
 async function ensureNewDraft(w,fields){
   if(w.draft)return false;
-  const result=await api('/review/compose/drafts','POST',{...fields,...signatureRevision(writeSettings()),channel:'official',request_id:w.request,confirmed:true},w.box);
+  const result=await featureRequest('/review/compose/drafts','POST',{...fields,...signatureRevision(writeSettings()),channel:'official',request_id:w.request,confirmed:true},w.box);
   const draft=result.draft;
   if(write!==w||!draft?.new_mail||!draft.id||!draft.revision||draft.outgoing_channel&&draft.outgoing_channel!=='official')throw Error('未核实新邮件草稿，请检查草稿箱。');
   w.draft=draft;
@@ -1655,20 +1767,22 @@ function writePayload(w,fields){
 }
 const newPath=w=>'/review/drafts/'+encodeURIComponent(w.draft.id);
 $('write-save').onclick=()=>{if(write&&!write.busy&&captureRecord('write'))scheduleRecord(writeRecord.key,0)};
-$('write-add').onclick=()=>{try{checkWrite(false);$('write-file').click()}catch(e){writeNote(e.message,true)}};
+$('write-add').onclick=()=>{try{checkWrite(false);$('write-file').click()}catch(e){
+  writeNote(e.message,true);callReportFailure(e,'上传附件失败',{actionKey:'upload'});
+}};
 $('write-file').accept=$('upload-input').accept;
 $('write-file').onchange=()=>{
   const list=Array.from($('write-file').files);$('write-file').value='';
   if(!list.length)return;
   void queueFiles('write',list);
 };
-$('write-preview').onclick=()=>writeAction(async w=>{
+$('write-preview').onclick=()=>writeAction(w=>callButtonLoading('write-preview','预览中…',async()=>{
   if(writeRecord?.paused||w.files.some(f=>f.local))throw Error('本机草稿或附件尚未核实，请先核对同步状态。');
   if(writeRecord&&activeSync.has(writeRecord.key))await activeSync.get(writeRecord.key);
   const fields=checkWrite(true);
   if(!outgoing().can_send||!status.send_enabled)throw Error('当前邮箱未启用人工发送。');
   await ensureNewDraft(w,fields);
-  const value=await api(newPath(w)+'/prepare-send','POST',writePayload(w,fields),w.box);
+  const value=await featureRequest(newPath(w)+'/prepare-send','POST',writePayload(w,fields),w.box);
   const d=value.draft;
   const addresses=value=>String(value||'').split(',').map(v=>v.trim().toLowerCase()).join(',');
   if(write!==w||!value.token||d?.id!==w.draft.id||d.thread_id!==w.draft.thread_id||value.mailbox!==outgoing().mailbox||
@@ -1677,7 +1791,8 @@ $('write-preview').onclick=()=>writeAction(async w=>{
   $('write-summary').textContent=['发件账号　'+value.mailbox,'收件人 To　'+d.to,'抄送 Cc　'+(d.cc||'无'),'密送 Bcc　'+(d.bcc||'无'),'主题　'+d.subject,
     '附件　'+((d.attachments||[]).map(f=>f.filename).join('、')||'无')].join('\n');
   $('write-final-body').textContent=d.reply_body;$('write-content').scrollTop=0;writeNote('请核对最终正文和签名。');
-});
+  callClearFailure('write');
+}),e=>callReportFailure(e,'预览新邮件失败',{actionKey:'write'}));
 function backToWrite(){
   const token=write?.preview?.token;if(!token||write.busy)return;
   write.preview=null;writeNote('');renderWrite();
@@ -1692,15 +1807,20 @@ function writeOutcome(w,state){
 }
 $('write-send').onclick=()=>{
   if(!write?.preview||write.busy||!$('write-approved').checked)return;
-  void writeAction(async w=>{
+  const report=e=>callReportFailure(e,'发送新邮件失败',{actionKey:'write'});
+  return writeAction(w=>callButtonLoading('write-send','发送中…',async()=>{
     const preview=w.preview;w.preview=null;$('write-approved').checked=false;
     if(preview.key!==writeKey()||!outgoing()?.can_send||!status.send_enabled)throw Error('内容已更改，请重新审核。');
     terminalRecord(writeRecord,'sending');
     try{
-      const result=await api(newPath(w)+'/send','POST',{token:preview.token,confirmed:true},w.box);
-      if(write===w)writeOutcome(w,result.status==='sent'?'sent':'unknown');
-    }catch(e){if(write===w)writeOutcome(w,e.sendState||'unknown')}
-  });
+      const result=await featureRequest(newPath(w)+'/send','POST',{token:preview.token,confirmed:true},w.box);
+      if(write!==w)return;
+      if(result?.status!=='sent')throw Error(deliveryText.unknown);
+      writeOutcome(w,'sent');callClearFailure('write');
+    }catch(e){
+      if(write===w){writeOutcome(w,e.sendState||'unknown');report(e)}
+    }
+  }),report);
 };
 $('write-verify').onclick=()=>writeAction(async w=>{
   const result=await api(newPath(w)+'/send-status','GET',undefined,w.box);

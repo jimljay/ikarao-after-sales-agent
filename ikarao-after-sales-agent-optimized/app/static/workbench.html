@@ -461,12 +461,44 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 .message .sender:has(.cn-entry)>div{min-width:0;overflow-wrap:anywhere}
 .message .sender .cn-entry{max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-</style><style>#purchase-channel-options{display:flex;flex-wrap:wrap;gap:4px 8px}#purchase-channel-options label{display:inline-flex;align-items:center;gap:3px}#purchase-channel-options input{width:auto;min-width:0;margin:0}</style>
+#global-loading-bar{position:fixed;top:0;left:0;right:0;height:2.5px;z-index:2000;overflow:hidden;pointer-events:none;background:transparent}
+.global-loading-track{height:100%;width:45%;background:linear-gradient(90deg,#d1d5db,#6b7280,#d1d5db);animation:loading-slide 1.3s ease-in-out infinite}
+@keyframes loading-slide{from{transform:translateX(-100%)}to{transform:translateX(225%)}}
+#view-loading-bar{display:flex;align-items:center;gap:8px;padding:6px 12px;font-size:12px;color:#4b5563;background:#f3f4f6;border-bottom:1px solid #e5e7eb;flex-shrink:0}
+.gray-spinner,.button.is-loading::before,button.is-loading::before{width:13px;height:13px;border:1.5px solid #d1d5db;border-top-color:#4b5563;border-radius:50%;display:inline-block;flex-shrink:0;animation:preview-spin .75s linear infinite}
+.button.is-loading,button.is-loading{gap:0}
+.button.is-loading::before,button.is-loading::before{content:'';vertical-align:-2px;margin-right:6px;box-sizing:border-box}
+.button.icon-save.is-loading,.button.icon-tool.is-loading{position:relative;color:#9ca3af;border-color:#d1d5db;opacity:1}
+.button.icon-save.is-loading::before,.button.icon-tool.is-loading::before{position:absolute;margin-right:0}
+.button.icon-save.is-loading svg,.button.icon-tool.is-loading svg{opacity:.2}
+.confirm-progress{display:flex;align-items:center;gap:8px;margin-top:8px;padding:8px 10px;border-radius:6px;background:#f3f4f6;border:1px solid #e5e7eb;font-size:13px;color:#374151}
+.error-banner{background:#f9fafb;border:1px solid #e5e7eb;border-left:3px solid #991b1b;border-radius:6px;padding:10px 12px;margin:8px 12px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;max-height:30dvh;overflow:auto}
+.error-banner-body{flex:1 1 230px;min-width:0;overflow-wrap:anywhere}
+.error-banner-title{font-weight:600;color:#111827;font-size:13px}
+.error-banner-message{color:#374151;font-size:13px;margin-top:2px}
+.error-banner-meta{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:#6b7280;margin-top:4px;word-break:break-all}
+.error-banner-actions{display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;max-width:100%}
+.error-banner-actions .button{padding:5px 8px;font-size:12px;color:#374151;border-color:#d1d5db}
+#confirmation .modal-footer{max-height:60dvh;overflow:auto}
+@media(prefers-reduced-motion:reduce){.global-loading-track,.gray-spinner,.button.is-loading::before,button.is-loading::before{animation:none}.global-loading-track{width:100%}}
+#purchase-channel-options{display:flex;flex-wrap:wrap;gap:4px 8px}#purchase-channel-options label{display:inline-flex;align-items:center;gap:3px}#purchase-channel-options input{width:auto;min-width:0;margin:0}</style>
 </head>
 <body>
+<div id="global-loading-bar" class="hidden" aria-hidden="true"><div class="global-loading-track"></div></div>
 <div class="app"><nav class="rail" aria-label="主导航"><div class="brand">i.</div><button class="nav channel-nav" id="mail-entry" aria-controls="mail-folders" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>邮箱<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div id="mail-folders" class="nav-folders" role="group" aria-label="邮箱文件夹"><button class="nav active" aria-current="page" data-tab="drafts">待回复</button><button class="nav" data-tab="mail">已回复</button><button class="nav" data-tab="archive">历史邮件</button></div><button class="nav channel-nav" id="facebook-entry" aria-controls="facebook-folders" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 21V13h3l.5-3H14V8.5c0-1.2.4-2 2-2h2V3.4c-.7-.1-1.6-.2-2.6-.2-3 0-5 1.9-5 5.2V10H8v3h2.4v8"/></svg>Facebook<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div class="nav-folders" id="facebook-folders" role="group" aria-label="Facebook文件夹" hidden><button class="nav" data-tab="facebook-pending">待回复</button><button class="nav" data-tab="facebook-replied">已回复</button><button class="nav" data-tab="facebook-history">历史消息</button></div>
 <button class="nav channel-nav" id="instagram-entry" aria-controls="instagram-folders" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.3" cy="6.7" r=".7"/></svg>IG<svg class="group-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg></button><div class="nav-folders" id="instagram-folders" role="group" aria-label="IG文件夹" hidden><button class="nav" data-tab="instagram-pending">待回复</button><button class="nav" data-tab="instagram-replied">已回复</button><button class="nav" data-tab="instagram-history">历史消息</button></div><button class="nav channel-nav" data-tab="calls" aria-controls="phone-view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 3 3 4-2 3a15 15 0 0 0 6 6l3-2 4 3-1 3c-1 3-7 1-12-4S1 5 4 4z"/></svg>来电</button><div class="bottom"><button class="user" id="my-password" title="个人资料与权限" aria-label="个人资料与权限">IK</button></div></nav>
 <main class="workspace"><header class="top"><div class="top-title">IKARAO<span>客服工作台</span></div><button class="button subtle icon-tool" id="toggle-list" aria-label="收起或展开邮件列表" data-tool-tip="收起或展开邮件列表"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9 4v16"/></svg></button><div class="top-right"><span class="demo-badge hidden" id="mode-badge">本地工作台</span><button class="button subtle auto-status" id="auto-status" aria-label="运行状态" aria-haspopup="dialog" aria-controls="health-panel">检查中</button><div class="mailbox"><span class="dot"></span><span id="mailbox">正在核对邮箱…</span><button type="button" id="retry-connection" class="button subtle hidden">重新检查</button><select id="inbox-selector" class="hidden" aria-label="切换收件箱"></select></div><button class="button subtle hidden" id="open-learning">学习案例</button><button type="button" class="button subtle" id="current-user" aria-label="我的账号"></button><button class="button subtle icon-tool" id="refresh" aria-label="刷新邮件" data-tool-tip="刷新邮件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6"/><path d="M5.2 9a7.2 7.2 0 0 1 12.2-3L20 9M4 15l2.6 3a7.2 7.2 0 0 0 12.2-3"/></svg></button><button class="button subtle icon-tool" id="open-settings" aria-label="设置" data-tool-tip="设置" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.50 8.25 L19.17 9.81 L21.23 10.21 L21.23 13.79 L19.17 14.19 L18.50 15.75 L17.49 17.11 L18.17 19.09 L15.06 20.89 L13.69 19.31 L12.00 19.50 L10.31 19.31 L8.94 20.89 L5.83 19.09 L6.51 17.11 L5.50 15.75 L4.83 14.19 L2.77 13.79 L2.77 10.21 L4.83 9.81 L5.50 8.25 L6.51 6.89 L5.83 4.91 L8.94 3.11 L10.31 4.69 L12.00 4.50 L13.69 4.69 L15.06 3.11 L18.17 4.91 L17.49 6.89 Z"/><circle cx="12" cy="12" r="3"/></svg></button><button class="button primary" id="new-mail" aria-haspopup="dialog">写邮件</button><button class="button subtle" id="logout">退出</button></div></header>
+<div id="error-banner" class="error-banner hidden" role="alert">
+  <div class="error-banner-body">
+    <div id="error-banner-title" class="error-banner-title"></div>
+    <div id="error-banner-message" class="error-banner-message"></div>
+    <div id="error-banner-meta" class="error-banner-meta"></div>
+  </div>
+  <div class="error-banner-actions">
+    <button type="button" class="button subtle" id="error-copy">复制报错信息</button>
+    <button type="button" class="button subtle" id="error-dismiss">关闭</button>
+  </div>
+</div>
 <section id="health-strip" class="hidden" role="status">
   <div class="health-heading"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3Z"/><path d="M12 9v5m0 2v2"/></svg><strong id="health-title"></strong></div>
   <span id="health-last"></span><span id="health-impact"></span>
@@ -513,6 +545,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 <section class="social-list"><div class="social-head"><h2 id="social-title">社交私信</h2><button class="button subtle" id="social-refresh">刷新</button></div><p class="social-note" role="status" id="social-status"></p><div class="social-scroll" id="social-rows"></div><button class="button subtle hidden" id="social-more">加载更多</button></section>
 <section class="social-thread"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="list">返回列表</button><h2>客户对话</h2><button class="button subtle social-mobile" data-social-pane="draft">回复草稿</button></div><p class="social-note" id="social-recipient"></p><div class="social-scroll" id="social-messages"></div></section>
 <section class="social-draft"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="thread">返回对话</button><h2>回复草稿</h2></div><p class="social-note" id="social-sender"></p><textarea id="social-editor" maxlength="2000" aria-label="私信回复正文" placeholder="选择会话后编辑回复" disabled></textarea><div class="social-footer"><small role="status" id="social-draft-state"></small><button id="social-reread" class="button subtle" hidden>查看最新会话</button><button class="button primary" id="social-send" disabled>发送</button></div></section></div>
+<div id="view-loading-bar" class="hidden" role="status" aria-live="polite"><span class="gray-spinner" aria-hidden="true"></span><span id="view-loading-text">正在加载…</span></div>
 <section class="board" id="board"><aside class="list"><div class="list-top"><div class="list-title hidden"><span id="list-title">待审核草稿</span> <span class="count" id="draft-count">0</span></div><label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" placeholder="搜索邮件…" aria-label="搜索草稿"></label><div class="mail-order"><select class="hidden" id="mail-source-filter" aria-label="邮箱来源"><option value="all">全部邮箱</option></select><select class="hidden" id="mail-channel" aria-label="来信渠道"><option value="all">全部渠道</option><option value="official">官网邮箱</option></select><button type="button" id="mail-sort" title="切换为最早在前">最新在前 ↓</button></div><div class="filters"><button class="filter active" data-filter="all">全部</button><button class="filter" data-filter="ready">有草稿</button><button class="filter" data-filter="attention">待起草</button><button type="button" id="priority-sort" class="hidden" role="switch" aria-checked="false"><span aria-hidden="true"></span>紧急优先</button></div><div class="filters hidden" id="history-filters" aria-label="历史邮件范围"><button class="filter active" data-archive="all">全部</button><button class="filter" data-archive="no_reply">不回复</button><button class="filter" data-archive="notice">系统通知</button></div></div><div id="history-export-bar" class="history-export-bar hidden">
 <button type="button" class="button subtle" id="history-fulltext-open">全文检索</button><span id="history-export-count" role="status"></span><button type="button" id="choose-export" title="选择要导出的邮件" aria-label="选择要导出的邮件">选择邮件</button>
 <details id="history-export-menu"><summary aria-label="历史邮件导出选项">导出<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary><div class="history-export-options"><button type="button" id="export-excel">逐封导出 TXT<small>导出全部匹配邮件</small></button><button type="button" id="export-threads">按对话导出 TXT<small id="export-thread-count">已配对的来信与回复</small></button></div></details>
@@ -609,7 +642,20 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 <div id="feedback-metrics"></div><label>存在严重错误<select id="feedback-critical"><option value="">请选择</option><option value="false">否</option><option value="true">是</option></select></label></fieldset>
 <p id="feedback-message" role="status" class="learn-caption"></p>
 <div class="learn-decisions"><button class="button hidden" id="feedback-reload">重新读取</button><button class="button primary" id="feedback-save">保存评价</button></div></dialog>
-<dialog id="confirmation"><div class="modal-head"><h2>确认发送这封回复？</h2><p>请最后核对收件人和正文。确认后会通过已连接的 Gmail 邮箱真实发出。</p></div><div class="modal-details"><div class="field-row"><span class="field-key">发件人</span><span class="field-value"><span id="confirm-from"></span></span></div><div class="field-row"><span class="field-key">收件人 To</span><span class="field-value" id="confirm-recipient"></span></div><div class="field-row"><span class="field-key">主题</span><span class="field-value" id="confirm-subject"></span></div><div class="field-row"><span class="field-key">抄送 Cc</span><span class="field-value" id="confirm-cc"></span></div><div class="field-row"><span class="field-key">密送 Bcc</span><span class="field-value" id="confirm-bcc"></span></div><div class="field-row hidden" id="confirm-files-row"><span class="field-key">附件</span><span class="field-value" id="confirm-files"></span></div><p id="confirm-language-warning" class="muted hidden" role="status"></p><div class="preview-body" id="confirm-body" translate="no"></div><details id="confirm-context" class="hidden"><summary>查看将参考的对话（引用已折叠）</summary><div id="confirm-context-body" translate="no" class="confirm-context-text"></div></details></div><footer class="modal-footer"><label class="check"><input type="checkbox" id="approved"><span id="confirm-check-text">我已检查收件人及完整正文，确认可以发送。</span></label><p class="confirm-help" id="confirm-help">勾选上方确认后，点击右下角按钮继续。</p><div class="modal-actions"><button class="button" id="cancel">返回修改</button><button class="button primary" id="final-send" disabled>确认发送</button></div></footer></dialog>
+<dialog id="confirmation"><div class="modal-head"><h2>确认发送这封回复？</h2><p>请最后核对收件人和正文。确认后会通过已连接的 Gmail 邮箱真实发出。</p></div><div class="modal-details"><div class="field-row"><span class="field-key">发件人</span><span class="field-value"><span id="confirm-from"></span></span></div><div class="field-row"><span class="field-key">收件人 To</span><span class="field-value" id="confirm-recipient"></span></div><div class="field-row"><span class="field-key">主题</span><span class="field-value" id="confirm-subject"></span></div><div class="field-row"><span class="field-key">抄送 Cc</span><span class="field-value" id="confirm-cc"></span></div><div class="field-row"><span class="field-key">密送 Bcc</span><span class="field-value" id="confirm-bcc"></span></div><div class="field-row hidden" id="confirm-files-row"><span class="field-key">附件</span><span class="field-value" id="confirm-files"></span></div><p id="confirm-language-warning" class="muted hidden" role="status"></p><div class="preview-body" id="confirm-body" translate="no"></div><details id="confirm-context" class="hidden"><summary>查看将参考的对话（引用已折叠）</summary><div id="confirm-context-body" translate="no" class="confirm-context-text"></div></details></div><footer class="modal-footer">
+<div id="confirm-error" class="error-banner confirm-error hidden" role="alert">
+  <div class="error-banner-body">
+    <div id="confirm-error-title" class="error-banner-title"></div>
+    <div id="confirm-error-message" class="error-banner-message"></div>
+    <div id="confirm-error-meta" class="error-banner-meta"></div>
+  </div>
+  <div class="error-banner-actions">
+    <button type="button" class="button subtle" id="confirm-error-copy">复制报错信息</button>
+    <button type="button" class="button subtle" id="confirm-error-dismiss">关闭</button>
+  </div>
+</div>
+<div id="confirm-progress" class="confirm-progress hidden" role="status" aria-live="polite"><span class="gray-spinner" aria-hidden="true"></span><span>正在通过 Gmail 发送，请勿关闭窗口或重复点击…</span></div>
+<label class="check"><input type="checkbox" id="approved"><span id="confirm-check-text">我已检查收件人及完整正文，确认可以发送。</span></label><p class="confirm-help" id="confirm-help">勾选上方确认后，点击右下角按钮继续。</p><div class="modal-actions"><button class="button" id="cancel">返回修改</button><button class="button primary" id="final-send" disabled>确认发送</button></div></footer></dialog>
 <dialog id="history-fulltext" aria-labelledby="history-fulltext-title"><div class="modal-head"><h2 id="history-fulltext-title">历史邮件全文检索</h2></div>
 <form id="history-text-form"><label>邮箱<select id="history-text-box"></select></label><label>正文、主题或附件名<input id="history-text-query" required maxlength="200"></label><button class="button primary" type="submit">查找</button></form>
 <p id="history-text-status" role="status"></p><div id="history-text-hits"></div><button type="button" id="history-text-more" class="button subtle hidden">继续查找</button>
@@ -638,13 +684,153 @@ const demoData=[{id:'a',name:'Alex Morgan',initial:'AM',avatar:'',email:'alex@ex
 const $=id=>document.getElementById(id);const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const demo=new URLSearchParams(location.search).get('demo')==='1';let tab='drafts',rows=[],selected=null,status={},next='',offset=0,filter='all',busy=false,modalMode='send',approval=null,timer,queryTimer;const localBodies=new Map();const detailCache=new Map();let opening=0,savePromise=null,navigating=false,setupMode=false,accountEditing=null,accountRows=[],automation={},learningEditing=null,learningRows=[],learningOffset=0,learningNext=null,learningBaseline='',learningSaving=false,learningLoading=false,pollTimer,polling=false,paging=false;
 const date=t=>t?new Date(typeof t==='number'?t*1000:t).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
 function notify(text){$('toast').textContent=text;$('toast').classList.remove('hidden');clearTimeout(timer);timer=setTimeout(()=>$('toast').classList.add('hidden'),6500)}
-function apiError(status,detail){
+let loadingCount=0;
+const activeLoads=new Set(),viewLoads=new Set(),buttonLoads=new WeakMap();
+function beginLoading(label=''){
+  const token={label};
+  activeLoads.add(token);
+  loadingCount=activeLoads.size;
+  $('global-loading-bar')?.classList?.remove?.('hidden');
+  return token;
+}
+function endLoading(token){
+  if(!activeLoads.delete(token))return;
+  loadingCount=activeLoads.size;
+  if(!loadingCount)$('global-loading-bar')?.classList?.add?.('hidden');
+}
+function renderViewLoading(){
+  let current;
+  for(const token of viewLoads)if(token.ready)current=token;
+  const bar=$('view-loading-bar'),text=$('view-loading-text');
+  if(!current){bar?.classList?.add?.('hidden');return}
+  if(text)text.textContent=current.label;
+  bar?.classList?.remove?.('hidden');
+}
+function showViewLoading(label='正在加载…'){
+  const token={label,ready:false};
+  viewLoads.add(token);
+  token.timer=setTimeout(()=>{
+    if(!viewLoads.has(token))return;
+    token.ready=true;
+    renderViewLoading();
+  },150);
+  return token;
+}
+function hideViewLoading(token){
+  if(!viewLoads.delete(token))return;
+  clearTimeout(token.timer);
+  renderViewLoading();
+}
+async function withButtonLoading(buttonId,label,fn){
+  const button=$(buttonId);
+  if(!button)return fn();
+  let state=buttonLoads.get(button);
+  if(!state){
+    state={busy:button.getAttribute?.('aria-busy'),loading:button.classList?.contains?.('is-loading'),tasks:new Set()};
+    buttonLoads.set(button,state);
+    button.classList?.add?.('is-loading');
+    button.setAttribute?.('aria-busy','true');
+  }
+  const iconOnly=buttonId==='save'||buttonId==='refresh'||button.classList?.contains?.('icon-save')||
+    button.classList?.contains?.('icon-tool')||!!button.querySelector?.('svg');
+  const task={label:!iconOnly&&label};
+  state.tasks.add(task);
+  if(task.label){
+    if(!('text' in state))state.text=button.textContent;
+    button.textContent=task.label;
+  }
+  try{return await fn()}
+  finally{
+    state.tasks.delete(task);
+    if(task.label){
+      let text=state.text;
+      for(const pending of state.tasks)if(pending.label)text=pending.label;
+      button.textContent=text;
+    }
+    if(!state.tasks.size){
+      buttonLoads.delete(button);
+      if(!state.loading)button.classList?.remove?.('is-loading');
+      if(state.busy==null)button.removeAttribute?.('aria-busy');
+      else button.setAttribute?.('aria-busy',state.busy);
+    }
+  }
+}
+function diagnosticCode(value){
+  return typeof value==='string'&&/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/.test(value)?value:'';
+}
+function diagnosticPath(path){
+  // Preview cancellation carries a one-use capability in the path itself.
+  return String(path||'').split('?')[0].replace(/(\/send-previews\/)[^/]+/,'$1[redacted]')
+    .replace(/[^/]*(?:@|%40)[^/]*/gi,'[redacted]');
+}
+function apiError(status,detail,headers=null,method='GET',path=''){
   const issue=Array.isArray(detail)?detail[0]:null;
   const field=issue?.loc?.at(-1)||detail?.field;
   const hints={name:'请填写 1 至 64 个字符的姓名。',password:'请填写 4 至 256 位密码。',role:'请选择有效角色。'};
   const message=typeof detail==='string'?detail:detail?.message||(issue&&hints[field]);
   const error=Error(message||'操作未完成，请刷新后再试。');
-  error.status=status;error.field=field;error.code=detail?.code;return error;
+  const header=name=>headers?.get?.(name)||'';
+  error.status=status;error.field=field;
+  error.endpoint=String(method||'GET').toUpperCase()+' '+diagnosticPath(path);
+  error.time=new Date().toTimeString().slice(0,8);
+  const requestId=header('X-Request-Id');
+  error.requestId=/^[a-zA-Z0-9_.-]{1,128}$/.test(requestId)?requestId:'';
+  error.sendState=header('X-Send-State');
+  error.mailboxState=header('X-Mailbox-State');
+  error.replyState=header('X-Reply-State');
+  error.code=diagnosticCode(detail?.code)||diagnosticCode(header('X-Error-Code'))||
+    (error.sendState&&diagnosticCode('SEND_'+error.sendState.toUpperCase()))||
+    (error.mailboxState&&diagnosticCode('MAILBOX_'+error.mailboxState.toUpperCase()))||'HTTP_'+status;
+  return error;
+}
+function failureParts(error,actionLabel){
+  const code=diagnosticCode(error?.code),requestId=error?.requestId;
+  const meta=[code&&'错误码: '+code,error?.status>0&&'状态: HTTP '+error.status,
+    requestId&&'追踪号: '+requestId,error?.time,error?.endpoint?.includes(' /')&&diagnosticPath(error.endpoint)
+  ].filter(Boolean).join(' · ');
+  return [actionLabel||'操作失败',error?.message||'操作未完成，请刷新后再试。',meta];
+}
+function formatFailureText(error,actionLabel){
+  return failureParts(error,actionLabel).filter(Boolean).join('\n');
+}
+const failureKeys=new Map();
+function dismissFailure(id){
+  failureKeys.delete(id);
+  $(id)?.classList?.add?.('hidden');
+  for(const part of ['title','message','meta']){
+    const node=$(id+'-'+part);
+    if(node)node.textContent='';
+  }
+  const copy=$(id==='confirm-error'?'confirm-error-copy':'error-copy');
+  if(copy)copy.onclick=null;
+}
+function clearFailure(actionKey=''){
+  for(const [id,key] of failureKeys)if(!actionKey||key===actionKey)dismissFailure(id);
+}
+function clearModalError(){dismissFailure('confirm-error')}
+function reportFailure(error,actionLabel,{targetModal=false,actionKey=''}={}){
+  const id=targetModal&&$('confirm-error')?'confirm-error':'error-banner',banner=$(id);
+  if(!banner)return;
+  failureKeys.set(id,actionKey);
+  const [title,message,meta]=failureParts(error,actionLabel);
+  for(const [part,value] of Object.entries({title,message,meta})){
+    const node=$(id+'-'+part);
+    if(node)node.textContent=value;
+  }
+  const prefix=id==='confirm-error'?id:'error',copy=$(prefix+'-copy'),dismiss=$(prefix+'-dismiss');
+  if(dismiss)dismiss.onclick=()=>dismissFailure(id);
+  if(copy){
+    const text=formatFailureText(error,actionLabel);
+    copy.onclick=async()=>{
+      let feedback='复制失败，请手动复制报错信息。';
+      try{
+        const clipboard=globalThis.navigator?.clipboard;
+        if(clipboard?.writeText){await clipboard.writeText(text);feedback='已复制报错信息。'}
+      }catch{}
+      if($('toast'))notify(feedback);
+    };
+  }
+  banner.classList?.remove?.('hidden');
 }
 // Each page owns exactly one inbox. The independent new-message editor passes
 // its own binding explicitly, including uploads and final confirmation.
@@ -672,16 +858,49 @@ const unscopedPath=(path,method)=>path.startsWith('/review/social/')||(/^\/revie
 async function api(path,method='GET',body,box=inbox,expectedActor=null){
   const epoch=inboxEpoch,implicit=arguments.length<4;
   const scoped=!unscopedPath(path,method)&&!(['/review/status','/review/profile'].includes(path)&&!liveBox(box));
-  const bound=scoped?mailboxHeaders(box):{};
-  const controller=new AbortController();const deadline=setTimeout(()=>controller.abort(),path.endsWith('/rewrite')?240000:method==='GET'?45000:90000);try{const response=await fetch(path,{method,signal:controller.signal,credentials:'same-origin',headers:{...bound,...(expectedActor?{'X-Workbench-Actor':expectedActor}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});let data;try{data=await response.json()}catch{throw Error('服务暂时不可用，请检查启动窗口。')}if(scoped&&implicit&&epoch!==inboxEpoch)throw Error('所选邮箱已变化。');if(!response.ok){if(response.status===401&&!$('login').open){$('login').showModal()}const problem=apiError(response.status,data.detail);problem.mailboxState=response.headers?.get?.('X-Mailbox-State');problem.sendState=response.headers?.get?.('X-Send-State');problem.replyState=response.headers?.get?.('X-Reply-State');
-    if(response.status===429){
-      const retry=response.headers?.get?.('Retry-After');
-      if(retry)problem.retryAt=/^\d+$/.test(retry)?Date.now()+Number(retry)*1000:Date.parse(retry);
+  const polling=method==='GET'&&/^\/review\/(?:automation|status|auth-state)(?:\?|$)/.test(path);
+  const loading=polling?null:beginLoading();
+  let deadline,response;
+  const clientError=(code,message,status=0)=>apiError(status,{code,message},response?.headers,method,path);
+  const boxChanged=()=>scoped&&((implicit&&epoch!==inboxEpoch)||(mailboxDirectory&&!liveBox(box)));
+  try{
+    const bound=scoped?mailboxHeaders(box):{};
+    const controller=new AbortController();
+    deadline=setTimeout(()=>controller.abort(),path.endsWith('/rewrite')?240000:method==='GET'?45000:90000);
+    response=await fetch(path,{
+      method,signal:controller.signal,credentials:'same-origin',
+      headers:{...bound,...(expectedActor?{'X-Workbench-Actor':expectedActor}:{}),...(body?{'Content-Type':'application/json'}:{})},
+      body:body?JSON.stringify(body):undefined
+    });
+    let data;
+    try{data=await response.json()}
+    catch(e){
+      if(e?.name==='AbortError')throw e;
+      throw clientError('CLIENT_INVALID_RESPONSE','服务暂时不可用，请检查启动窗口。',response.status||0);
     }
-    if(scoped&&mailboxDirectory&&[403,409,503].includes(response.status))mailboxFailure?.(box,response);
-    throw problem}
-    if(scoped&&mailboxDirectory&&!liveBox(box))throw Error('该邮箱已变更，请重新选择。');
-    return data}catch(e){if(e.name==='AbortError')throw Error(method==='GET'?'读取超时，请检查网络后刷新重试。':'等待超时，请先刷新并核查操作结果，勿重复点击发送。');throw e}finally{clearTimeout(deadline)}}
+    if(boxChanged())throw clientError('MAILBOX_CHANGED','所选邮箱已变化。');
+    if(!response.ok){
+      const login=$('login');
+      if(response.status===401&&!login?.open)login?.showModal?.();
+      const problem=apiError(response.status,data?.detail,response.headers,method,path);
+      if(response.status===429){
+        const retry=response.headers?.get?.('Retry-After');
+        if(retry)problem.retryAt=/^\d+$/.test(retry)?Date.now()+Number(retry)*1000:Date.parse(retry);
+      }
+      if(scoped&&mailboxDirectory&&[403,409,503].includes(response.status))mailboxFailure?.(box,response);
+      throw problem;
+    }
+    return data;
+  }catch(e){
+    if(e?.endpoint)throw e;
+    if(boxChanged())throw clientError('MAILBOX_CHANGED','该邮箱已变更，请重新选择。');
+    if(e?.name==='AbortError')throw clientError('CLIENT_TIMEOUT',method==='GET'?'读取超时，请检查网络后刷新重试。':'等待超时，请先刷新并核查操作结果，勿重复点击发送。');
+    throw clientError('CLIENT_NETWORK_ERROR',method==='GET'?'网络连接失败，请检查网络后刷新重试。':'网络连接中断，请先核查操作结果，勿重复提交。');
+  }finally{
+    clearTimeout(deadline);
+    endLoading(loading);
+  }
+}
 // Share only identical work while it is in flight. Never cache a draft or
 // a write capability here. Retry-After applies to this request, not local reads.
 const mailReads=new Map(),mailCooldowns=new Map();
@@ -866,6 +1085,7 @@ async function readOriginal(target){
   if(!currentOriginal(target)||target.loading)return;
   target.loading=true;target.error='';
   paintThreadMessages(selected);updateSend();
+  const vt=showViewLoading('正在读取邮件内容…');
   try{
     const detail=await mailRead('/review/threads/'+encodeURIComponent(target.thread_id)+'?message_id='+encodeURIComponent(target.message_id),target.history,'GET',undefined,target.originalBox);
     if(!currentOriginal(target))return;
@@ -876,9 +1096,15 @@ async function readOriginal(target){
     target.detail=detail;
     if(detail.latest_customer_message_id!==target.message_id)blockOriginal(target,'newer_customer_message');
     else if(detail.reply_state!=='pending')blockOriginal(target,detail.reply_state==='replied'?'already_replied':'not_replyable');
+    // The original and draft load independently. Neither can dismiss the other's failure.
+    if(!target.replyFailed)clearFailure('open');
   }catch(e){
-    if(currentOriginal(target)){target.error=e.message;blockOriginal(target,e.replyState)}
+    if(currentOriginal(target)){
+      target.error=e.message;blockOriginal(target,e.replyState);
+      notify(e.message);reportFailure(e,'读取邮件失败',{actionKey:'open'});
+    }
   }finally{
+    hideViewLoading(vt);
     target.loading=false;
     if(currentOriginal(target)&&selected){
       showOriginalOnLimit(target);
@@ -1074,10 +1300,12 @@ async function openRow(id,rowHint=null,afterMissing=false){
   pendingOriginal=target;
   const priorFirst=detailCache.get('saved-snapshot:'+id);
   const localFirst=priorFirst?.message_id&&priorFirst.message_id===row.latest_customer_message_id?priorFirst:null;
+  const vt=showViewLoading('正在读取邮件内容…');
   try{
     if(demo){
       const d=demoData.find(x=>x.id===id)||demoData[0];
-      showDraft({id:d.id,thread_id:d.id,subject:'Re: '+d.subject,to:d.email,body:localBodies.get(id)||d.body,revision:'demo',thread_revision:'demo',draft_source:'agent',turns:d.messages.map(m=>({sender:m.name,date:m.time,body:m.body,is_support:m.support})),attachments:[]});return;
+      showDraft({id:d.id,thread_id:d.id,subject:'Re: '+d.subject,to:d.email,body:localBodies.get(id)||d.body,revision:'demo',thread_revision:'demo',draft_source:'agent',turns:d.messages.map(m=>({sender:m.name,date:m.time,body:m.body,is_support:m.support})),attachments:[]});
+      clearFailure('open');return;
     }
     if(!pending){
       const mid=row.disposition?.message_id||row.latest_customer_message_id;
@@ -1091,6 +1319,7 @@ async function openRow(id,rowHint=null,afterMissing=false){
         else if(view.reply_state==='no_reply'&&view.disposition?.active)showNoReply(view,view.disposition);
         else if(row.reply_state==='notice'||view.reply_state==='notice')showSystemNotice(view);
         else if(wantedTab==='archive')showArchived(view);else showReplied(view);
+        clearFailure('open');
       }
       return;
     }
@@ -1136,9 +1365,12 @@ async function openRow(id,rowHint=null,afterMissing=false){
       clearTimeout(verificationTimer);
       current.verificationError=false;current.verificationBusy=true;updateSend();
       $('save-state').textContent='正在核验云端草稿…';
+      const verificationLoad=showViewLoading('正在读取邮件内容…');
       try{
         const result=await mailRead('/review/threads/'+encodeURIComponent(id)+'/verified-draft?message_id='+encodeURIComponent(mid)+(opening===true?'&opening=true':''),[target.history,prepared.provisional.draft_id]);
         if(!isCurrent()||selected!==current||target.conflict)return;
+        target.replyFailed=false;
+        if(!target.error)clearFailure('open');
         if(result.status==='no_reply'){
           current.noReplyConflict=true;current.stale=true;detailCache.delete('drafts:'+id);$('save-state').textContent='已标记不回复';return;
         }
@@ -1161,12 +1393,15 @@ async function openRow(id,rowHint=null,afterMissing=false){
         showStoredReply(live);
       }catch(e){
         if(!isCurrent()||selected!==current)return;
+        target.replyFailed=true;
+        notify(e.message);reportFailure(e,'读取邮件失败',{actionKey:'open'});
         if(e.status===429){
           retryAt=e.retryAt||Date.now()+60000;showVerificationDelay(current);
         }else{
           current.verificationError=true;$('save-state').textContent=e.status===409?'草稿或来信已变化，当前编辑已保留，请核对最新版本。':'云端草稿尚未核实，保留当前内容。';
         }
       }finally{
+        hideViewLoading(verificationLoad);
         current.verificationBusy=false;
         if(isCurrent())updateSend();
       }
@@ -1231,7 +1466,9 @@ async function openRow(id,rowHint=null,afterMissing=false){
     showStoredReply(view);
   }catch(e){
     if(!isCurrent())return;
-    if(pending){
+    notify(e.message);reportFailure(e,'读取邮件失败',{actionKey:'open'});
+    if(target){
+      target.replyFailed=true;
       if(!selected)showOpeningEditor(row,id,true,localFirst);
       if(e.status===429){target.limited=true;target.retryAt=e.retryAt||Date.now()+60000;holdReplyCooldown?.(target);showOriginalOnLimit(target)}
       if(blockOriginal(target,e.replyState))paintThreadMessages(selected);
@@ -1242,7 +1479,11 @@ async function openRow(id,rowHint=null,afterMissing=false){
       retry.onclick=()=>{if(isCurrent())void openRow(id,row)};$('record-panel').append(' ',retry);
     }
   }finally{
-    if(isCurrent()){$('drafting-indicator').classList.add('hidden');showListProgress(mailboxTotal);updateSend()}
+    hideViewLoading(vt);
+    if(isCurrent()){
+      if(target&&!target.error&&!target.replyFailed)clearFailure('open');
+      $('drafting-indicator').classList.add('hidden');showListProgress(mailboxTotal);updateSend();
+    }
   }
 }
 let pageFailed=false;
@@ -1266,13 +1507,14 @@ async function load(more=false,force=false,background=false,restarted=false){
   const scope=mailboxOptions()+(wanted==='drafts'?'&scope=recent&draft_filter='+filter:wanted==='archive'?'&scope=archive':'');
   paging=true;pageFailed=false;updatePager();
   if(!background&&!more)$('list-state').textContent='正在读取邮件列表…';
+  const vt=showViewLoading('正在加载列表…');
   try{
-    if(demo){rows=(tab==='drafts'?demoData:[]).map(d=>({id:d.id,thread_id:d.id,customer:d.name,subject:d.subject,has_agent_draft:true}));next='';mailboxTotal=rows.length;renderList();showListProgress(mailboxTotal);return}
+    if(demo){rows=(tab==='drafts'?demoData:[]).map(d=>({id:d.id,thread_id:d.id,customer:d.name,subject:d.subject,has_agent_draft:true}));next='';mailboxTotal=rows.length;renderList();showListProgress(mailboxTotal);clearFailure('list');return}
     const data=await listRequest('/review/mailbox?state='+state+'&q='+encodeURIComponent(q)+'&refresh='+force+scope+(token?'&page_token='+encodeURIComponent(token):''));
     if(version!==listVersion||wanted!==tab)return;
     if(deep&&$('draft-list').scrollTop>0)return;
     if(deep&&data.total===mailboxTotal&&data.threads.length===100&&data.threads.every((r,i)=>rowKey(r)===rowKey(rows[i]))){
-      rows.splice(0,100,...data.threads);mailSync=data.sync||{};syncPriorityPanel();renderList();showListProgress(mailboxTotal);return;
+      rows.splice(0,100,...data.threads);mailSync=data.sync||{};syncPriorityPanel();renderList();showListProgress(mailboxTotal);clearFailure('list');return;
     }
     // Rebuild the loaded prefix with fresh cursors, then swap it in one render.
     if(pageCount>1&&data.next_page_token){
@@ -1303,21 +1545,27 @@ async function load(more=false,force=false,background=false,restarted=false){
     mailboxTotal=data.total??rows.length;next=data.next_page_token||'';
     syncPriorityPanel();
     renderList();showListProgress(mailboxTotal);
+    clearFailure('list');
     if(next&&wanted!=='drafts')fillList(next,data.total,version,wanted,state,q).catch(e=>{
-      if(version!==listVersion)return;
+      if(version!==listVersion||wanted!==tab)return;
       if(isUnified()&&!restarted&&e.status===409){next='';void load(false,false,false,true);return}
       $('list-state').textContent='列表同步暂未完成：'+e.message;
+      reportFailure(e,'加载列表失败',{actionKey:'list'});
     });
   }catch(e){
-    if(version!==listVersion)return;
+    if(version!==listVersion||wanted!==tab)return;
     if(isUnified()&&!restarted&&e.status===409&&(token||pageCount>1)){
       next='';paging=false;return load(false,false,false,true);
     }
+    reportFailure(e,'加载列表失败',{actionKey:'list'});
     if(wanted==='drafts'){
       if(!more&&!background&&!keepPages){rows=[];next='';mailboxTotal=0;renderList()}
       pageFailed=true;$('list-state').textContent='读取失败，请重试';
     }else $('draft-list').innerHTML='<div class="empty-state" role="alert">'+esc(e.message)+'</div>';
-  }finally{if(version===listVersion){paging=false;updatePager()}}
+  }finally{
+    hideViewLoading(vt);
+    if(version===listVersion){paging=false;updatePager()}
+  }
 }
 let phoneRead=0;
 const socialTab=value=>/^(facebook|instagram)-(pending|replied|history)$/.test(value);
@@ -1825,13 +2073,108 @@ function count(){
     action.textContent=name?'按'+name+'重新起草':'重新起草';
   }
 }
-async function save(){if(savePromise)return savePromise;if(!dirty())return true;if(busy)return false;const current=selected,body=$('editor').value;if(!body.trim()){notify('正文为空，请先填写回复');return false}savePromise=Promise.resolve().then(async()=>{try{$('save-state').classList.remove('error');$('save-state').textContent='正在保存…';let view;if(demo){localBodies.set(current.thread_id,body);view={...current,body,reply_body:body}}else view=await api('/review/drafts/'+encodeURIComponent(current.id),'PUT',{revision:current.revision,reviewed_preview_id:current.reviewed_preview_id,body,body_mode:'reply'});if(selected!==current)return false;selected={...view,internal_summary:current.internal_summary,evidence:current.evidence,attachment_readings:current.attachment_readings,learning_references:current.learning_references,rag_status:current.rag_status};detailCache.set('drafts:'+view.thread_id,selected);$('draft-quote-body').textContent=view.quoted_body||'';showQuality(selected);$('save-state').textContent=dirty()?'有未保存的修改':'已保存';return true}catch(e){if(selected!==current)return false;$('save-state').textContent='保存失败：'+e.message;$('save-state').classList.add('error');return false}finally{savePromise=null;updateSend()}});updateSend();return savePromise}
-function openConfirmation(){$('confirm-help').textContent='勾选上方确认后，点击右下角按钮继续。';if(!$('confirmation').open)$('confirmation').showModal();document.querySelector('#confirmation .modal-details').scrollTop=0;}
+async function save(){
+  if(savePromise)return savePromise;
+  if(!dirty())return true;
+  if(busy)return false;
+  const current=selected,body=$('editor').value;
+  if(!body.trim()){notify('正文为空，请先填写回复');return false}
+  savePromise=withButtonLoading('save','',async()=>{
+    try{
+      $('save-state').classList.remove('error');$('save-state').textContent='正在保存…';
+      let view;
+      if(demo){localBodies.set(current.thread_id,body);view={...current,body,reply_body:body}}
+      else view=await api('/review/drafts/'+encodeURIComponent(current.id),'PUT',{revision:current.revision,reviewed_preview_id:current.reviewed_preview_id,body,body_mode:'reply'});
+      if(selected!==current)return false;
+      selected={...view,internal_summary:current.internal_summary,evidence:current.evidence,attachment_readings:current.attachment_readings,learning_references:current.learning_references,rag_status:current.rag_status};
+      detailCache.set('drafts:'+view.thread_id,selected);
+      $('draft-quote-body').textContent=view.quoted_body||'';showQuality(selected);
+      $('save-state').textContent=dirty()?'有未保存的修改':'已保存';
+      clearFailure('save');return true;
+    }catch(e){
+      if(selected!==current)return false;
+      $('save-state').textContent='保存失败：'+e.message;
+      $('save-state').classList.add('error');
+      reportFailure(e,'保存草稿失败',{actionKey:'save'});return false;
+    }
+  }).finally(()=>{savePromise=null;updateSend()});
+  updateSend();return savePromise;
+}
+function resetConfirmationFeedback(){
+  clearModalError();
+  $('confirm-progress')?.classList?.add?.('hidden');
+  $('cancel').disabled=false;
+}
+function closeConfirmation(){
+  $('confirmation').close();
+  resetConfirmationFeedback();
+}
+// Also handle Escape and closes by the inlined feature handlers.
+$('confirmation').addEventListener('close',()=>{
+  if(!$('confirmation').open)resetConfirmationFeedback();
+});
+function openConfirmation(){
+  resetConfirmationFeedback();
+  $('confirm-help').textContent='勾选上方确认后，点击右下角按钮继续。';
+  if(!$('confirmation').open)$('confirmation').showModal();
+  document.querySelector('#confirmation .modal-details').scrollTop=0;
+}
 function setConfirmationContext(turns){const clean=turns.map(t=>({...t,text:t.display_body??t.body??''}));const customer=[...clean].reverse().find(t=>!t.is_support&&t.role!=='support');$('confirm-body').textContent=customer?.text||clean.at(-1)?.text||'所选邮件上下文';$('confirm-context-body').textContent=clean.map(t=>(t.sender||t.from||t.role||'邮件')+'\n'+t.text).join('\n\n');$('confirm-context').classList.toggle('hidden',!clean.length);$('confirm-context').open=false;}
 function modal(view){modalMode='send';$('confirm-check-text').textContent='我已检查收件人及完整正文，确认可以发送。';$('confirmation').querySelector('h2').textContent='确认发送这封回复？';$('confirmation').querySelector('.modal-head p').textContent=demo?'当前为演示，不会发送真实邮件。':'请核对下方最终正文和落款。确认后将通过已连接的 Gmail 邮箱发出。';$('confirm-from').textContent=status.mailbox||'邮箱未核实';$('confirm-recipient').textContent=view.to;$('confirm-subject').textContent=view.subject;$('confirm-cc').textContent=view.cc||'无';$('confirm-bcc').textContent=view.bcc||'无';$('confirm-context').classList.add('hidden');$('confirm-body').textContent=view.body;$('approved').checked=false;$('final-send').disabled=true;$('final-send').textContent=demo?'确认发送（演示）':'确认发送';openConfirmation()}
-async function prepareSend(){if(!selected)return;setBusy(true);try{if(demo){approval={draft:selected};modal(selected)}else{approval=await api('/review/drafts/'+encodeURIComponent(selected.id)+'/prepare-send','POST',{revision:selected.revision,thread_revision:selected.thread_revision,body:$('editor').value,body_mode:'reply'});modal(approval.draft)}}catch(e){notify(e.message)}finally{setBusy(false)}}
+async function prepareSend(){
+  if(!selected||busy||$('confirmation').open)return;
+  const current=selected;
+  approval=null;setBusy(true);
+  try{
+    await withButtonLoading('send','核验预览中…',async()=>{
+      const body=$('editor').value;
+      const preview=demo?{draft:{...current,body}}:await api('/review/drafts/'+encodeURIComponent(current.id)+'/prepare-send','POST',{revision:current.revision,thread_revision:current.thread_revision,body,body_mode:'reply'});
+      if(selected!==current)return;
+      approval=preview;modal(preview.draft);
+      clearFailure('send');
+    });
+  }catch(e){
+    if(selected!==current)return;
+    notify(e.message);reportFailure(e,'预览发送失败',{actionKey:'send'});
+  }finally{setBusy(false)}
+}
 let confirmReviewedSend;
-async function confirmAction(){if(!$('approved').checked||busy)return;if(modalMode==='send')return confirmReviewedSend?.();$('final-send').disabled=true;setBusy(true);if(modalMode==='rewrite'){++opening;const current=selected;const choice=$('reply-language').value;$('confirmation').close();$('save-state').textContent='正在分析完整对话并重新起草…';try{const result=await api('/review/drafts/'+encodeURIComponent(current.id)+'/rewrite','POST',{revision:current.revision,reply_language:choice,confirmed:true});$('editor').value=result.body;selected={...current,internal_summary:result.internal_summary,evidence:result.evidence,attachment_readings:result.attachment_readings,learning_references:result.learning_references,rag_status:result.rag_status};showQuality({...current,...result},'重新起草预览 · 尚未写入 Gmail');$('save-state').textContent='新回复未保存，可直接预览发送或保存草稿';if(result.internal_summary){$('note-box').classList.remove('hidden');$('review-note').textContent=result.internal_summary}count();notify('已按客户语言或所选语言重新起草。可直接预览发送，或点击磁盘图标保留草稿。')}catch(e){$('save-state').textContent='重新起草失败，原草稿未改动';notify(e.message)}finally{setBusy(false);updateSend()}return;}if(modalMode==='generate')return confirmGenerate();setBusy(false)}
+async function confirmAction(){
+  if(!$('confirmation').open||!$('approved').checked||busy)return;
+  if(modalMode==='send'){
+    clearModalError();
+    // Only the reviewed-send handler owns the real request and its progress.
+    if(confirmReviewedSend)return confirmReviewedSend();
+    $('approved').checked=false;$('final-send').disabled=true;
+    if(demo){
+      approval=null;closeConfirmation();notify('演示完成，没有发送真实邮件。');return;
+    }
+    const error=Error('发送功能未加载，请刷新后重新预览。');
+    reportFailure(error,'发送失败',{targetModal:true,actionKey:'send'});return;
+  }
+  $('final-send').disabled=true;setBusy(true);
+  if(modalMode==='generate')return confirmGenerate();
+  if(modalMode!=='rewrite'){setBusy(false);return}
+  const request=++opening,current=selected,choice=$('reply-language').value;
+  closeConfirmation();
+  $('save-state').textContent='正在分析完整对话并重新起草…';
+  try{
+    const result=await withButtonLoading('rewrite','重新起草中…',()=>api(
+      '/review/drafts/'+encodeURIComponent(current.id)+'/rewrite','POST',{revision:current.revision,reply_language:choice,confirmed:true}));
+    if(request!==opening||selected!==current)return;
+    $('editor').value=result.body;
+    selected={...current,internal_summary:result.internal_summary,evidence:result.evidence,attachment_readings:result.attachment_readings,learning_references:result.learning_references,rag_status:result.rag_status};
+    showQuality({...current,...result},'重新起草预览 · 尚未写入 Gmail');
+    $('save-state').textContent='新回复未保存，可直接预览发送或保存草稿';
+    if(result.internal_summary){$('note-box').classList.remove('hidden');$('review-note').textContent=result.internal_summary}
+    count();clearFailure('rewrite');
+    notify('已按客户语言或所选语言重新起草。可直接预览发送，或点击磁盘图标保留草稿。');
+  }catch(e){
+    if(request!==opening||selected!==current)return;
+    $('save-state').textContent='重新起草失败，原草稿未改动';notify(e.message);
+    reportFailure(e,'重新起草失败',{actionKey:'rewrite'});
+  }finally{setBusy(false);updateSend()}
+}
 async function confirmGenerate(){
   const threadId=selected?.thread_id;
   const selectionId=view=>view?.selected_message_id||view?.selected_message?.id||latestMessageId(view);
@@ -1839,75 +2182,84 @@ async function confirmGenerate(){
   const request=opening,box=inbox;
   const isCurrent=()=>request===opening&&box===inbox&&selected?.thread_id===threadId&&selectionId(selected)===messageId;
   const note=$('generation-note');
-  $('confirmation').close();
+  closeConfirmation();
   try{
-    if(!threadId||!messageId)throw Error('请重新打开要起草回复的客户来信。');
-    const query=new URLSearchParams({confirmed:'true',selected_message_id:messageId});
-    const accepted=await api('/review/threads/'+encodeURIComponent(threadId)+'/generate?'+query,'POST',undefined,box);
-    if(!isCurrent())return;
-    let draft=accepted.draft;
-    let reused=accepted.status==='ready';
-    if(!reused){
-      if(!accepted.job_id)throw Error('起草任务未提交，请刷新后重试。');
-      note.textContent='Agent 正在起草，页面会自动查看处理结果。';
-      let job;
-      for(let i=0;i<180;i++){
-        await new Promise(resolve=>setTimeout(resolve,2000));
-        if(!isCurrent())return;
-        job=await api('/review/jobs/'+encodeURIComponent(accepted.job_id),'GET',undefined,box);
-        if(!isCurrent())return;
-        if(!['queued','running'].includes(job.status))break;
+    await withButtonLoading('generate','起草中…',async()=>{
+      if(!threadId||!messageId)throw Error('请重新打开要起草回复的客户来信。');
+      const query=new URLSearchParams({confirmed:'true',selected_message_id:messageId});
+      const accepted=await api('/review/threads/'+encodeURIComponent(threadId)+'/generate?'+query,'POST',undefined,box);
+      if(!isCurrent())return;
+      let draft=accepted.draft;
+      let reused=accepted.status==='ready';
+      if(!reused){
+        if(!accepted.job_id)throw Error('起草任务未提交，请刷新后重试。');
+        note.textContent='Agent 正在起草，页面会自动查看处理结果。';
+        let job;
+        for(let i=0;i<180;i++){
+          await new Promise(resolve=>setTimeout(resolve,2000));
+          if(!isCurrent())return;
+          job=await api('/review/jobs/'+encodeURIComponent(accepted.job_id),'GET',undefined,box);
+          if(!isCurrent())return;
+          if(!['queued','running'].includes(job.status))break;
+        }
+        const row=job?.result?.results?.[0];
+        if(!row?.draft_id||!['draft_created','draft_available'].includes(row.action))
+          throw Error(row?.message||row?.reason||job?.error?.message||'暂未取得草稿，请稍后重新打开来信核对。');
+        if(row.thread_id!==threadId||row.message_id!==messageId)throw Error('草稿与所选来信不一致，请重新打开核对。');
+        reused=row.action==='draft_available';
+        draft=await api('/review/drafts/'+encodeURIComponent(row.draft_id),'GET',undefined,box);
       }
-      const row=job?.result?.results?.[0];
-      if(!row?.draft_id||!['draft_created','draft_available'].includes(row.action))
-        throw Error(row?.message||row?.reason||job?.error?.message||'暂未取得草稿，请稍后重新打开来信核对。');
-      if(row.thread_id!==threadId||row.message_id!==messageId)throw Error('草稿与所选来信不一致，请重新打开核对。');
-      reused=row.action==='draft_available';
-      draft=await api('/review/drafts/'+encodeURIComponent(row.draft_id),'GET',undefined,box);
-    }
-    if(!isCurrent())return;
-    if(draft?.thread_id!==threadId||latestMessageId(draft)!==messageId||draft.stale)
-      throw Error('草稿与所选来信不一致，请重新打开核对。');
-    pendingThreadId=threadId;
-    showStoredReply(draft);
-    note.textContent='仅生成草稿，不发送邮件。';
-    notify(reused?'已打开已有草稿，请审核。':'回复草稿已生成，请审核。');
+      if(!isCurrent())return;
+      if(draft?.thread_id!==threadId||latestMessageId(draft)!==messageId||draft.stale)
+        throw Error('草稿与所选来信不一致，请重新打开核对。');
+      pendingThreadId=threadId;
+      showStoredReply(draft);
+      note.textContent='仅生成草稿，不发送邮件。';
+      clearFailure('generate');
+      notify(reused?'已打开已有草稿，请审核。':'回复草稿已生成，请审核。');
+    });
   }catch(e){
-    if(isCurrent()){note.textContent=e.message;notify(e.message)}
+    if(isCurrent()){
+      note.textContent=e.message;notify(e.message);
+      reportFailure(e,'起草失败',{actionKey:'generate'});
+    }
   }finally{setBusy(false)}
 }
 $('editor').addEventListener('compositionend',seedFirstHandwrittenLine);
 $('editor').oninput=event=>{seedFirstHandwrittenLine(event);if(selected?.localReply)selected.localEdited=$('editor').value!==selected.body;$('save-state').textContent=(selected?.localReply||dirty())?'未保存 · 切换会丢弃修改':'已保存';$('save-state').classList.remove('error');count();updateSend()};
-$('save').onclick=()=>save();$('send').onclick=prepareSend;$('approved').onchange=()=>{$('final-send').disabled=!$('approved').checked;$('confirm-help').textContent=$('approved').checked?'已确认，可以继续。':'请先勾选确认。'};$('cancel').onclick=()=>$('confirmation').close();$('final-send').onclick=confirmAction;
+$('save').onclick=()=>save();$('send').onclick=prepareSend;$('approved').onchange=()=>{$('final-send').disabled=!$('approved').checked;$('confirm-help').textContent=$('approved').checked?'已确认，可以继续。':'请先勾选确认。'};
+$('cancel').onclick=()=>{approval=null;closeConfirmation()};$('final-send').onclick=confirmAction;
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>changeTab(b.dataset.tab));
 document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{if(busy)return;filter=b.dataset.filter;document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('active',x===b));if(isUnified())return applyUnifiedFilters();clearTimeout(queryTimer);next='';rows=[];renderList();load()});
 $('search').oninput=()=>{++listVersion;next='';paging=false;pageFailed=false;updatePager();if(tab==='archive')resetArchiveExport();clearTimeout(queryTimer);queryTimer=setTimeout(()=>load(),450)};$('search').onkeydown=e=>{if(e.key==='Enter'){clearTimeout(queryTimer);load()}};
 $('refresh').onclick=async()=>{
-  if(busy||paging)return;
-  if(mailboxDirectory){
-    try{if(!await refreshDirectory()||!currentBox()&&!isUnified())return}
-    catch(e){notify(e.message);return}
-  }
-  if(tab==='drafts'&&rows.length){
-    const request=opening,version=listVersion+1;
-    await load(false,true);
-    if(listVersion!==version||tab!=='drafts'||request!==opening||pageFailed||protectEditor())return;
-    const current=rows.find(r=>rowKey(r)===rowKey(selected||{}));
-    if(current&&current.latest_customer_message_id===latestMessageId(selected))return;
-    if(!explicitMailboxPick&&(current||rows.length)){const row=current||rows[0];await openRow(row.thread_id||row.id,row)}
-    else if(selected){
-      ++opening;selected=null;pendingThreadId='';
-      document.querySelector('.compose').classList.add('reply-empty');
-      $('mail-panel').classList.add('hidden');$('thread-subject').textContent='选择左侧邮件';
-      $('thread-messages').textContent='此范围暂时没有邮件。';updateSend();
+  if(busy||paging||buttonLoads.has($('refresh')))return;
+  return withButtonLoading('refresh','',async()=>{
+    if(mailboxDirectory){
+      try{if(!await refreshDirectory()||!currentBox()&&!isUnified())return}
+      catch(e){notify(e.message);reportFailure(e,'刷新列表失败',{actionKey:'list'});return}
     }
-    return;
-  }
-  if(protectEditor())return load(false,true);
-  if(!await cleanToLeave())return;
-  ++opening;selected=null;detailCache.clear();
-  const refreshRequest=opening;await load(false,true);
-  if(!explicitMailboxPick&&opening===refreshRequest&&rows.length)await openRow(rows[0].thread_id||rows[0].id,rows[0]);
+    if(tab==='drafts'&&rows.length){
+      const request=opening,version=listVersion+1;
+      await load(false,true);
+      if(listVersion!==version||tab!=='drafts'||request!==opening||pageFailed||protectEditor())return;
+      const current=rows.find(r=>rowKey(r)===rowKey(selected||{}));
+      if(current&&current.latest_customer_message_id===latestMessageId(selected))return;
+      if(!explicitMailboxPick&&(current||rows.length)){const row=current||rows[0];await openRow(row.thread_id||row.id,row)}
+      else if(selected){
+        ++opening;selected=null;pendingThreadId='';
+        document.querySelector('.compose').classList.add('reply-empty');
+        $('mail-panel').classList.add('hidden');$('thread-subject').textContent='选择左侧邮件';
+        $('thread-messages').textContent='此范围暂时没有邮件。';updateSend();
+      }
+      return;
+    }
+    if(protectEditor())return load(false,true);
+    if(!await cleanToLeave())return;
+    ++opening;selected=null;detailCache.clear();
+    const refreshRequest=opening;await load(false,true);
+    if(!explicitMailboxPick&&opening===refreshRequest&&rows.length)await openRow(rows[0].thread_id||rows[0].id,rows[0]);
+  });
 };
 $('load-more').onclick=()=>load(Boolean(next));document.querySelector('.compose .mobile-back').onclick=()=>$('board').classList.remove('mobile-open');document.querySelector('.original .mobile-back').onclick=()=>$('board').classList.remove('mobile-thread');document.querySelector('.mobile-original').onclick=()=>$('board').classList.add('mobile-thread');
 $('logout').onclick=async()=>{if(!(await cleanToLeave()))return;await api('/review/disconnect','POST');location.reload()};
