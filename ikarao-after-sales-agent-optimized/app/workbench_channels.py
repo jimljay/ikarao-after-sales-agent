@@ -11,7 +11,7 @@ def official(view):
     addresses=[addr.casefold() for _,addr in getaddresses([sender])] if sender else []
     return (view.get('outgoing_channel','') in ('','official') and
             (not sender or addresses==[mailbox]) and
-            (not view.get('new_mail') or (not view.get('turns') and
+            (not view.get('new_mail') or (not view.get('thread_has_messages', bool(view.get('turns'))) and
              view.get('outgoing_channel')=='official' and bool(sender))))
 
 

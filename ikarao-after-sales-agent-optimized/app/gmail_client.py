@@ -488,6 +488,14 @@ class GmailServiceClient:
         from app.review_mail import read_draft
         return read_draft(self, draft_id)
 
+    def read_review_draft_bundle(self, draft_id: str) -> dict:
+        from app.review_mail import read_draft_bundle
+        return read_draft_bundle(self, draft_id)
+
+    def read_review_draft_light(self, draft_id: str) -> dict:
+        from app.review_mail import read_draft
+        return read_draft(self, draft_id, light_thread=True)
+
     def update_review_draft(self, draft_id: str, revision: str, body: str, options: dict | None = None) -> dict:
         from app.review_mail import update_draft
         return update_draft(self, draft_id, revision, body, options)
@@ -500,9 +508,9 @@ class GmailServiceClient:
         from app.review_mail import send_draft
         return send_draft(self, draft_id, revision, thread_revision)
 
-    def prepare_review_snapshot(self,draft_id,revision,thread_revision,body,options=None):
+    def prepare_review_snapshot(self,draft_id,revision,thread_revision,body,options=None,preloaded=None):
         from app.review_mail import prepare_snapshot
-        return prepare_snapshot(self,draft_id,revision,thread_revision,body,options)
+        return prepare_snapshot(self,draft_id,revision,thread_revision,body,options,preloaded=preloaded)
 
     def check_sent_marker(self,thread_id,marker):
         thread=self.service.users().threads().get(userId='me',id=thread_id,format='metadata',
@@ -567,6 +575,21 @@ class GmailServiceClient:
             reader._document_reader=reader
             clients[lane]=reader
         return clients[lane]
+
+    def reset_worker_client(self, lane):
+        """Discard only this thread's broken transport before the next call."""
+        clients = getattr(getattr(self, '_worker_clients', None), 'clients', {})
+        worker = clients.pop(lane, None)
+        if worker is None:
+            return
+        try:
+            service = worker.service
+            close = getattr(service, 'close', None) or getattr(getattr(service, '_http', None), 'close', None)
+            if close:
+                close()
+        except Exception:
+            # A failed close must not mask the original transport error.
+            pass
 
     def sync_reader(self):
         return self.worker_client('mirror')

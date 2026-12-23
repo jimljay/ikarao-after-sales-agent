@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+import ssl
 import time
+from collections.abc import Mapping
 from typing import Any
 
 from app.config import Settings
@@ -20,6 +22,8 @@ def safe_error(exc: Exception) -> dict[str, str]:
     """Never return provider bodies, bearer tokens, URLs or customer content."""
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
         return {"code": "timeout", "message": "连接超时，请检查网络或稍后重试。"}
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError)):
+        return {"code": "GMAIL_CONNECTION_RESET", "message": "与邮箱服务的连接意外中断，请稍后重试。"}
     known = {"mailbox_mismatch": "授权邮箱与 SUPPORT_EMAIL 不一致，请重新授权。",
              "model_generation_failed": "模型未能生成有效回复，请检查模型连接后重试。",
              "conversation_changed": "生成期间邮件线程有新回复，已停止创建旧草稿，请重试以使用最新对话。",
@@ -33,6 +37,35 @@ def safe_error(exc: Exception) -> dict[str, str]:
         return {"code": "upstream_http_" + match.group(1),
                 "message": "上游服务拒绝或暂时无法处理请求，请检查凭证、权限、额度后重试。"}
     return {"code": type(exc).__name__, "message": "操作失败，请检查凭证、权限、服务地址及网络后重试。"}
+
+
+def _sanitize_code(raw: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", "_", raw.strip().upper()).strip("_")[:64]
+
+
+def error_code_for_response(status_code: int, detail: object = None, headers: object = None) -> str:
+    """Derive a bounded header token without exposing free-form error messages."""
+    fields = {}
+    if isinstance(headers, Mapping):
+        fields = {k.lower(): v for k, v in headers.items() if isinstance(k, str)}
+    explicit = fields.get("x-error-code")
+    if isinstance(explicit, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", explicit):
+        return explicit
+    if isinstance(detail, dict) and isinstance(detail.get("code"), str):
+        code = _sanitize_code(detail["code"])
+        if code:
+            return code
+    for name, prefix in (("x-send-state", "SEND_"), ("x-mailbox-state", "MAILBOX_")):
+        state = fields.get(name)
+        if isinstance(state, str):
+            code = _sanitize_code(state)
+            if code:
+                return (prefix + code)[:64]
+    defaults = {401: "AUTH_REQUIRED", 403: "FORBIDDEN", 404: "NOT_FOUND",
+                409: "CONFLICT", 422: "VALIDATION_ERROR", 429: "RATE_LIMITED"}
+    if status_code in (502, 503, 504):
+        return f"UPSTREAM_{status_code}"
+    return defaults.get(status_code, f"HTTP_{status_code}" if status_code >= 400 else "OK")
 
 
 def configuration_status(s: Settings) -> dict[str, dict[str, Any]]:

@@ -5,6 +5,7 @@ HTTP request may reach send_draft, which sends an existing Gmail draft once.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 import uuid
 import base64
@@ -107,13 +108,48 @@ def _conversation(client, thread_id: str) -> dict:
     return conversation_from_raw(client, thread)
 
 
+def _non_draft_messages(thread: dict) -> list[dict]:
+    return [m for m in thread.get('messages', []) if 'DRAFT' not in m.get('labelIds', [])]
+
+
+def _thread_revision(messages: list[dict]) -> str:
+    return hashlib.sha256('\0'.join(m['id'] for m in messages).encode()).hexdigest()
+
+
+def _headers(payload: dict) -> dict:
+    return {h['name'].lower(): h['value'] for h in payload.get('headers', [])}
+
+
+@contextmanager
+def _draft_thread_errors():
+    # A missing parent must never authorize replacing a known Gmail draft.
+    try:
+        yield
+    except Exception as exc:
+        if getattr(getattr(exc, 'resp', None), 'status', None) == 404:
+            raise ReviewConflict('草稿仍在，但暂时无法核对所属会话，未创建新草稿。') from None
+        raise
+
+
+def _thread_revision_light(client, thread_id: str) -> dict:
+    with _draft_thread_errors():
+        thread = client.service.users().threads().get(
+            userId='me', id=thread_id, format='metadata', metadataHeaders=['Message-ID'],
+            fields='messages(id,labelIds,payload(headers))',
+        ).execute()
+    messages = _non_draft_messages(thread)
+    latest = _headers(messages[-1].get('payload') or {}) if messages else {}
+    return {'thread_revision': _thread_revision(messages), 'latest_rfc_id': latest.get('message-id', ''),
+            'thread_has_messages': bool(messages), 'turns': []}
+
+
 def conversation_from_raw(client, thread: dict, truncate: bool = True) -> dict:
-    messages = [m for m in thread.get('messages', []) if 'DRAFT' not in m.get('labelIds', [])]
+    messages = _non_draft_messages(thread)
     turns = []
     latest_rfc_id = ''
     for message in messages:
         payload = message.get('payload') or {}
-        headers = {h['name'].lower(): h['value'] for h in payload.get('headers', [])}
+        headers = _headers(payload)
         body, _ = client._parse_parts(message['id'], payload, collect_media=False)
         latest_rfc_id = headers.get('message-id', '')
         from app.review_attachments import file_parts
@@ -131,8 +167,8 @@ def conversation_from_raw(client, thread: dict, truncate: bool = True) -> dict:
                       'received_ms': int(message.get('internalDate') or 0),
                       'is_support': 'SENT' in message.get('labelIds', []) or
                           extract_email_address(headers.get('from','')) == getattr(client,'support_email','')})
-    version = hashlib.sha256('\0'.join(m['id'] for m in messages).encode()).hexdigest()
-    return with_display_fields({'turns': turns, 'thread_revision': version, 'latest_rfc_id': latest_rfc_id})
+    return with_display_fields({'turns': turns, 'thread_revision': _thread_revision(messages),
+                                'latest_rfc_id': latest_rfc_id})
 
 
 def list_drafts(client, page_token: str = '') -> dict:
@@ -176,17 +212,19 @@ def list_drafts(client, page_token: str = '') -> dict:
     return {'drafts': rows, 'next_page_token': response.get('nextPageToken', '')}
 
 
-def read_draft(client, draft_id: str) -> dict:
-    draft = _raw(client, draft_id)
+def read_draft_bundle(client, draft_id: str) -> dict:
+    raw = _raw(client, draft_id)
+    return {'view': read_draft(client, draft_id, raw_draft=raw), 'raw_draft': raw}
+
+
+def read_draft(client, draft_id: str, raw_draft=None, light_thread=False) -> dict:
+    draft = _raw(client, draft_id) if raw_draft is None else raw_draft
     message = _parse(draft)
-    try:
-        conversation = _conversation(client, draft['message']['threadId'])
-    except Exception as exc:
-        # drafts.get succeeded. A missing parent thread must never authorize
-        # retiring a known draft or launching a replacement job.
-        if getattr(getattr(exc,'resp',None),'status',None)==404:
-            raise ReviewConflict('草稿仍在，但暂时无法核对所属会话，未创建新草稿。') from None
-        raise
+    if light_thread:
+        conversation = _thread_revision_light(client, draft['message']['threadId'])
+    else:
+        with _draft_thread_errors():
+            conversation = _conversation(client, draft['message']['threadId'])
     parent = str(message.get('In-Reply-To', '')).strip()
     stale = bool(parent and conversation['latest_rfc_id'] != parent)
     new_mail = message.get('X-Ikarao-Draft-Source') == 'new-mail-v1' and not parent
@@ -203,6 +241,8 @@ def read_draft(client, draft_id: str) -> dict:
             'body': _text(message), 'attachments': _attachments(message),
             'parent_rfc_id':parent,'stale': stale, 'thread_revision': conversation['thread_revision'],
             'turns': conversation['turns']}
+    if light_thread:
+        view['thread_has_messages'] = conversation['thread_has_messages']
     size=str(message.get('X-Ikarao-Quote-Length',''))
     if (view['editable_body'] and re.fullmatch(r'[0-9]{1,6}',size) and
             str(message.get('X-Ikarao-Body-Hash','')).strip()==hashlib.sha256(view['body'].encode()).hexdigest()):
@@ -247,9 +287,10 @@ def create_mail(client,headers,body,signature,channel):
     return client.service.users().drafts().create(userId='me',body={'message':{'raw':raw}}).execute()['id']
 
 
-def render_draft(client, draft_id: str, revision: str, body: str, options: dict | None = None) -> dict:
+def render_draft(client, draft_id: str, revision: str, body: str, options: dict | None = None,
+                 raw_draft=None) -> dict:
     """Build MIME without mutating Gmail; shared by Save and final human Send."""
-    draft = _raw(client, draft_id)
+    draft = _raw(client, draft_id) if raw_draft is None else raw_draft
     if _revision(draft) != revision:
         raise ReviewConflict('草稿已在其他页面修改，请重新载入后再编辑。')
     message = _parse(draft)
@@ -389,9 +430,15 @@ def validate_view(view:dict) -> dict:
     return view
 
 
-def prepare_snapshot(client,draft_id,revision,thread_revision,body,options=None):
-    view=read_draft(client,draft_id)
-    if view['revision']!=revision or view['thread_revision']!=thread_revision:
+def prepare_snapshot(client,draft_id,revision,thread_revision,body,options=None,preloaded=None):
+    bundle = read_draft_bundle(client, draft_id) if preloaded is None else preloaded
+    view = bundle['view']
+    raw_draft = bundle.get('raw_draft')
+    if raw_draft is None:
+        raw_draft = _raw(client, draft_id)
+    if (view['id'] != draft_id or raw_draft['id'] != draft_id or
+            view['thread_id'] != raw_draft['message']['threadId'] or
+            view['revision'] != revision or view['thread_revision'] != thread_revision):
         raise ReviewConflict('草稿或邮件对话已更新，请重新审核。')
     files=view['attachments']
     if options is not None:
@@ -400,7 +447,7 @@ def prepare_snapshot(client,draft_id,revision,thread_revision,body,options=None)
             for r in options.get('uploads',[]) if r['mode']=='attachment']
     preview=validate_view({**view,**(options or {}).get('envelope',{}),'body':body,'attachments':files})
     if options is not None:preview.update(editable_body=True,body_version='v2',quote_chars=options.get('quote_chars'),tracking_enabled=bool(options.get('pixel')),managed_footer=options.get('footer',''))
-    rendered=render_draft(client,draft_id,revision,body,options)
+    rendered=render_draft(client,draft_id,revision,body,options,raw_draft=raw_draft)
     from app.mailboxes import current, sender
     if current.get():
         preview['from_address']=sender(client)
@@ -412,7 +459,7 @@ def prepare_snapshot(client,draft_id,revision,thread_revision,body,options=None)
 def send_snapshot(client,draft_id,revision,thread_revision,raw):
     boundary=send_boundary.get()
     if boundary is not None:boundary['phase']='checking'
-    view=read_draft(client,draft_id)
+    view=read_draft(client,draft_id,light_thread=True)
     if view['revision']!=revision or view['thread_revision']!=thread_revision or view['stale']:
         raise ReviewConflict('邮件或草稿已变化，已停止发送，请重新审核。')
     message=checked_message(raw)
@@ -428,7 +475,7 @@ def send_snapshot(client,draft_id,revision,thread_revision,raw):
     # Only the private, actor-bound approval can authorize an unsaved address edit.
     # The matching live revision above still protects the original Gmail draft.
     editable={'cc','bcc'}
-    if view.get('new_mail') and not view.get('turns'):
+    if view.get('new_mail') and not view.get('thread_has_messages', bool(view.get('turns'))):
         editable.update(('to','subject'))
     for key in ('to','cc','bcc','subject'):
         source=boundary['approved_view'] if boundary and 'approved_view' in boundary and key in editable else view

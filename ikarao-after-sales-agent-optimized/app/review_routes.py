@@ -7,6 +7,7 @@ import logging
 import time
 import os
 import re
+import ssl
 import uuid
 from pathlib import Path
 from typing import Annotated, Literal
@@ -184,19 +185,23 @@ async def reader_identity(main):
     return await asyncio.shield(task)
 
 
-async def gmail(method, *args):
+async def gmail(method, *args, verify=True, **kwargs):
     main = services()
     try:
-        # Cache identity only for reads. All mutation/prepare/send paths and
-        # generation recheck the real profile; draft/conversation revisions
-        # used for sending are never served from this cache.
-        read_only = method in ('list_review_drafts', 'read_review_draft', 'search_review_threads', 'read_review_thread', 'get_profile', 'list_workbench_threads', 'find_workbench_draft', 'read_workbench_attachment', 'read_archived_thread', 'search_customer_threads')
-        profile = await reader_identity(main) if read_only else await main.verify_mailbox()
-        if method == 'get_profile':
-            from app import mailboxes
-            await asyncio.to_thread(mailboxes.recheck)
-            return profile
-        return await main.gmail_call(method, *args)
+        # Only the read identity is cached. Drafts and thread revisions stay live.
+        read_only = method in (
+            'list_review_drafts', 'read_review_draft', 'read_review_draft_bundle',
+            'read_review_draft_light', 'search_review_threads', 'read_review_thread',
+            'get_profile', 'list_workbench_threads', 'find_workbench_draft',
+            'read_workbench_attachment', 'read_archived_thread', 'search_customer_threads',
+        )
+        if verify:
+            profile = await reader_identity(main) if read_only else await main.verify_mailbox()
+            if method == 'get_profile':
+                from app import mailboxes
+                await asyncio.to_thread(mailboxes.recheck)
+                return profile
+        return await main.gmail_call(method, *args, **kwargs)
     except AttachmentError as exc:
         raise HTTPException(exc.status_code, detail=str(exc)) from None
     except ReviewConflict as exc:
@@ -215,11 +220,22 @@ async def gmail(method, *args):
         if code==429 or (code==403 and (quota_reason or any(word in str(exc) for word in ('rateLimitExceeded','userRateLimitExceeded','quotaExceeded')))):
             from app import gmail_quota
             delay = await asyncio.to_thread(gmail_quota.remaining)
-            raise HTTPException(429,detail='Gmail 暂时限流，请等待后核对操作结果。',headers={'Retry-After':str(delay or gmail_quota.retry_after(exc) or 60)}) from None
+            raise HTTPException(429, detail='Gmail 暂时限流，请等待后核对操作结果。',
+                                headers={'Retry-After': str(delay or gmail_quota.retry_after(exc) or 60),
+                                         'X-Error-Code': 'GMAIL_RATE_LIMITED'}) from None
         if code == 404:
-            raise HTTPException(404, detail='邮件或草稿已不存在，请刷新列表。')
-        logger.warning('Workbench Gmail operation failed (%s)', type(exc).__name__)
-        raise HTTPException(502, detail=main.safe_error(exc))
+            raise HTTPException(404, detail='邮件或草稿已不存在，请刷新列表。',
+                                headers={'X-Error-Code': 'GMAIL_NOT_FOUND'})
+        safe = main.safe_error(exc)
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError)):
+            header_code = 'GMAIL_CONNECTION_RESET'
+        elif isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+            header_code = 'GMAIL_TIMEOUT'
+        else:
+            code = re.sub(r'[^A-Z0-9_]+', '_', str(safe.get('code', 'ERROR')).upper()).strip('_') or 'ERROR'
+            header_code = (code if code.startswith('GMAIL_') else f'GMAIL_{code}')[:64]
+        logger.warning('Workbench Gmail operation failed (%s) req=%s', type(exc).__name__, main.request_id.get('') or '-')
+        raise HTTPException(502, detail=safe, headers={'X-Error-Code': header_code}) from None
 
 
 async def listing(method: str, args: tuple, refresh: bool):
@@ -922,7 +938,8 @@ def send_error(state, detail=None, status=409):
               'sent':'该草稿已发送。','expired':'发送预览已过期，请重新预览。',
               'changed':'预览或草稿已经变化，请重新审核。','blocked':'发送前检查未通过，请重新预览。',
               'forbidden':'请使用当前账号重新预览并确认发送。'}
-    return HTTPException(status,detail=detail or messages.get(state,messages['changed']),headers={'X-Send-State':state})
+    return HTTPException(status, detail=detail or messages.get(state, messages['changed']),
+                         headers={'X-Send-State': state, 'X-Error-Code': f'SEND_{state.upper()}'})
 
 
 @api.get('/drafts/{draft_id}/send-status')
@@ -948,7 +965,8 @@ async def send_status(draft_id: str, request: Request):
 async def prepare(draft_id: str, payload: Prepare, request: Request):
     require_send()
     async with writer(),services().draft_create_lock(draft_id,phase='uploads',wait_seconds=0):
-        previous=await gmail('read_review_draft',draft_id)
+        bundle = await gmail('read_review_draft_bundle', draft_id)
+        previous = bundle['view']
         if previous['revision']!=payload.revision or previous['thread_revision']!=payload.thread_revision:
             raise send_error('changed')
         if payload.body is None:
@@ -964,7 +982,9 @@ async def prepare(draft_id: str, payload: Prepare, request: Request):
         actor_id=request.state.actor['id']
         upload_ids=[row['id'] for row in options['uploads']]
         upload_state=await asyncio.to_thread(feature_store.upload_selection_state,draft_id,actor_id)
-        snapshot=await gmail('prepare_review_snapshot',draft_id,payload.revision,payload.thread_revision,body,options)
+        preloaded = bundle if bundle.get('raw_draft') is not None else None
+        snapshot = await gmail('prepare_review_snapshot', draft_id, payload.revision,
+                               payload.thread_revision, body, options, preloaded=preloaded)
         view=snapshot['view']=await draft_details(snapshot['view'],explicit_preview=True)
         from app.mailboxes import version
         view['mailbox_revision']=version()
@@ -1018,7 +1038,7 @@ async def send(draft_id: str, payload: Confirm, request: Request):
             from app.mailboxes import version
             if intent['view'].get('mailbox_revision',0)!=version():
                 raise send_error('changed')
-            fresh=await gmail('read_review_draft',draft_id)
+            fresh = await gmail('read_review_draft_light', draft_id)
             upload_ids=intent.get('upload_ids') or []
             preview_upload_state=intent.get('upload_state')
             if preview_upload_state is None and not upload_ids:

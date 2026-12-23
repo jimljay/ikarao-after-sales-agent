@@ -4,9 +4,11 @@ import asyncio
 import base64
 import contextlib
 import hmac
+import inspect
 import json
 import logging
 import os
+import ssl
 import time
 import uuid
 from contextvars import ContextVar
@@ -14,12 +16,16 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
+from starlette.datastructures import MutableHeaders
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.agent_runner import AfterSalesAgentRunner, SAFETY_HOLDING_REPLIES, apply_safety_guardrails
 from app.config import Settings
-from app.diagnostics import check_connection, configuration_status, safe_error, valid_secret
+from app.diagnostics import check_connection, configuration_status, error_code_for_response, safe_error, valid_secret
 from app.gmail_client import GmailServiceClient
 from app import gmail_quota
 from app.operations import OperationsStore
@@ -31,6 +37,7 @@ from functools import lru_cache
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("ikarao.after_sales")
+request_id: ContextVar[str] = ContextVar('request_id', default='')
 _settings = None
 _gmail_client = None
 _state_store = None
@@ -253,6 +260,18 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 _gmail_workers = ThreadPoolExecutor(max_workers=12,thread_name_prefix='gmail-http')
 
+_IDEMPOTENT_READ_METHODS = frozenset({
+    'get_profile', 'archive_profile', 'read_review_draft', 'read_review_draft_bundle',
+    'read_review_draft_light', 'read_review_thread', 'list_review_drafts', 'list_workbench_threads',
+    'search_review_threads', 'find_workbench_draft', 'read_workbench_attachment', 'fetch_thread_context',
+    'list_candidate_page', 'archive_sync_page', 'archive_history_changes', 'archive_retry_one',
+    'get_latest_message_id', 'thread_has_draft_for_rfc_id', 'check_sent_marker', 'prepare_review_snapshot',
+})
+_AUTO_SCAN_READ_METHODS = frozenset({
+    'get_profile', 'list_candidate_page', 'fetch_thread_context', 'thread_has_draft_for_rfc_id',
+    'get_latest_message_id', 'find_workbench_draft',
+})
+
 
 @contextlib.asynccontextmanager
 async def _transport_slot(lane):
@@ -278,27 +297,58 @@ async def gmail_call(method: str, *args, **kwargs):
     lane='mirror' if mirror else 'document' if method=='prepare_document_files' else 'interactive'
     priority='auto_scan' if lane=='interactive' and (stability.background.get() or gmail_scheduler.lane.get()=='auto_scan') else lane
     # Background scans have their own read transport. Keep existing write serialization.
-    read_lane='auto_scan' if priority=='auto_scan' and method in ('get_profile','list_candidate_page','fetch_thread_context') else lane
+    read_lane='auto_scan' if priority=='auto_scan' and method in _AUTO_SCAN_READ_METHODS else lane
     async with _transport_slot(read_lane):
         if method in {'create_thread_draft_and_label','label_thread_for_review','update_review_draft','send_review_snapshot',
                       'prepare_manual_supplement','prepare_manual_reply','create_workbench_mail'}:
             await asyncio.to_thread(verify_leases)
-        def invoke():
-            gmail_quota.call_attempt.set(object())
-            gmail_scheduler.operation.set(method)
-            gmail_scheduler.lane.set(priority)
-            mailboxes.recheck()
-            gmail_quota.check(method)
-            client=get_gmail_client()
+        def invoke_once(client):
             if isinstance(client,GmailServiceClient) and '_worker_clients' in vars(client):
                 client=client.worker_client(read_lane)
+            if method == 'read_review_draft_light' and not hasattr(client, method):
+                return client.read_review_draft(*args, **kwargs)
+            if method == 'read_review_draft_bundle' and not hasattr(client, method):
+                return {'view': client.read_review_draft(*args, **kwargs), 'raw_draft': None}
             fn=getattr(client,'get_profile' if method=='archive_profile' else method)
+            if method == 'prepare_review_snapshot' and 'preloaded' in kwargs:
+                # Older adapters can still prepare the snapshot without a bundle.
+                forwarded = kwargs.copy()
+                preloaded = forwarded.pop('preloaded')
+                if preloaded is not None:
+                    try:
+                        inspect.signature(fn).bind_partial(preloaded=preloaded)
+                    except (TypeError, ValueError):
+                        pass
+                    else:
+                        forwarded['preloaded'] = preloaded
+                return fn(*args, **forwarded)
             if method=='send_review_snapshot':
                 from app.review_mail import send_boundary
                 boundary=send_boundary.get()
                 if boundary is not None:boundary['phase']='adapter'
+            return fn(*args,**kwargs)
+
+        def invoke():
+            gmail_scheduler.operation.set(method)
+            gmail_scheduler.lane.set(priority)
             try:
-                value=fn(*args,**kwargs)
+                for attempt in range(2):
+                    gmail_quota.call_attempt.set(object())
+                    mailboxes.recheck()
+                    gmail_quota.check(method)
+                    client = get_gmail_client()
+                    try:
+                        value = invoke_once(client)
+                        break
+                    except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError) as exc:
+                        # Evict on the owning pool thread, including after writes and failed retries.
+                        reset = getattr(client, 'reset_worker_client', None)
+                        if reset is not None:
+                            reset(read_lane)
+                        if attempt or method not in _IDEMPOTENT_READ_METHODS:
+                            raise
+                        logger.warning('Retrying Gmail read method=%s exc=%s req=%s',
+                                       method, type(exc).__name__, request_id.get('') or uuid.uuid4().hex)
                 if method=='read_review_thread':
                     from app.stability_scope import followup,scope_context
                     if followup.get():
@@ -1027,7 +1077,53 @@ class LimitBody:
         return await self.app(scope, replay, send)
 
 
+@app.exception_handler(StarletteHTTPException)
+async def handle_http_exception(request: Request, exc: StarletteHTTPException):
+    # Validate explicit codes before Starlette encodes the response headers.
+    headers = {k.lower(): v for k, v in (exc.headers or {}).items()}
+    headers["x-error-code"] = error_code_for_response(exc.status_code, exc.detail, headers)
+    exc = StarletteHTTPException(exc.status_code, detail=exc.detail, headers=headers)
+    response = await http_exception_handler(request, exc)
+    response.headers.setdefault("X-Request-Id", request_id.get(''))
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(request: Request, exc: RequestValidationError):
+    response = await request_validation_exception_handler(request, exc)
+    response.headers.setdefault("X-Request-Id", request_id.get(''))
+    response.headers.setdefault("X-Error-Code", "VALIDATION_ERROR")
+    return response
+
+
+class RequestDiagnostics:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        rid = f"req-{uuid.uuid4().hex[:8]}"
+        token = request_id.set(rid)
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                message.setdefault("headers", [])
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("X-Request-Id", rid)
+                status = message["status"]
+                if status >= 400:
+                    headers["X-Error-Code"] = error_code_for_response(status, headers=headers)
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_headers)
+        finally:
+            request_id.reset(token)
+
+
 app.add_middleware(LimitBody)
+app.add_middleware(RequestDiagnostics)
 
 
 class ComponentStatus(BaseModel):
