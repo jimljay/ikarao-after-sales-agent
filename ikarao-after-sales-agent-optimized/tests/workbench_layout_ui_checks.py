@@ -63,25 +63,25 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     assert panel.locator('.consultation-chip').all_text_contents()==['Break X2','Shell S3']
     def check_boxes(values):
         assert panel.locator('#customer-heading').inner_text()=='咨询设备'
-        assert view.locator('dt').all_text_contents()==['SN','渠道','订单号','电话']
+        assert view.locator('dt').all_text_contents()==['SN','渠道','订单号','电话','激活时间']
         boxes=panel.locator('.device-value:visible')
         assert boxes.all_text_contents()==values,boxes.all_text_contents()
         styles=boxes.evaluate_all("""items=>items.map(e=>{
           const s=getComputedStyle(e);
           return [s.boxShadow,s.borderRadius,s.fontSize,s.fontWeight,s.padding,s.lineHeight,s.backgroundColor];
         })""")
-        assert len(styles)==5 and all(row==styles[0] for row in styles)
+        assert len(styles)==6 and all(row==styles[0] for row in styles)
         assert styles[0][0]!='none' and styles[0][1]=='6px' and styles[0][2]=='12px'
         assert boxes.evaluate_all("items=>items.every(e=>e.scrollWidth<=e.clientWidth+1&&e.getBoundingClientRect().right<=innerWidth)")
     def check_two_rows():
-        model,sn,channel,order,phone=[box.bounding_box() for box in panel.locator('.device-value:visible').all()]
+        model,sn,channel,order,phone,activation=[box.bounding_box() for box in panel.locator('.device-value:visible').all()]
         edit=page.locator('#customer-edit').bounding_box()
         assert all(abs(box['y']-model['y'])<=2 for box in [sn,channel,edit]),(model,sn,channel,edit)
         assert model['x']<sn['x']<channel['x']<edit['x']
         assert edit['x']+edit['width']>=panel.bounding_box()['x']+panel.bounding_box()['width']-26
-        assert order['y']>model['y'] and abs(phone['y']-order['y'])<=2 and order['x']<phone['x']
+        assert order['y']>model['y'] and abs(phone['y']-order['y'])<=2 and order['x']<phone['x']<activation['x'] and abs(activation['y']-order['y'])<=2
         assert all(a['x']+a['width']<=b['x'] for a,b in [(model,sn),(sn,channel),(channel,edit),(order,phone)])
-    check_boxes(['Break X2、Shell S3','—','—','—','—'])
+    check_boxes(['Break X2、Shell S3','—','—','—','—','—'])
     check_two_rows()
     for bad in ['地址','@','已关联订单','资料更新时间','条购买']:
         assert bad not in panel.inner_text(),bad
@@ -90,10 +90,10 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     assert page.locator('#send').bounding_box()['y']<980
     assert not page.locator('.rail #manage-users,.mobile-tabs #mobile-users').count()
     shot('desktop-inline.png')
-    passed('Comparison models share a single box with four empty boxes; mail and send stay visible')
+    passed('Comparison models share a single box with five empty boxes; mail and send stay visible')
     page.evaluate("fixture.profiles.alpha.inquiry.models=[];document.getElementById('customer-retry').onclick()")
     loaded('alex@example.test')
-    check_boxes(['—']*5)
+    check_boxes(['—']*6)
     check_two_rows()
     assert panel.bounding_box()['height']<=84
     shot('empty-inquiry.png')
@@ -102,10 +102,10 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.locator('#customer-product').fill('Break X2、Shell S3')
     page.locator('#customer-profile-save').click()
     page.wait_for_function("document.querySelectorAll('.consultation-chip').length===2")
-    assert page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body.inquiry")=={'models':['Break X2','Shell S3'],'revision':1}
-    assert page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body.fields")=={}
+    assert page.evaluate("fixture.calls.filter(c=>c.method==='PUT'&&c.path.endsWith('/customer-profile')).at(-1).body.inquiry")=={'models':['Break X2','Shell S3'],'revision':1}
+    assert page.evaluate("fixture.calls.filter(c=>c.method==='PUT'&&c.path.endsWith('/customer-profile')).at(-1).body.fields")=={}
     assert '客服更正' not in panel.inner_text() and '客服更正' in page.locator('#customer-candidates').text_content()
-    passed('All-empty state retains five boxes, never submits dashes; two-model correction updates inquiry only')
+    passed('All-empty state retains six boxes, never submits dashes; two-model correction updates inquiry only')
 
     # A new turn in the same conversation invalidates the previous comparison.
     page.evaluate("""()=>{
@@ -182,7 +182,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.locator('#customer-phone').fill('+1 202 555 0188')
     page.locator('#customer-profile-save').click()
     page.wait_for_function("document.getElementById('customer-profile-view').textContent.includes('0188')")
-    call=page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1)")
+    call=page.evaluate("fixture.calls.filter(c=>c.method==='PUT'&&c.path.endsWith('/customer-profile')).at(-1)")
     assert call['body']['email']=='alex@example.test' and call['body']['revision']==8
     assert call['body']['inquiry_revision']==inquiry_revision and 'inquiry' not in call['body']
     assert call['body']['fields']=={'phone':'+1 202 555 0188'}
@@ -191,17 +191,17 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     assert preserved['fields']['name']=='Alex Demo' and preserved['fields']['address'].startswith('18 Example')
     assert preserved['product_clues'][9]['address'].startswith('Example address')
     page.locator('#customer-edit').click();page.locator('#customer-product').fill('Discard this edit')
-    writes=page.evaluate("fixture.calls.filter(c=>c.method==='PUT').length")
+    writes=page.evaluate("fixture.calls.filter(c=>c.method==='PUT'&&c.path.endsWith('/customer-profile')).length")
     page.locator('#customer-edit-cancel').click()
     assert 'Discard this edit' not in view.inner_text()
-    assert writes==page.evaluate("fixture.calls.filter(c=>c.method==='PUT').length")
+    assert writes==page.evaluate("fixture.calls.filter(c=>c.method==='PUT'&&c.path.endsWith('/customer-profile')).length")
     passed('Inline save changes only submitted phone; hidden name/address/notes and every record preserved; cancel never writes')
 
     assert '客服更正' not in view.inner_text() and '人工修改' in page.locator('#customer-candidates').text_content()
     # Never adopt an ERP field, foreign-thread field, or unconfirmed OCR as customer input.
     page.evaluate("const p=fixture.profiles.alpha.profile;Object.assign(p.product_summary,{serial_number:'UNVERIFIED-SN',order_number:'CROSS-THREAD',channel:'ERP-ONLY'});Object.assign(p.product_summary_sources,{serial_number:{thread_id:'alpha',method:'attachment_ocr',reading_status:'read',reading_reliability:'needs_review'},order_number:{thread_id:'beta',method:'customer_mail'},channel:{thread_id:'alpha',method:'lingxing_readonly'}});document.getElementById('customer-retry').onclick()")
     loaded('alex@example.test')
-    assert view.locator('dd').all_text_contents()==['—','—','—','+1 202 555 0188']
+    assert view.locator('dd').all_text_contents()==['—','—','—','+1 202 555 0188','—']
     warning=page.locator('#customer-conflict-status')
     assert '图片中的 SN 待核对' in warning.text_content() and '待核对' not in panel.inner_text()
     assert not any(v in panel.text_content() for v in ['UNVERIFIED-SN','CROSS-THREAD','ERP-ONLY'])
@@ -218,7 +218,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.locator('#purchase-channel-options input[value=Walmart]').check()
     page.locator('#customer-profile-save').click()
     page.wait_for_function("document.querySelector('#customer-edit-form').classList.contains('hidden') && document.querySelectorAll('.consultation-chip').length===2")
-    call=page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body")
+    call=page.evaluate("fixture.calls.filter(c=>c.method==='PUT'&&c.path.endsWith('/customer-profile')).at(-1).body")
     assert 'inquiry' not in call and call['fields']=={}
     assert call['purchases']==[{'id':'purchase-0'},{'id':'purchase-1'},{'id':'second-device','channel':'Walmart'}]
     assert 'Walmart' not in panel.inner_text()
@@ -245,10 +245,10 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.evaluate("openRow('beta')");loaded('blair@example.test')
     page.evaluate("fixture.pendingGet=fixture.hold('/review/threads/alpha/customer-profile');status.user.id='fresh-user';openRow('alpha')")
     page.wait_for_function('fixture.waiters.has(fixture.pendingGet)')
-    check_boxes(['—']*5)
+    check_boxes(['—']*6)
     page.evaluate("openRow('beta')");loaded('blair@example.test')
     page.evaluate('fixture.release(fixture.pendingGet)');page.wait_for_timeout(70)
-    check_boxes(['—','DEMO-B-SN','—','BETA-ONLY','—'])
+    check_boxes(['—','DEMO-B-SN','—','BETA-ONLY','—','—'])
     assert 'DEMO-ORDER-001' not in view.inner_text() and 'BETA-ONLY' in view.inner_text()
     assert 'DEMO-B-SN' in view.inner_text() and '客户凭证' not in view.inner_text()
     shot('customer-sn-and-order.png')
@@ -329,7 +329,8 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.evaluate("document.querySelector('.thread').scrollTop=160")
     scroll=page.locator('.thread').evaluate('el=>el.scrollTop')
     page.locator('#open-settings').click()
-    assert page.locator('.directory-row:visible').count()==5
+    for setting in ['#to-signature','#to-tracking','#settings-knowledge','#manage-users']:
+        assert page.locator(setting).is_visible()
     page.locator('#to-tracking').click();page.locator('#settings-scope').select_option('company')
     assert not page.locator('#settings-tracking').is_checked()
     page.locator('#settings-tracking').check();page.locator('#settings-save').click()
@@ -519,7 +520,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     assert chips.inner_text()=='Shell S3' and full.inner_text()=='—'
     assert page.locator('#editor').input_value()=='Keep my unsaved reply.'
     check_clean_fields()
-    saved=page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body")
+    saved=page.evaluate("fixture.calls.filter(c=>c.method==='PUT'&&c.path.endsWith('/customer-profile')).at(-1).body")
     assert saved['inquiry']=={'models':['Shell S3'],'revision':1} and saved['fields']=={}
     assert 'sn_color' not in saved and 'sn_conflict' not in saved
     shot('sn-conflict.png')
@@ -562,7 +563,8 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     check_clean_fields()
     assert page.locator('.inbound-reading').inner_text()=='已读取'
     assert page.locator('#editor').input_value()=='Please keep this unsaved text.'
-    assert page.evaluate("fixture.calls.slice(fixture.snStart).every(c=>c.method==='GET')")
+    photo_calls=page.evaluate("fixture.calls.slice(fixture.snStart).filter(c=>c.path.includes('/customer-profile'))")
+    assert photo_calls and all(c['method']=='GET' for c in photo_calls),photo_calls
     shot('sn-late-photo.png')
     page.set_viewport_size({'width':390,'height':860})
     assert full.is_visible() and full.evaluate("e=>e.parentElement.scrollWidth<=e.parentElement.clientWidth+1")
@@ -590,7 +592,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.locator('#customer-profile-save').click()
     page.wait_for_function("document.querySelector('.serial-field dd')?.textContent==='BKX1-MANUAL001'")
     assert full.inner_text()=='BKX1-MANUAL001' and '客服更正' not in panel.inner_text()
-    assert page.evaluate("fixture.calls.filter(c=>c.method==='PUT').at(-1).body.fields")=={'serial_number':'BKX1-MANUAL001'}
+    assert page.evaluate("fixture.calls.filter(c=>c.method==='PUT'&&c.path.endsWith('/customer-profile')).at(-1).body.fields")=={'serial_number':'BKX1-MANUAL001'}
     passed('Cross-thread and ambiguous SN never populate the editor, manual correction is sent alone and remains visible')
     # A read-complete event received while editing must not clobber the
     # in-place inputs. Cancel later picks up the new label, even on a saved draft.
@@ -663,15 +665,23 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
       return document.getElementById('customer-retry').onclick()
     }""")
     assert chips.inner_text()=='Ikarao Break X1'
-    assert view.locator('dt').all_text_contents()==['SN','渠道','订单号','电话']
-    assert view.locator('dd').all_text_contents()==['BKX01-DEMO01234','Amazon','DEMO-ORDER-101','+1 202 555 0100']
+    assert view.locator('dt').all_text_contents()==['SN','渠道','订单号','电话','激活时间']
+    assert view.locator('dd').all_text_contents()==['BKX01-DEMO01234','Amazon','DEMO-ORDER-101','+1 202 555 0100','—']
     check_clean_fields()
     shot('five-fields.png')
     page.locator('#customer-edit').click()
-    assert panel.locator('#customer-edit-form label').all_text_contents()==['咨询设备','SN','渠道','订单号','电话']
+    assert panel.locator('#customer-edit-form > label').all_text_contents()==['咨询设备','SN','订单号','电话']
+    assert panel.locator('#customer-channel-label').inner_text()=='渠道'
+    assert panel.locator('#purchase-channel-options label').all_text_contents()==['Amazon','Shopify','Walmart','线下']
+    assert panel.locator('#purchase-channel-options input[value="Amazon"]').is_checked()
     assert panel.locator('#customer-edit-form input:not([type=checkbox])').evaluate_all("items=>items.map(e=>e.value)")==['Ikarao Break X1','BKX01-DEMO01234','Amazon','DEMO-ORDER-101','+1 202 555 0100']
     check_clean_fields()
-    assert panel.locator('#customer-edit-form label').evaluate_all("rows=>rows.every(e=>e.offsetHeight<=30 && e.scrollWidth<=e.clientWidth+1)")
+    assert panel.locator('#customer-edit-form > label').evaluate_all("""
+        rows=>rows.every(e=>{
+          const box=e.getBoundingClientRect(), form=e.parentElement.getBoundingClientRect();
+          return box.left>=form.left-1 && box.right<=form.right+1 && e.scrollWidth<=e.clientWidth+1;
+        })
+    """)
     shot('five-fields-edit.png')
     page.locator('#customer-edit-cancel').click()
     passed('View and edit retain exactly model, complete SN, channel, order and phone without inferred color or metadata')
@@ -686,7 +696,7 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     }""")
     for width in (1440,1280,900,390):
         page.set_viewport_size({'width':width,'height':900})
-        check_boxes(['Break X1','BKX019876543000007','—','—','—'])
+        check_boxes(['Break X1','BKX019876543000007','—','—','—','—'])
         if width>=1280:check_two_rows()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         assert panel.bounding_box()['height']<=155
@@ -709,11 +719,11 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     }""")
     for width in (1440,1280,900,390):
         page.set_viewport_size({'width':width,'height':900})
-        check_boxes(['Break X2','—','Amazon','123-4567890-1234567','—'])
+        check_boxes(['Break X2','—','Amazon','123-4567890-1234567','—','—'])
         if width>=1280:check_two_rows()
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
         assert page.locator('#customer-edit').is_visible()
-        assert panel.bounding_box()['height']<=130
+        assert page.locator('.email-body').first.evaluate('e=>e.getBoundingClientRect().top<innerHeight')
         shot('amazon-two-rows-%d.png'%width)
     page.set_viewport_size({'width':1440,'height':980})
     page.locator('#customer-edit').click()

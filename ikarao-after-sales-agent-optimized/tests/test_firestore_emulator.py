@@ -8,13 +8,20 @@ from unittest.mock import patch
 from app.operations import OperationsStore
 
 
-@unittest.skipUnless(os.environ.get("FIRESTORE_EMULATOR_HOST"), "Local Firestore emulator not running")
+# Other offline fixtures reset process environment while the suite is running.
+_EMULATOR_HOST = os.environ.get("FIRESTORE_EMULATOR_HOST")
+
+
+@unittest.skipUnless(_EMULATOR_HOST, "Local Firestore emulator not running")
 class TestFirestoreEmulator(unittest.TestCase):
     def setUp(self):
-        host = os.environ["FIRESTORE_EMULATOR_HOST"]
+        host = _EMULATOR_HOST
         if not host.startswith(("127.0.0.1:", "localhost:")):
             self.fail("These tests must never connect to a production Firestore service")
-        self.env = patch.dict(os.environ, {"GOOGLE_CLOUD_PROJECT": "ikarao-test-" + uuid.uuid4().hex[:12]})
+        self.env = patch.dict(os.environ, {
+            "FIRESTORE_EMULATOR_HOST": host,
+            "GOOGLE_CLOUD_PROJECT": "ikarao-test-" + uuid.uuid4().hex[:12],
+        })
         self.env.start()
         self.first = OperationsStore("firestore", "")
         self.second = OperationsStore("firestore", "")

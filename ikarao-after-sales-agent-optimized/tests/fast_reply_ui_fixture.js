@@ -35,8 +35,9 @@ function bootFastInbox(){
       const selection=body.selection;
       const total=selection.kind==='all'?51-selection.excluded_message_ids.length:selection.message_ids.length;
       result={status:'ready',id:'synthetic',messages:total,format:'txt',download_url:'/review/mailbox/export-jobs/synthetic/download'};
-    }else if(route==='/review/jobs/job-case08'){
-      result={status:'completed',result:{results:[{action:'draft_created',thread_id:'case08',message_id:'message08',draft_id:'d-case08'}]}};
+    }else if(/^\/review\/jobs\/job-case(?:06|08)$/.test(route)){
+      const target=inbox.find(row=>'/review/jobs/job-'+row.thread.thread_id===route);
+      result={status:'completed',result:{results:[{action:'draft_created',thread_id:target.thread.thread_id,message_id:target.thread.latest_customer_message_id,draft_id:draft(target).id}]}};
     }else if(route==='/review/rewrite-jobs/synthetic'){
       result={status:'complete',result:fx.rewritePreview};
     }else if(!entry)return originalFetch(path,opt);
@@ -67,7 +68,7 @@ function bootFastInbox(){
     else if(route.endsWith('/attachments/0/preview'))result={kind:'image',filename:entry.thread.turns[0].attachments[0].filename};
     else if(route.endsWith('/composer'))result={uploads:[],tracking:false};
     else if(route.endsWith('/prepare-send'))result={token:'demo',draft:{...draft(entry),body:body.body}};
-    else if(method==='GET'&&route==='/review/drafts/d-case08')result={...draft(entry),body:'Old job reply\n\nBest regards,\nIkarao Team',reply_body:'Old job reply\n\nBest regards,\nIkarao Team'};
+    else if(method==='GET'&&/^\/review\/drafts\/d-case(?:06|08)$/.test(route))result={...draft(entry),body:'Old job reply\n\nBest regards,\nIkarao Team',reply_body:'Old job reply\n\nBest regards,\nIkarao Team'};
     else if(method==='PUT'&&route.startsWith('/review/drafts/')){
       if(entry.rewrite&&(entry.rewrite.body===body.body||body.reviewed_preview_id==='a'.repeat(32)))entry.flags={...entry.flags,support_plan:entry.rewrite.support_plan};
       entry.body=body.body;result=draft(entry);
