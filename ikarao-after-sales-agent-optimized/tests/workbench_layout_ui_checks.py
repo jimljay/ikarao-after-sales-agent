@@ -537,18 +537,10 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     passed('Manual model edit keeps draft and omits derived SN fields, conflict stays in details on mobile and late profile cannot cross threads')
     # A completed image may change only the derived summary, with no draft
     # event or profile revision bump. Never require a new generation for it.
-    page.goto('http://fixture.test/workbench');loaded('alex@example.test')
-    page.evaluate("""()=>{
-      const row=fixture.profiles.alpha;
-      Object.assign(row.inquiry,{models:['Ikarao Break X1'],resolution_status:'resolved',latest_message_id:'demo-current'});
-      row.erp.status='ready';
-      fixture.semanticTurns=[{id:'demo-current',sender:row.email,body:'Here is the label on my Break X1. Can you check it?',
-        attachments:[{filename:'label.png',mime_type:'image/png'}]}];
-      return openRow('alpha')
-    }""")
+    page.goto('http://fixture.test/workbench?scenario=late-serial')
     loaded('alex@example.test')
+    page.get_by_role('button',name='label.png',exact=True).wait_for()
     assert chips.inner_text()=='Ikarao Break X1'
-    page.evaluate("selected.subject='Break X1 label';showThread(selected)")
     page.locator('#editor').fill('Please keep this unsaved text.')
     serial='BKX01-DEMO-012345678901234567890123456789'
     page.evaluate("""serial=>{
@@ -563,17 +555,20 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     check_clean_fields()
     assert page.locator('.inbound-reading').inner_text()=='已读取'
     assert page.locator('#editor').input_value()=='Please keep this unsaved text.'
-    photo_calls=page.evaluate("fixture.calls.slice(fixture.snStart).filter(c=>c.path.includes('/customer-profile'))")
+    requests=page.evaluate('fixture.calls.slice(fixture.snStart)')
+    photo_calls=[call for call in requests if '/customer-profile' in call['path']]
     assert photo_calls and all(c['method']=='GET' for c in photo_calls),photo_calls
+    assert not any('/prepare-reply' in call['path'] for call in requests),requests
     shot('sn-late-photo.png')
     page.set_viewport_size({'width':390,'height':860})
     assert full.is_visible() and full.evaluate("e=>e.parentElement.scrollWidth<=e.parentElement.clientWidth+1")
     assert page.evaluate("document.documentElement.scrollWidth<=window.innerWidth")
     shot('sn-late-photo-mobile.png')
     page.set_viewport_size({'width':1440,'height':980})
-    page.evaluate("delete fixture.semanticTurns;openRow('beta')");loaded('blair@example.test')
+    page.evaluate("openRow('beta')");loaded('blair@example.test')
     assert serial not in panel.inner_text()
     page.evaluate("openRow('alpha')");loaded('alex@example.test')
+    page.wait_for_function("n=>document.querySelector('.serial-field dd')?.textContent===n",arg=serial)
     assert full.inner_text()==serial
     passed('Late same-revision label OCR fills the original SN field without re-drafting, survives narrow layout, switching and reopening')
     page.evaluate("""()=>{
