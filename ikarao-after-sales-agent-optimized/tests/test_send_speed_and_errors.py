@@ -362,6 +362,24 @@ class TestNoPostRetryHttp(unittest.TestCase):
         self.response.getheaders.return_value = [('Content-Encoding', 'gzip')]
         self.response.read.return_value = gzip.compress(b'ok')
 
+    def test_post_308_returns_without_replay_and_restores_redirects(self):
+        location = self.url + '/redirected'
+        self.response.status = 308
+        self.response.reason = 'Permanent Redirect'
+        self.response.getheaders.return_value = [('Location', location)]
+        self.response.read.return_value = b''
+        self.conn.getresponse.return_value = self.response
+
+        self.assertIs(self.http.follow_redirects, True)
+        with patch.object(self.http, '_conn_request', wraps=self.http._conn_request) as conn_request:
+            response, content = self.http.request(self.url, method='POST', body=b'message')
+
+        conn_request.assert_called_once()
+        self.conn.request.assert_called_once()
+        self.assertEqual(self.conn.request.call_args.args[:3], ('POST', '/messages', b'message'))
+        self.assertEqual((response.status, response['location'], content), (308, location, b''))
+        self.assertIs(self.http.follow_redirects, True)
+
     def test_post_disconnect_closes_without_replay(self):
         self.conn.getresponse.side_effect = [self.disconnect, self.response]
         with self.assertRaises(http.client.RemoteDisconnected) as raised:

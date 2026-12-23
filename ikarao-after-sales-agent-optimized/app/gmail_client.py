@@ -40,6 +40,19 @@ PROCESSED_LABEL = "AI-Processed"
 class _NoPostRetryHttp(httplib2.Http):
     """A lost response can follow a successful Gmail write. Never replay it here."""
 
+    def request(self, uri, method='GET', body=None, headers=None,
+                redirections=httplib2.DEFAULT_MAX_REDIRECTS, connection_type=None):
+        if str(method or 'GET').upper() not in ('GET', 'HEAD', 'OPTIONS'):
+            previous = self.follow_redirects
+            try:
+                self.follow_redirects = False
+                return super().request(uri, method=method, body=body, headers=headers,
+                                       redirections=0, connection_type=connection_type)
+            finally:
+                self.follow_redirects = previous
+        return super().request(uri, method=method, body=body, headers=headers,
+                               redirections=redirections, connection_type=connection_type)
+
     def _conn_request(self, conn, request_uri, method, body, headers):
         if str(method).upper() in ('GET', 'HEAD', 'OPTIONS'):
             return super()._conn_request(conn, request_uri, method, body, headers)
