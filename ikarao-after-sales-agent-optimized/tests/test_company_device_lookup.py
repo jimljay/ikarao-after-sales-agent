@@ -262,7 +262,8 @@ class DeviceLookup(unittest.TestCase):
                dict(id='m3',sender=email,body='Any news?')]
         view={'thread_id':'correction','turns':turns}
         for subject,keep in (('答复： Fwd: AW: CHARGING',False),('Re: New details',True),
-                             ('Re: Label '+SERIAL.upper(),False),('Re: '+SERIAL+' and '+SECOND,True)):
+                             ('Re: Label '+SERIAL.upper(),False),('Re: Label '+SECOND,True),
+                             ('Re: '+SERIAL+' and '+SECOND,True)):
             with self.subTest(subject=subject):
                 turns[-1]['subject']=subject
                 self.assertEqual(customer_inquiry.serial_subject(

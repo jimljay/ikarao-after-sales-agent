@@ -112,9 +112,9 @@ def _normalized_subject(subject):
     return subject.strip().casefold()
 
 
-def _serial_keys(text):
+def _serial_keys(text, *, comparison_only=False):
     from app.company_device_lookup import registry_key
-    return {registry_key(match.group()) for match in sn_device.matches(text, complete=True)}
+    return {registry_key(match.group()) for match in sn_device.matches(text, complete=True, conflict_check=comparison_only)}
 
 
 def serial_subject(view,turn,mailbox,email,turns=None):
@@ -148,7 +148,8 @@ def serial_subject(view,turn,mailbox,email,turns=None):
         title = message_subject(view, turns[0], mailbox, email)
         pre_swap_subjects.add(_normalized_subject(title))
         pre_swap_sns.update(_serial_keys(title))
-    subject_sns = _serial_keys(subject)
+    # Compare carried-over spellings with previously grounded serials. This set never supplies a profile value.
+    subject_sns = _serial_keys(subject, comparison_only=True)
     if _normalized_subject(subject) in pre_swap_subjects or (subject_sns and subject_sns <= pre_swap_sns):
         return ''
     return subject
@@ -384,7 +385,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
                 return False
             if not turns or c.get('message_id')!=turns[-1].get('id'):
                 return False
-            clues=sn_device.hints(c['value'],c['message_id'],'attachment_ocr')
+            clues=sn_device.hints(c['value'],c['message_id'],'attachment_ocr',serial_field=True)
             return bool(clues and sn_device.compatible(inquiry['models'][0],clues[0]['model']))
         # Explicit details of this device remain visible when the semantic model
         # selected only the model/SN, including snapshots saved by older parsers.
@@ -447,7 +448,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
             vals=list(dict.fromkeys(v for v in vals if not sn_device.prefix_only(v)))
             if inquiry.get('sn_conflict') or (len(models)==1 and any(
                     not sn_device.compatible(models[0],h['model']) for v in vals
-                    for h in sn_device.hints(v,'','attachment_ocr'))):
+                    for h in sn_device.hints(v,'','attachment_ocr',serial_field=True))):
                 vals=[]
                 ambiguous.append(key)
         summary[key]=vals[0] if len(vals)==1 else ''

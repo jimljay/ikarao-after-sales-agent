@@ -144,12 +144,12 @@ def summarize(facts, manual):
         elif groups[key]:
             ambiguous.append(key)
     if 'serial_number' in fields and 'serial_number' not in manual:
-        hints=sn_device.hints(fields['serial_number'],'','')
+        hints=sn_device.hints(fields['serial_number'],'','',serial_field=True)
         if ('product' in ambiguous or hints and fields.get('product') and
                 not sn_device.compatible(fields['product'],hints[0]['model'])):
             fields.pop('serial_number');sources.pop('serial_number');ambiguous.append('serial_number')
     if 'product' not in manual and 'product' not in fields and 'product' not in ambiguous and fields.get('serial_number'):
-        hints=sn_device.hints(fields['serial_number'],'','')
+        hints=sn_device.hints(fields['serial_number'],'','',serial_field=True)
         if len(hints)==1:
             fields['product']=hints[0]['model']
             sources['product']={**sources['serial_number'],'derived_from':'serial_number'}

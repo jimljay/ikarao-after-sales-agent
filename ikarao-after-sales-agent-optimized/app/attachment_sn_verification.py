@@ -47,15 +47,15 @@ def observation(view, inquiry, profile, turns):
         facts = [*item.get('facts',[]), *item.get('candidates',[])]
         if not item:  # Older local OCR records can predate the structured image projection.
             facts = [dict(field='serial_number', value=match[0], method='ocr')
-                     for line in (row.get('text') or '').splitlines() if not INSTRUCTION.search(line)
-                     for match in sn_device.matches(line,complete=True)]
+                     for match in sn_device.matches('\n'.join(line if not INSTRUCTION.search(line) else '[redacted]'
+                         for line in (row.get('text') or '').splitlines()),complete=True)]
         for fact in facts:
             value = fact.get('value')
             if (fact.get('field') != 'serial_number' or fact.get('message_id',mid) != mid or
                     fact.get('index',index) != index or not isinstance(value,str) or
                     not sn_device.BARE_SERIAL.fullmatch(value)):
                 continue
-            hints = sn_device.hints(value, mid, 'attachment_ocr')
+            hints = sn_device.hints(value, mid, 'attachment_ocr',serial_field=True)
             if models and hints and not sn_device.compatible(models[0], hints[0]['model']):
                 return None, True
             observed.setdefault(registry_key(value), dict(value=value, message_id=mid, index=index,

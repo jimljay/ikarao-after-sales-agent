@@ -92,7 +92,7 @@ class SerialClues(unittest.TestCase):
         self.assertEqual(self.resolve(view('SN: ZZX01234567'))['models'],[])
 
     def test_same_message_trusted_attachment_only_and_conflict(self):
-        row=dict(status='read',message_id='m1',filename='label.png',engine='ocr',confidence=.97,text='gds02-TEST123')
+        row=dict(status='read',message_id='m1',filename='label.png',engine='ocr',confidence=.97,text='gds2a00000000123')
         for change in ({'status':'failed'},{'confidence':.4},{'message_id':'wrong'},{'thread_id':'wrong'}):
             self.assertEqual(self.resolve(view('Photo',attachment_readings=[{**row,**change}]))['models'],[])
         record=view('Photo',attachment_readings=[row])
@@ -172,7 +172,7 @@ class SerialEntryPoints(unittest.TestCase):
         from app.mail_sync import store
         self.data['turns'][0].update(id='m1',body='Here is the label.')
         store().save_message_reading('t1',ENGINE,dict(message_id='m1',index=0,filename='label.png',
-             status='read',engine='ocr',confidence=.99,text='SLX1-DEMO123'))
+             status='read',engine='ocr',confidence=.99,text='SN: SLX1-DEMO123'))
         response=self.client.get('/review/threads/t1/customer-profile',headers=test_api.HEADERS)
         self.assertEqual(response.status_code,200,response.text)
         value=response.json()
@@ -186,12 +186,12 @@ class SerialEntryPoints(unittest.TestCase):
         provider=SimpleNamespace(provider_name='offline',supports_images=False,generate_with_tools=AsyncMock())
         runner=AfterSalesAgentRunner(settings,provider=provider)
         for i,(text,reply) in enumerate([
-            ('SLX1-DEMO123','Your speaker is a silver Break X1.'),
-            ('GDS02-DEMO123','Your unit was manufactured in August 2024.'),
-            ('BKX01-DEMO123','Your speaker is a second-generation model.'),
-            ('BKX01-DEMO123','You have the WBT1032B hardware revision.'),
+            ('SN: SLX1-DEMO123','Your speaker is a silver Break X1.'),
+            ('SN: GDS02-DEMO123','Your unit was manufactured in August 2024.'),
+            ('SN: BKX01-DEMO123','Your speaker is a second-generation model.'),
+            ('SN: BKX01-DEMO123','You have the WBT1032B hardware revision.'),
             ('Shell S2 SN: BKX01-DEMO123','Please use a 12 V charger with this speaker.'),
-            ('BKX01-DEMO123','What is your speaker model?')]):
+            ('SN: BKX01-DEMO123','What is your speaker model?')]):
             with self.subTest(reply=reply):
                 provider.generate_with_tools.return_value=LLMGenerationResult(json.dumps(dict(
                     status_label='AI-Draft-Ready',draft_reply=reply)),'offline','mock',[],[])

@@ -236,7 +236,7 @@ def ingest(view,summary=None,s=None):
                 continue
             origin=next((t for t in turns if not t.get('profile_file') and t.get('id')==c.get('message_id')), {})
             names=models_in(origin.get('body',''))
-            hints=sn_device.hints(c['value'],c.get('message_id'),'attachment_ocr')
+            hints=sn_device.hints(c['value'],c.get('message_id'),'attachment_ocr',serial_field=True)
             different=any(x['field']=='serial_number' and x['message_id']==c['message_id']
                           and x['value']!=c['value'] for x in candidates)
             if (different or sn_device.multiple_devices(clean(origin.get('body',''))) or hints and names and (len(names)!=1 or not sn_device.compatible(names[0],hints[0]['model']))

@@ -176,16 +176,22 @@ def local(row):
     if blocked:item['limitations']='图片含敏感信息或指令，未送整图模型，仅保留允许的字段。'
     if row.get('serial_conflict'):item['limitations']='图片中存在不同序列号，请人工核实。'
     if row.get('barcode_conflict'):item['limitations']='条码和印刷编号不一致，请人工核实。'
-    if row.get('verified_code128'):item['methods'].append('barcode')
+    excluded=set(row.get('non_serial_values') or []) | sn_device.other_identifiers(raw)
+    if row.get('verified_code128') and row['verified_code128'] not in excluded:item['methods'].append('barcode')
+    # A per-line score can detach the value from the preceding order or tracking
+    # label. Retain the original context when deciding which serials may enter.
+    normalized='\n'.join(sn_device.normalize_label(line) for line in raw.splitlines())
+    allowed_tokens={m[0] for m in sn_device.matches(normalized,complete=True)} - excluded
     for part in reading_parts(row) if raw else []:
         for match in sn_device.matches(part.get('text',''),complete=True):
             token=match[0]
+            if token not in allowed_tokens:continue
             if INSTRUCTION.search(next((line for line in raw.splitlines() if token in line),'')):continue
             method='barcode' if part.get('code128_match') else 'ocr'
             _add(item,'serial_number',token,method,not row.get('barcode_conflict') and not row.get('serial_conflict') and reliability(part)!='needs_review')
     for original in transcriptions[:12]:
         item['candidates'].append(dict(field='serial_transcription', value=original, method='ocr'))
-    if row.get('unverified_code128'):
+    if row.get('unverified_code128') and row['unverified_code128'] not in excluded:
         _add(item,'serial_number',row['unverified_code128'],'barcode',False)
     clear=_score(row.get('confidence'))
     # Some OCR engines enumerate the column of labels before the column of
@@ -247,12 +253,12 @@ def local(row):
                 else:
                     exact_scores = [v for k,v in sn_scores.items()
                                     if isinstance(v,(int,float)) and k.isdigit() and int(k)<len(raw_lines)
-                                    and any(m[0]==value for m in sn_device.matches(raw_lines[int(k)],complete=True))]
+                                    and any(m[0]==value for m in sn_device.BARE_SERIAL.finditer(raw_lines[int(k)]))]
                     score = max(exact_scores, default=None)
             scores[str(len(lines))] = score
         elif fact not in item['facts'] or field not in LABELS:continue
         lines.append(('CODE ' if field=='error_code' else LABELS[field]+': ')+value)
-    clean={k:v for k,v in row.items() if k not in ('text','sn_scores','barcode_line','verified_code128','unverified_code128','line_scores')}
+    clean={k:v for k,v in row.items() if k not in ('text','sn_scores','barcode_line','verified_code128','unverified_code128','line_scores','non_serial_values')}
     if barcode_line is not None:clean.update(barcode_line=barcode_line,verified_code128=row['verified_code128'])
     clean.update(text='\n'.join(lines),sn_scores=scores,image_evidence=item,
                  vision_blocked=blocked or row.get('status')!='read',limitations=item['limitations'])

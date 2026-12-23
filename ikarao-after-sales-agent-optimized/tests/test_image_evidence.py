@@ -56,8 +56,8 @@ class GeometryAndTrust(unittest.TestCase):
         self.assertTrue(item['vision_blocked'])
 
     def test_about_and_order_columns(self):
-        info=fields('About device\nModel\nSerial Number\nFirmware version\nShell S2\nGDS2b12345678\nV2.4.22')
-        self.assertEqual(info['serial_number'],'GDS2b12345678')
+        info=fields('About device\nModel\nSerial Number\nFirmware version\nShell S2\nGDS2a00012345678\nV2.4.22')
+        self.assertEqual(info['serial_number'],'GDS2a00012345678')
         self.assertIn('V2.4.22',info['version'])
         a=fields('Amazon.com Order details\nOrder #\nItem\nTotal\nOrder placed\n'+ORDER+'\nBreak X1\nUSD 149.99\nJuly 1, 2026')
         self.assertEqual([a[k] for k in ('order_number','channel','product','price','purchase_date')],
