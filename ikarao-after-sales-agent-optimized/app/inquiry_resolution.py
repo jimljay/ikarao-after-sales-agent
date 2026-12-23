@@ -196,7 +196,7 @@ async def resolve(s, view, email, settings, provider=None):
             # An older SN applies only when the semantic resolver explicitly cites its fact.
             for mid,field,serial in row.get('relevant_facts',[]):
                 if field=='serial_number':
-                    hints = hints + sn_device.hints(serial,mid,'selected_fact')
+                    hints = hints + sn_device.hints(serial,mid,'selected_fact',serial_field=True)
         if not hints:
             return {**row,'sn_color':'','sn_conflict':False}
         row = {**row,'sn_hints':hints,'relevant_facts':list(row.get('relevant_facts',[]))}
@@ -210,7 +210,7 @@ async def resolve(s, view, email, settings, provider=None):
                        source_message_ids=[mid],model_sources=[
                            {'model':m,'message_id':mid,'method':'authored_text'} for m in named])
         for fact in inputs['facts'].values():
-            if not base.get('sn_manual') and fact[0]==current['message_id'] and fact[1]=='serial_number' and sn_device.hints(fact[2],fact[0],'customer_mail') and fact not in row['relevant_facts']:
+            if not base.get('sn_manual') and fact[0]==current['message_id'] and fact[1]=='serial_number' and sn_device.hints(fact[2],fact[0],'customer_mail',serial_field=True) and fact not in row['relevant_facts']:
                 row['relevant_facts'].append(fact)
         row=sn_device.apply(row,hints)
         current_ids={value for mid,field,value in inputs['facts'].values()

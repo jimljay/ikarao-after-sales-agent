@@ -1,16 +1,26 @@
 """Serial prefixes describe a product family, never a hardware revision or purchase."""
 import re
 
-COLORS = {'BK': '黑色', 'GD': '金色', 'SL': ''}
-PREFIX = r'(?:BK|GD|SL)(?:X0?[12]|S0?[123])'
+COLORS = {'BK': '黑色', 'GD': '金色', 'SL': '', 'BE': ''}
+PREFIX = r'(?:(?:BK|GD|SL)(?:X0?[12]|S0?[123])|BES2)'
 TOKEN = re.compile(r'(?<![A-Za-z0-9_-])(' + PREFIX + r')([A-Z0-9-]{0,46})(?![A-Za-z0-9_-])', re.I | re.ASCII)
 # A prefix alone is useful for identifying the family, but is never a full SN.
 BARE_SERIAL = re.compile(r'(?<![A-Za-z0-9_-])(' + PREFIX + r'(?=[A-Z0-9-]*\d)[A-Z0-9-]{4,46})(?![A-Za-z0-9_-])', re.I | re.ASCII)
 
 
+# Bare values are accepted only for observed encodings. The local shipment
+# report links these prefixes to their model; dated device labels also attest
+# the S3b, X1aUSA and older numeric X01 forms. Preserve the printed case.
+_SHIPPED_SERIAL = re.compile(
+    r'(?:(?:BKX1b|BKX2[abd]|BKS[12]a|BKS3[ab]|GDS[12]a|BES2a|BKX1aUSA)[0-9]{11}'
+    r'|BKX01[0-9]{13})', re.I | re.ASCII)
+_SERIAL_LABEL = re.compile(r'(?:\bserial(?:[ \t]*(?:number|no\.?))?|\bs[ \t]*/?[ \t]*n|序列[号號])'
+                           r'[ \t:：#=-]*(?:is\s+)?(?:\n[ \t]*)?$',re.I)
+
+
 # Only isolated, explicitly labelled image readings can use the positional rule.
 _IMAGE_LABEL = re.compile(r'^[ \t]*(?:serial[ \t]+(?:number|no\.?)|s[ \t]*/?[ \t]*n|序列[号號])[ \t]*[:：#]?[ \t]*(?:\n[ \t]*)?'
-                          r'((?:BK|GD|SL)[XS][a-z0-9-]{4,47})[ \t]*$', re.I | re.M | re.ASCII)
+                          r'((?:(?:BK|GD|SL)[XS]|BES)[a-z0-9-]{4,47})[ \t]*$', re.I | re.M | re.ASCII)
 
 
 def image_serial_readings(text):
@@ -23,13 +33,18 @@ def image_serial_readings(text):
 
 
 _OTHER_ID = re.compile(
-    r'(?:\b(?:sku|asin|order|tracking|invoice|receipt|ticket|reference|shipment|part|model|mac(?: address)?|version|firmware)'
-    r'(?:\s*(?:number|id|no\.?|code))?|版本|物理地址|订单(?:号|编号)?|物流单号|运单号|快递单号|商品编码|订单号码)'
+    r'(?:\b(?:sku|asin|order|tracking|invoice|receipt|ticket|reference|shipment|part|activation|redemption|coupon|promo|licen[cs]e|voucher|verification|confirmation|parcel|waybill|model|mac(?: address)?|version|firmware)'
+    r'(?:\s*(?:number|id|no\.?|code|key|reference))?|\b(?:commande|suivi|bestellnummer|sendungsnummer|pedido|seguimiento|trackingnummer)|激活码|兑换码|验证码|快递号|版本|物理地址|订单(?:号|编号)?|物流单号|运单号|快递单号|商品编码|订单号码)'
     r'[\s:：#=-]*(?:is\s+)?$', re.I)
 _LINK = re.compile(r'(?:https?://|www\.|[^\s<>@]{1,254}@|[^\s<>/]{1,254}\.[a-z]{2,}/)[^\s<>]*',re.I)
 
 
-def matches(text, *, complete=False):
+def other_identifiers(text):
+    return {m[0] for m in BARE_SERIAL.finditer(text)
+            if _OTHER_ID.search(text[max(0,m.start()-80):m.start()])}
+
+
+def matches(text, *, complete=False, conflict_check=False):
     """Reject URL/mailbox tokens and non-serial labels at the actual match position."""
     if not TOKEN.search(text):
         return
@@ -42,7 +57,15 @@ def matches(text, *, complete=False):
             continue
         if _OTHER_ID.search(text[max(0,match.start()-80):match.start()]):
             continue
-        if text[max(0,match.start()-1):match.start()] in ('/','@','='):
+        if text[max(0,match.start()-1):match.start()] in ('/','@'):
+            continue
+        token = match[0]
+        prefix = text[max(0,match.start()-80):match.start()]
+        suffix = text[match.end():match.end()+24]
+        if re.match(r'[/@]|\.[A-Za-z0-9]+',suffix):
+            continue
+        suffix_present = complete or bool(match[2])
+        if suffix_present and not conflict_check and not (_SHIPPED_SERIAL.fullmatch(token) or _SERIAL_LABEL.search(prefix)):
             continue
         yield match
 
@@ -52,8 +75,10 @@ def prefix_only(text):
     return bool(match and not match[2])
 
 
-def hints(text, mid, method):
+def hints(text, mid, method, *, serial_field=False):
     result = []
+    if (serial_field or method=='manual') and BARE_SERIAL.fullmatch(text or ''):
+        text='SN: '+text
     for match in matches(text or ''):
         prefix, suffix = match.groups()
         if suffix and not BARE_SERIAL.fullmatch(match[0]):
@@ -97,7 +122,15 @@ def reading_parts(row):
         yield row
         return
     other=[]
-    for i,line in enumerate(row.get('text','').split('\n')):
+    lines=row.get('text','').split('\n')
+    for i,line in enumerate(lines):
+        # If the value was scored separately, keep its field label. Attaching
+        # only that label avoids promoting another field with the serial's score.
+        if i and BARE_SERIAL.fullmatch(line.strip()):
+            previous=lines[i-1].strip()
+            label=_OTHER_ID.fullmatch(previous) or _SERIAL_LABEL.fullmatch(previous)
+            if label:
+                line=label[0]+': '+line.strip()
         if str(i) in row['sn_scores']:
             yield {**row,'text':line,'confidence':row['sn_scores'][str(i)]}
         else:
@@ -140,7 +173,7 @@ def serial_context(view, latest, profile, text, subject=''):
             if (mid and item.get('message_id') == mid and item.get('thread_id') == view['thread_id']
                     and item.get('field') == 'serial_number' and item.get('method') == 'attachment_ocr'
                     and item.get('reading_status') == 'read' and item.get('reading_reliability') in {'text','high_confidence_ocr'}):
-                items.extend(hints(item['value'],mid,'attachment_ocr'))
+                items.extend(hints(item['value'],mid,'attachment_ocr',serial_field=True))
     for reading in trusted_readings(view,mid):
         items.extend(hints(reading['text'],mid,'attachment_ocr'))
     return [h for i,h in enumerate(items) if h not in items[:i]]

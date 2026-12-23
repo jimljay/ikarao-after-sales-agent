@@ -317,7 +317,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
                 return False
             if not turns or c.get('message_id')!=turns[-1].get('id'):
                 return False
-            clues=sn_device.hints(c['value'],c['message_id'],'attachment_ocr')
+            clues=sn_device.hints(c['value'],c['message_id'],'attachment_ocr',serial_field=True)
             return bool(clues and sn_device.compatible(inquiry['models'][0],clues[0]['model']))
         # Explicit details of this device remain visible when the semantic model
         # selected only the model/SN, including snapshots saved by older parsers.
@@ -379,7 +379,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
             vals=list(dict.fromkeys(v for v in vals if not sn_device.prefix_only(v)))
             if inquiry.get('sn_conflict') or (len(models)==1 and any(
                     not sn_device.compatible(models[0],h['model']) for v in vals
-                    for h in sn_device.hints(v,'','attachment_ocr'))):
+                    for h in sn_device.hints(v,'','attachment_ocr',serial_field=True))):
                 vals=[]
                 ambiguous.append(key)
         summary[key]=vals[0] if len(vals)==1 else ''

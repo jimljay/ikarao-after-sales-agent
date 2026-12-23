@@ -48,6 +48,10 @@ def identifiers(rows):
             scores.append(score)
     body = '\n'.join(lines)
     output = {}
+    # Flattening the rows keeps order/activation labels associated even when
+    # their values came from the next text box. Scores are diagnostic only.
+    for hit in sn_device.matches(body,complete=True):
+        output[('serial_number',hit[0])] = scores[body.count('\n',0,hit.start())] or 0
     labels = r'(?:\bserial\s*(?:number|no\.?)|\bs\s*/?\s*n|序列[号號])\s*[:：#]?\s*'
     for field, pattern in [('serial_number', labels + r'([A-Z0-9-]+)(?![\w-])'),
                            *((k,PATTERNS[k]) for k in ('order_number','product','version','error_code','screen_text'))]:
@@ -81,7 +85,7 @@ def _cell(poly):
     return ((x0+x1+x2+x3)/4, (y0+y1+y2+y3)/4, width, height, (y1+y2-y0-y3)/(2*width))
 
 
-def _paired_serial_rows(rows, polygons):
+def _paired_serial_rows(rows, polygons, *, label_pattern=_SERIAL_CELL):
     """Match a standalone SN label to its physical cell; None uses legacy text-only parsing."""
     if len(polygons) != len(rows):
         return None
@@ -94,7 +98,7 @@ def _paired_serial_rows(rows, polygons):
     paired = []
     labels = 0
     for i, (label, _) in enumerate(rows):
-        if not _SERIAL_CELL.fullmatch(label.strip()):
+        if not label_pattern.fullmatch(label.strip()):
             continue
         labels += 1
         x, y, width, height, _ = cells[i]
@@ -111,7 +115,7 @@ def _paired_serial_rows(rows, polygons):
         if len(aligned) == 1:
             value, score = rows[aligned[0]]
             paired.append(('SN: ' + value.strip(), score))
-    if labels > 1 and (len(paired) != labels or any(
+    if label_pattern is _SERIAL_CELL and labels > 1 and (len(paired) != labels or any(
             not any(value for _, value in sn_device.image_serial_readings(sn_device.normalize_label(text)))
             for text, _ in paired)):
         # Several printed devices but not every serial cell could be bound.
@@ -129,6 +133,7 @@ def combine(data, reading):
     blocked = False
     pair = None
     spatial = None
+    excluded = set()
     if os.getenv('PADDLE_LOCAL_PAIR') == '1':
         try:
             pair = infer(data, 'pair')
@@ -143,8 +148,18 @@ def combine(data, reading):
                 polygons = rows.get('polygons', [])
                 rows = rows['rows']
                 spatial = _paired_serial_rows(rows, polygons)
+                # Detection order can put a value before its left-hand field label.
+                other_cells = _paired_serial_rows(rows, polygons, label_pattern=sn_device._OTHER_ID)
+                excluded.update(value for cell,_ in other_cells or []
+                                if sn_device.BARE_SERIAL.fullmatch(value := cell.removeprefix('SN: ')))
             passes[branch], sensitive = identifiers(rows)
             serial_input = '\n'.join(text for text, _ in rows)
+            if spatial is None:
+                excluded.update(sn_device.other_identifiers(serial_input))
+            else:
+                # Cell coordinates outrank cross-line adjacency in either OCR dump.
+                for line in serial_input.splitlines():
+                    excluded.update(sn_device.other_identifiers(line))
             if spatial is not None:
                 # Only override cross-line SN associations. Non-SN fields retain their own rules.
                 passes[branch] = {k: v for k, v in passes[branch].items() if k[0] != 'serial_number'}
@@ -176,7 +191,12 @@ def combine(data, reading):
             passes[branch] = {}
     reading = {**reading, 'paddle_passes':statuses}
     text = reading.get('text', '')
-    native = {m[0] for m in sn_device.matches(text, complete=True)}
+    excluded.update(sn_device.other_identifiers(text))
+    if excluded:
+        # A corroborating barcode or a differently flattened OCR pass cannot turn
+        # a known order/tracking field into the current device's serial.
+        reading['non_serial_values'] = sorted(excluded)
+    native = {m[0] for m in sn_device.matches(text, complete=True)} - excluded
     sn_scores = dict(reading.get('sn_scores', {}))
     line_scores = dict(reading.get('line_scores', {}))
     barcode=reading.get('unverified_code128')
@@ -192,6 +212,7 @@ def combine(data, reading):
             score = printed_models[value.casefold()]
             agreed = True
         if field == 'serial_number':
+            if value in excluded:continue
             serials.add(value)
             if barcode==value and .90<=score<=1 and not reading.get('barcode_conflict'):
                 agreed=True

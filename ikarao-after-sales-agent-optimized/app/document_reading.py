@@ -24,7 +24,7 @@ MAX_PAGES=80
 MAX_CHARS=160000
 MAX_IMAGE_PIXELS=30_000_000
 ENGINE='document-ocr-v1'
-IMAGE_ENGINE='image-observations-v7' + ('-dual-local-row2' if paddle_evidence.enabled() else '')
+IMAGE_ENGINE='image-observations-v7' + ('-dual-local-row4' if paddle_evidence.enabled() else '-label2')
 IMAGE_UPGRADE_RETRY_SECONDS=300
 _compile_lock=threading.Lock()
 
@@ -104,11 +104,11 @@ def _thumbnail_local(data):
         return out.getvalue()
 
 def _ocr_result(rows,engine):
-    from app.sn_device import normalize_label, matches
+    from app.sn_device import normalize_label, BARE_SERIAL
     text=[];scores={};line_scores={}
     for row in rows:
         line=normalize_label(row['text'])
-        if any(matches(line)):
+        if BARE_SERIAL.search(line):
             scores[str(len(text))]=row.get('serial_confidence',row.get('confidence'))
         line_scores[str(len(text))]=row.get('confidence')
         text.append(line)
@@ -152,7 +152,7 @@ def _confirm_serial(png, box, token, executable):
 
 def _tesseract_result(data, png=None, executable=None):
     """Use the serial word's score, never the page minimum or a neighbouring value."""
-    from app.sn_device import BARE_SERIAL, matches
+    from app.sn_device import BARE_SERIAL
     lines={}
     for line in data.decode('utf-8').splitlines():
         parts=line.split('\t',11)
@@ -176,7 +176,7 @@ def _tesseract_result(data, png=None, executable=None):
     for words in lines.values():
         confidence=min(score for _,score,_ in words)
         line=' '.join(v for v,_,_ in words)
-        single=[score for word,score,_ in words if any(matches(word,complete=True))]
+        single=[score for word,score,_ in words if BARE_SERIAL.fullmatch(word)]
         row={'text':line,'confidence':confidence,'serial_confidence':min(single) if single else confidence}
         if png and executable and retries<2 and len(single)==1 and single[0]<.85:
             token,score,box=words[-1]
@@ -201,7 +201,7 @@ def _tesseract_result(data, png=None, executable=None):
             width, height = frame.size
         for words in lines.values():
             for word, _, (x,y,w,h) in words:
-                for match in matches(word, complete=True):
+                for match in BARE_SERIAL.finditer(word):
                     if w > 0 and h > 0:
                         boxes.setdefault(match[0], []).append(((x+w/2)/width, (y+h/2)/height))
         if boxes:
@@ -285,31 +285,43 @@ def ocr_image(data):
 
 def _printed_serial(strip):
     """Read only the line under the code; never trust a bare order barcode."""
-    from PIL import Image
+    from PIL import Image, ImageOps
     executable=shutil.which('tesseract')
-    if executable:
-        # A mostly empty strip or remnants of barcode bars confuse page segmentation.
-        # Isolate a single text band without using the decoded value as a hint.
-        from PIL import ImageOps
-        rows=''.join('1' if sum(px<130 for px in strip.crop((0,y,strip.width,y+1)).getdata())>=6 else '0'
-                     for y in range(strip.height))
-        band=max(re.finditer('1+',rows),key=lambda m:len(m[0]),default=None)
-        if band and len(band[0])>=6:
-            strip=ImageOps.expand(strip.crop((0,band.start(),strip.width,band.end())),border=18,fill=255)
-    buf=io.BytesIO()
-    strip.resize((strip.width*2,strip.height*2),Image.Resampling.BICUBIC).save(buf,format='PNG')
+    def scaled_png(image):
+        buf=io.BytesIO()
+        image.resize((image.width*2,image.height*2),Image.Resampling.BICUBIC).save(buf,format='PNG')
+        return buf.getvalue()
+
     if not executable:
-        return ocr_image(buf.getvalue())['text'] if platform.system()=='Darwin' else ''
-    result=subprocess.run([executable,'stdin','stdout','-l','eng','--psm','7'],
-                          input=buf.getvalue(),capture_output=True,timeout=5)
-    return result.stdout.decode('utf8','replace') if not result.returncode else ''
+        return ocr_image(scaled_png(strip))['text'] if platform.system()=='Darwin' else ''
+
+    # Read the strongest text band under the barcode. A reflective label can
+    # have no dark band, making Tesseract's single-line segmentation return empty.
+    rows=''.join('1' if sum(px<130 for px in strip.crop((0,y,strip.width,y+1)).getdata())>=6 else '0'
+                 for y in range(strip.height))
+    band=max(re.finditer('1+',rows),key=lambda m:len(m[0]),default=None)
+    line=strip
+    if band and len(band[0])>=6:
+        line=ImageOps.expand(strip.crop((0,band.start(),strip.width,band.end())),border=18,fill=255)
+    def read(image,psm):
+        result=subprocess.run([executable,'stdin','stdout','-l','eng','--psm',psm],
+                              input=scaled_png(image),capture_output=True,timeout=5)
+        return result.stdout.decode('utf8','replace').strip() if not result.returncode else ''
+
+    first=read(line,'7')
+    if first:
+        return first
+    # One bounded block-mode pass on the original physical strip. Both passes
+    # see only pixels: the checksum text is never an OCR hint. Keep a nonempty
+    # reading, even a disagreement, for the caller's exact-match check.
+    return read(ImageOps.expand(strip,border=18,fill=255),'6')
 
 
 def _barcode_label(image, *, decoded=None):
     """Bounded Code 128 search. Require checksum, device format and matching printed SN."""
     import zxingcpp as zx
     from PIL import Image,ImageOps
-    from app.sn_device import BARE_SERIAL
+    from app.sn_device import BARE_SERIAL, matches
     gray=ImageOps.grayscale(image)
     gray.thumbnail((2000,2000),Image.Resampling.LANCZOS)
     if max(gray.size)<180:return None
@@ -342,11 +354,7 @@ def _barcode_label(image, *, decoded=None):
         strip=upright.crop((max(0,left-round(.05*width)),bottom,
                             min(upright.width,right+round(.05*width)),min(upright.height,bottom+round(.135*width))))
         printed=_printed_serial(strip)
-        labels=set()
-        for line in printed.splitlines():
-            match=re.search(r'(?i:\b(?:S\s*/?\s*N|Serial\s*(?:Number|No\.?))|序列[号號])\s*[:：#]?\s*'
-                            r'([a-zA-Z0-9-]+)(?![a-zA-Z0-9-])',line)
-            if match and BARE_SERIAL.fullmatch(match[1]):labels.add(match[1])
+        labels={match[0] for match in matches(printed,complete=True)}
         found.update(labels)
         if labels=={token}:return token
         break
@@ -386,7 +394,9 @@ def _with_barcode(image,reading):
     except (ImportError,RuntimeError,OSError,ValueError,subprocess.TimeoutExpired,DocumentError):
         token=None
     if not decoded:return reading
-    existing={m[0] for m in matches(reading['text'],complete=True)}
+    # Even an incomplete native reading can disagree with a barcode. Keep that
+    # evidence for the physical-line check; it does not become a ticket SN.
+    existing={m[0] for m in matches(reading['text'],complete=True,conflict_check=True)}
     # Repair only an OCR truncation physically located at this same printed line. The
     # independent label crop AND the checksum have already agreed, including case.
     extras = existing - decoded

@@ -147,17 +147,17 @@ class SerialPriority(unittest.TestCase):
     resolve=_Clues.resolve
     summary=_Clues.summary
     def test_subject_or_image_and_conflicting_complete_numbers(self):
-        subject='Help with BKX01a23456789'
-        for value,confidence,conflict in [('BKX01a23456789',.99,False),('BKX01a99999999',.99,True),('BKX01a99999999',.2,False)]:
+        subject='Help with BKX1b00023456789'
+        for value,confidence,conflict in [('BKX1b00023456789',.99,False),('BKX1b00099999999',.99,True),('BKX1b00099999999',.2,False)]:
             v=view('Help please.',subject=subject,attachment_readings=[dict(message_id='m1',text=value,engine='ocr',confidence=confidence,status='read')])
             inquiry=self.resolve(v)
             self.assertEqual(inquiry['sn_conflict'],conflict)
-            self.assertEqual(self.summary(v,inquiry).get('serial_number'),None if conflict else 'BKX01a23456789')
+            self.assertEqual(self.summary(v,inquiry).get('serial_number'),None if conflict else 'BKX1b00023456789')
     def test_title_is_not_used_for_order_url_or_correction(self):
-        for subject in ('Order number: BKX01a23456789','https://example.test/BKX01a23456789','BKX01'):
+        for subject in ('Order number: BKX1b00023456789','https://example.test/BKX1b00023456789','BKX01'):
             v=view('Help',subject=subject)
             self.assertNotIn('serial_number',self.summary(v,self.resolve(v)))
-        v=view('Correction: the correct serial is GDS02a9876543',subject='Re: BKX01a23456789')
+        v=view('Correction: the correct serial is GDS02a9876543',subject='Re: BKX1b00023456789')
         self.assertEqual(self.summary(v,self.resolve(v))['serial_number'],'GDS02a9876543')
 del _Clues
 
