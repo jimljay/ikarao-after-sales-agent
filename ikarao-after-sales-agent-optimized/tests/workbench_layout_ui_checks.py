@@ -494,7 +494,10 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
         assert chips.locator('.consultation-chip').all_text_contents()==models
     full=view.locator('.serial-field dd')
     def check_clean_fields():
-        assert not panel.locator('.sn-color,.sn-conflict,.consultation-serial,.inline-origin,.customer-origin,.consultation-chip[title],dd[title]').count()
+        assert not panel.locator(
+            '.sn-color,.sn-conflict,.consultation-serial,.inline-origin,.customer-origin,'
+            '.consultation-chip[title],dd[title]:not(#activation-time[title=""])'
+        ).count()
         assert not any(v in panel.inner_text() for v in ('前缀','识别结果','编码','颜色','黑色','金色','客服更正','客户凭证'))
     sn_reply('bkX01-DEMO001',['Break X1'],sn_color='黑色',sn_conflict=False)
     assert chips.inner_text()=='Break X1' and full.inner_text()=='bkX01-DEMO001'
