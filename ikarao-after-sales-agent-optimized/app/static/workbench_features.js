@@ -2421,6 +2421,7 @@ function renderCompactProduct(){
 // Activation is a read-only lookup for this customer turn's confirmed serial.
 const activationNotes={
   changed:'来信或 SN 已变化，请重新载入核对。',disabled:'公司激活查询尚未对这个收件邮箱启用。',serial_conflict:'有冲突的编号需要先由客服核对。',no_sn:'请先核对本次咨询的设备 SN。',loading:'正在查询公司后台。',
+  not_saved:'尚无已保存的激活查验结果。',
   not_found:'未匹配到该 SN 的记录，设备激活状态未知。',conflict:'同一 SN 匹配到不同记录，请先在公司后台核对。',
   missing_auth:'服务器缺少正式后台的只读授权，尚未查询设备。',demo_offline:'当前选择了 Demo 配置，请核对工作台的正式服务配置。',unconfigured:'当前工作台尚未连接公司激活表。',forbidden:'当前查询没有获得查看这条记录的权限。',
   timeout:'后台查询超时，本次未取得结果。',rate_limited:'后台暂时限制查询频率。',error:'本次查询未取得结果。'
@@ -2428,6 +2429,7 @@ const activationNotes={
 const activationEnvironments={test:'Demo',demo:'Demo',production:'生产环境'};
 function clearActivation(){
   $('activation-time').textContent='—';
+  $('activation-time').title='';
   $('activation-status').textContent='';
 }
 function syncActivation(serial){
@@ -2445,11 +2447,12 @@ function syncActivation(serial){
   else if(lookup.reason==='missing_service_authorization')state='missing_auth';
   else if(lookup.reason==='demo_offline_only')state='demo_offline';
   else if(lookup.reason==='permission_denied')state='forbidden';
-  else if(state==='pending')state='loading';
+  else if(state==='pending')state=lookup.reason==='not_saved'?'not_saved':'loading';
   const time=state==='found'?textField(lookup.first_activated_at).trim():'';
-  $('activation-time').textContent=time||'—';
   const reason=state==='error'&&['rate_limited','timeout'].includes(lookup.reason)?lookup.reason:state;
   const note=state==='found'?(time||'记录中没有激活时间'):activationNotes[reason]||activationNotes.error;
+  $('activation-time').textContent=time||'—';
+  $('activation-time').title=note;
   $('activation-status').textContent='激活时间 · '+note;
   if(state==='error'||state==='changed')$('customer-retry').classList.remove('hidden');
 }
@@ -2817,7 +2820,7 @@ function scheduleProfilePoll(request,thread,attempt=0){
   const missingSerial=!customerData.inquiry?.sn_manual&&!conversationValues().serial_number&&!serialState().conflict&&!serialState().uncertain;
   const pendingPhoto=watch&&!watch.deferred&&(watch.refresh||(awaitingLabel&&(missingSerial||
     (customerData.image_evidence?.version===1&&watch.attempt<2))));
-  if(customerData?.activation?.status==='pending'&&attempt>=6&&!customerEditing&&!customerSaving){
+  if(customerData?.activation?.status==='pending'&&customerData.activation.reason!=='not_saved'&&attempt>=6&&!customerEditing&&!customerSaving){
     customerData.activation={status:'error',reason:'timeout'};syncActivation(conversationValues().serial_number);
   }
   if((watch?.deferred||!pendingInquiry&&!pendingPhoto&&!pendingActivation)&&customerData?.erp?.status!=='loading')return;

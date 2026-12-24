@@ -593,7 +593,7 @@ async def customer(thread_id:str):
     from app.customer_inquiry import product_summary, read
     from app.inquiry_resolution import resolve
     if stored_only:
-        inquiry=await asyncio.to_thread(read,store(),thread_id,email)
+        inquiry=await asyncio.to_thread(read,store(),thread_id,email,stored_only=True)
         turns=scoped.get('turns',[])
         mid=turns[-1].get('id') if turns else None
         if inquiry.get('latest_message_id')!=mid:

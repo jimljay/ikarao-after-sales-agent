@@ -63,7 +63,7 @@ class StoredMail(unittest.TestCase):
             self.assertEqual(stored_mail.lookup(reopened,reopened.get('legacy'))['status'],'ready')
 
     def test_saved_mail_profile_is_enriched_before_read_only_reopen(self):
-        from app import company_device_lookup, mailboxes
+        from app import company_device_lookup, feature_routes, mailboxes
 
         serial = 'BKX1f14820573619'
         activate = {'status':'found','first_activated_at':'2026-02-02 07:04:37'}
@@ -85,6 +85,12 @@ class StoredMail(unittest.TestCase):
             finally:
                 mailboxes.current.reset(token)
             lookup.assert_called_once_with(config,serial)
+            profiles=feature_routes.store()
+            with profiles.db() as db:
+                db.execute('UPDATE company_serial_cache SET until=0')
+            company_device_lookup.claim(profiles,'other-mail')
+            with profiles.db() as db:
+                self.assertEqual([row[0] for row in db.execute('SELECT key FROM company_serial_cache')],['other-mail'])
             for _ in range(2):
                 response = client.get('/review/threads/device/customer-profile')
                 self.assertEqual(response.status_code,200,response.text)
@@ -92,6 +98,74 @@ class StoredMail(unittest.TestCase):
                 self.assertEqual(data['profile']['product_summary']['serial_number'],serial)
                 self.assertEqual(data['activation']['first_activated_at'],activate['first_activated_at'])
             lookup.assert_called_once()
+
+    def test_saved_no_match_survives_cache_cleanup_and_only_applies_to_its_turn(self):
+        from app import company_device_lookup, feature_routes, mailboxes
+
+        serial='BKX2a25120190002'
+        config=dict(environment='test',url=company_device_lookup.DEMO_URL,mailbox_ids=['default'])
+        client=login()
+        with mailboxes.init().connection() as db:
+            worker_box=mailboxes.bind(mailboxes.load(db,'default'))
+
+        def background(work,*args,**kwargs):
+            token=mailboxes.current.set(worker_box)
+            try:
+                return work(*args,**kwargs)
+            finally:
+                mailboxes.current.reset(token)
+
+        with patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',COMPANY_SN_LOOKUP_CONFIG=json.dumps(config),
+                        COMPANY_SN_LOOKUP_TOKEN='fixture'), patch.object(company_device_lookup,'activation_provider',
+                        return_value=company_device_lookup.result('not_found')) as provider:
+            mirror=mail_sync.store()
+            first=message('first','Break X2, Serial Number: '+serial)
+            seed(mirror,'device',[first])
+            endpoint='/review/threads/device/customer-profile'
+
+            def activation():
+                response=client.get(endpoint)
+                self.assertEqual(response.status_code,200,response.text)
+                return response.json()['activation']
+
+            self.assertTrue(background(stored_mail.process,mirror,queue_chinese=False))
+            self.assertEqual(activation()['reason'],'not_saved')
+            provider.assert_not_called()
+
+            background(asyncio.run,stored_mail.enrich_profile(mirror))
+            provider.assert_called_once_with(config,serial)
+            profiles=feature_routes.store()
+            with profiles.db() as db:
+                db.execute('UPDATE company_serial_cache SET until=0')
+            provider.return_value=company_device_lookup.result('error','timeout')
+            view=mirror.get('device',include_state=True)
+            timeout=background(company_device_lookup.lookup,profiles,view,'guest@example.test',
+                               require_archived=True,archived_worker=True)
+            self.assertEqual(timeout['reason'],'timeout')
+            saved=activation()
+            self.assertEqual(saved['status'],'not_found')
+            self.assertIsNone(saved['first_activated_at'])
+            self.assertEqual(saved['message_id'],'first')
+            self.assertEqual(provider.call_count,2)
+
+            with patch.dict(os.environ,COMPANY_SN_LOOKUP_TOKEN='new-fixture'):
+                self.assertEqual(activation()['reason'],'not_saved')
+            self.assertEqual(provider.call_count,2)
+
+            with profiles.db() as db:
+                db.execute('UPDATE company_serial_cache SET until=0')
+            provider.return_value=company_device_lookup.result('error','permission_denied')
+            denied=background(company_device_lookup.lookup,profiles,view,'guest@example.test',
+                              require_archived=True,archived_worker=True)
+            self.assertEqual(denied['reason'],'permission_denied')
+            self.assertEqual(activation()['reason'],'permission_denied')
+
+            followup=message('second','Is there an update?')
+            followup['received_ms']=first['received_ms']+1
+            seed(mirror,'device',[first,followup])
+            self.assertTrue(background(stored_mail.process,mirror,queue_chinese=False))
+            self.assertEqual(activation()['reason'],'not_saved')
+            self.assertEqual(provider.call_count,3)
 
     def test_archive_and_customer_history_do_not_fetch_or_extract_while_browsing(self):
         mirror=mail_sync.store()

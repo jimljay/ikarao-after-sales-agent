@@ -13,6 +13,10 @@ const observedFeatures=features.replace(/}\s*$/, `
     record:replyRecord,timer:journalTimers.get(replyRecord?.key),
     scheduled:journalTimers.has(replyRecord?.key),pending:activeSync.get(replyRecord?.key)
   });
+  globalThis.finishActivationPoll=()=>{
+    scheduleProfilePoll(customerRequest,customerThread,6);
+    return customerData.activation.reason;
+  };
 }`);
 const script=html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1].replace('/*__FEATURES__*/',observedFeatures).replace(/\ninit\(\);/,'\n');
 const elements=new Map();
@@ -460,6 +464,31 @@ async function checkSendFeedback(){
   assert.equal(element('customer-phone').value,'');
   assert.equal(run("orderModelsWith('earlier').length"),0);
   assert.equal(run("orderModelsWith('m1',['Shell S3'])[0]"),'Shell S3');
+
+  const activationScope={thread_id:'activation',message_id:'m1',method:'manual'};
+  const serial='BKX2a25120190002';
+  let activation={status:'pending',reason:'not_saved'};
+  handler=async(url,method)=>url.endsWith('/composer')?{uploads:[],tracking:false}:
+    url==='/review/threads/activation/customer-profile'&&method==='GET'?{
+      email:initial.to, inquiry:{thread_id:'activation',email:initial.to,latest_message_id:'m1',revision:2},
+      profile:{revision:2,summary_scope:'current_inquiry',product_summary:{serial_number:serial},
+        product_summary_sources:{serial_number:activationScope}},
+      activation
+    }:{};
+  await openDraft({id:'activation-draft',thread_id:'activation'});
+  assert.match(element('activation-status').textContent,/尚无已保存/);
+  assert.match(element('activation-time').title,/尚无已保存/);
+  assert.equal(run('finishActivationPoll()'),'not_saved');
+  assert.equal(element('activation-time').textContent,'—');
+  activation={status:'not_found',message_id:'m1',serial_number:serial,environment:'production'};
+  await element('customer-retry').onclick();
+  assert.match(element('activation-status').textContent,/未匹配到.*激活状态未知/);
+  assert.match(element('activation-time').title,/未匹配到.*激活状态未知/);
+  assert.equal(element('activation-time').textContent,'—');
+  activation={status:'error',reason:'timeout',message_id:'m1',serial_number:serial,environment:'production'};
+  await element('customer-retry').onclick();
+  assert.match(element('activation-time').title,/后台查询超时/);
+  assert.equal(element('activation-time').textContent,'—');
 
   // P1 #1: simulate Tab A's completed sync in shared storage while B still edits rev1.
   const recordsFor=thread=>Object.values(storage).map(value=>JSON.parse(value)).filter(r=>r.resource[1]===thread);

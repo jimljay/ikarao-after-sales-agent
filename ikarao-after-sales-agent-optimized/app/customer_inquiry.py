@@ -207,9 +207,13 @@ def receipt_fields(view, turns):
     return fields
 
 
-def read(s,thread_id,email):
-    initialize(s)
-    with s.db() as db:row=db.execute('SELECT value,revision FROM customer_inquiries WHERE mailbox=? AND thread_id=? AND email=?',(s.mailbox,thread_id,email)).fetchone()
+def read(s,thread_id,email,*,stored_only=False):
+    if not stored_only:
+        initialize(s)
+    with s.db() as db:
+        present=not stored_only or db.execute("SELECT 1 FROM sqlite_schema WHERE name='customer_inquiries' AND type='table'").fetchone()
+        row=db.execute('SELECT value,revision FROM customer_inquiries WHERE mailbox=? AND thread_id=? AND email=?',
+                       (s.mailbox,thread_id,email)).fetchone() if present else None
     return {'sn_color':'','sn_conflict':False,**(validated_inquiry(json.loads(row[0])) if row else {'models':[],'status':'unknown','manual':False,'history':[],'source':{}}),
             'revision':row[1] if row else 0,'thread_id':thread_id,'email':email}
 

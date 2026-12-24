@@ -103,9 +103,10 @@ class MailArchive:
               thread_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(mailbox,stage,thread_id));
             CREATE TABLE IF NOT EXISTS mail_raw(mailbox TEXT,id TEXT,value BLOB,PRIMARY KEY(mailbox,id));''')
             db.executescript(mail_disposition.SCHEMA)
-            from app import chinese_reading, stored_mail
+            from app import activation_recovery, chinese_reading, stored_mail
             db.executescript(chinese_reading.SCHEMA)
             db.executescript(stored_mail.SCHEMA)
+            db.executescript(activation_recovery.SCHEMA)
             db.execute('CREATE TABLE IF NOT EXISTS mail_migrations(mailbox TEXT,name TEXT,PRIMARY KEY(mailbox,name))')
         os.chmod(self.path,0o600)
 
@@ -370,6 +371,7 @@ class MailArchive:
             db.execute('DELETE FROM mail_chinese_reading WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_history_text WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_profile_enrichment WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
+            db.execute('DELETE FROM mail_activation_recovery WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
     def get(self, tid, *, include_state=False, history=False):
         with self.connection() as db:
             row=db.execute('''SELECT snapshot,summary,state,
