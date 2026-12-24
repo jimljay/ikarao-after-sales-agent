@@ -980,14 +980,33 @@ async def lifespan(app):
     reading_task = None
     if s.worker_enabled and chinese_reading.enabled() and s.state_backend == 'sqlite':
         reading_task = asyncio.create_task(chinese_reading.loop())
+    from app import stored_mail
+    mail_text_task = (asyncio.create_task(stored_mail.loop())
+                      if s.worker_enabled and s.state_backend == 'sqlite' and stored_mail.enabled() else None)
+    mail_profile_task = asyncio.create_task(stored_mail.profile_loop()) if mail_text_task else None
     from app import zoom_call_summary
     zoom_summary_task = None
     if s.worker_enabled and s.state_backend == 'sqlite' and zoom_call_summary.enabled():
         zoom_summary_task = asyncio.create_task(zoom_call_summary.loop())
     from app.facebook_inbound_sync import configured as facebook_sync_configured, loop as facebook_sync_loop
     facebook_sync = asyncio.create_task(facebook_sync_loop()) if s.worker_enabled and facebook_sync_configured() else None
+    from app import social_history_sync
+    social_text_task = (asyncio.create_task(social_history_sync.loop(s))
+                        if s.worker_enabled and s.state_backend == 'sqlite' and social_history_sync.enabled() else None)
     stability.watch(worker=worker,scheduler=scheduler,sync=mirror,profiles=profiles,maintenance=maintenance)
     yield
+    if social_text_task:
+        social_text_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await social_text_task
+    if mail_profile_task:
+        mail_profile_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await mail_profile_task
+    if mail_text_task:
+        mail_text_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await mail_text_task
     if reading_task:
         reading_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):await reading_task

@@ -493,8 +493,13 @@ async def status(request: Request):
         return {'mailbox':None,'send_enabled':False,'model_provider':s.llm_provider,
                 'model_host':urlsplit(s.llm_base_url).hostname,'archive_total':0,
                 'user':request.state.actor,'mailbox_connected':False}
+    from app import stored_mail
     connected = False
-    if s.gmail_client_id and s.gmail_client_secret and s.gmail_refresh_token:
+    if stored_mail.enabled() and s.state_backend=='sqlite':
+        from app.mail_sync import store
+        state=await asyncio.to_thread(store().state)
+        connected=bool(state.get('last_success') and not state.get('sync_paused'))
+    elif s.gmail_client_id and s.gmail_client_secret and s.gmail_refresh_token:
         try:
             await gmail('get_profile')
             connected = True
@@ -604,6 +609,14 @@ async def account_audit(offset: int = Query(0, ge=0)):
 @api.get('/drafts')
 async def drafts(page_token: str = Query('', max_length=1024), refresh: bool = False,
                  scope: Literal['agent', 'all'] = 'agent'):
+    from app import mailboxes, stored_mail
+    if stored_mail.enabled() and not refresh:
+        from app.mail_sync import store
+        if page_token and not re.fullmatch(r'[0-9]{1,9}',page_token):
+            raise HTTPException(422,detail='草稿分页已更新，请重新打开。')
+        result=await asyncio.to_thread(stored_mail.draft_page,store(),archive(),int(page_token or 0))
+        await asyncio.to_thread(mailboxes.recheck)
+        return result
     # Old manually prepared Gmail notes/signatures must never masquerade as
     # ready AI replies. Bound page filling so an old draft box stays cheap.
     rows, hidden, token, cached = [], 0, page_token, True
@@ -744,7 +757,14 @@ async def change_workbench_automation(payload: AutoDraftChange, request: Request
 
 
 @api.get('/drafts/{draft_id}')
-async def draft(draft_id: str):
+async def draft(draft_id: str, verify: bool = False):
+    from app import stored_mail
+    if stored_mail.enabled() and not verify:
+        from app.mail_sync import store
+        record = await asyncio.to_thread(stored_mail.draft_snapshot,store(),archive(),draft_id)
+        if record is None:
+            raise HTTPException(404,detail='工作台尚无这份草稿的保存记录，可主动核验。')
+        return record
     value = await gmail('read_review_draft', draft_id)
     return await draft_details(value)
 
@@ -1169,6 +1189,9 @@ async def historic_thread(thread_id: str):
 
 @api.get('/mail')
 async def mail(q: str = Query('', max_length=500), page_token: str = Query('', max_length=1024), refresh: bool = False):
+    from app import stored_mail
+    if stored_mail.enabled() and not refresh:
+        return await mailbox(state='all',q=q,page_token=page_token,scope='archive')
     return await listing('search_review_threads', (q, page_token), refresh)
 
 
@@ -1461,7 +1484,9 @@ async def verify_current_snapshot(thread_id,message_id,opening=False):
 
 @api.get('/threads/{thread_id}/verified-draft')
 async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_length=256),opening:bool=False):
-    from app import mailboxes
+    from app import mailboxes, stored_mail
+    if opening and stored_mail.enabled():
+        return {'status':'unverified'}
     result=await asyncio.shield(shared_draft_read('verify',(thread_id,message_id,opening),
                                verify_current_snapshot,thread_id,message_id,opening))
     await asyncio.to_thread(mailboxes.recheck)
@@ -1500,6 +1525,8 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
     from app.mail_sync import store as mirror
     from app.quick_reply import first_reply
     from app.customer_profiles import _customer_email
+    from app import stored_mail
+    from_storage = stored_mail.enabled() and not manual_generate
     local=mirror()
     selected_id=getattr(payload,'message_id',None)
     def local_view():
@@ -1509,6 +1536,8 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
     if manual_generate:
         view=await gmail('read_review_thread',thread_id)
     elif from_gmail:
+        if from_storage:
+            raise HTTPException(404,detail='工作台尚未同步这封来信。')
         view=await fill_mirror(local,thread_id,include_state=bool(selected_id))
     def ignored(snapshot):
         return {'status':'no_reply','thread':snapshot,'disposition':snapshot['disposition'],'job_id':None}
@@ -1573,22 +1602,25 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
         raise HTTPException(409,detail='无法核对最新来信，请刷新后再试。')
     first = first_reply(view,payload.reply_language)
     preparing={'status':'preparing','thread':view,'provisional':first,'job_id':None}
+    if from_storage:
+        preparing['stored_only'] = True
     # Bound the lookup so a slow Gmail read cannot hold the composer.
     hint=await asyncio.to_thread(archive().draft_hint,thread_id,turns[-1]['id'])
     if hint and not manual_generate:
         if blocked:=await asyncio.to_thread(current_disposition):
             return blocked
         from app import gmail_quota
-        delay=await asyncio.to_thread(gmail_quota.remaining)
+        delay=0 if from_storage else await asyncio.to_thread(gmail_quota.remaining)
         first.update(hint,**review_quality({'turns':turns, 'body':hint['body']},payload.reply_language))
-        return {'status':'preparing','thread':view,'provisional':first,'job_id':None,
-                'verification_required':True,'verification_retry_after':delay}
+        return {**preparing,'verification_required':True,'verification_retry_after':delay}
     if not manual_generate:
         from app.inbound_drafts import active_job
         running=await asyncio.to_thread(active_job,main.get_operations(),main.get_settings().support_email.lower(),
                                         thread_id,turns[-1]['id'])
         if running and (payload.reply_language=='auto' or payload.reply_language==running['payload']['reply_language']):
             return await asyncio.to_thread(current_disposition) or {**preparing,'job_id':running['id']}
+    if from_storage:
+        return {**preparing,'status':'paused','reason':'waiting_for_saved_draft'}
     lookup=draft_lookup(thread_id,parent,turns[-1]['id'],hint)
     done,_=await asyncio.wait({lookup},timeout=.85)
     from app.away_receipt import receipt
@@ -1714,6 +1746,7 @@ async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=
     from app.mail_sync import store
     from app.reading_routes import decorate
     from app.chinese_reading import enabled as reading_enabled
+    from app import stored_mail
     mirror=store()
     if message_id is not None:
         from app.selected_inbound import select
@@ -1721,15 +1754,27 @@ async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=
         from app.workbench_channels import attributes
         value=await asyncio.to_thread(mirror.get,thread_id,include_state=True,history=True)
         if value is None:
+            if stored_mail.enabled():
+                raise HTTPException(404,detail='工作台尚未同步这封来信。')
             value=await fill_mirror(mirror,thread_id,include_state=True)
+        if stored_mail.enabled():
+            from app.document_reading import ENGINE
+            value={**value,'attachment_readings':await asyncio.to_thread(mirror.message_readings,thread_id,ENGINE)}
         selected=await decorate(mirror,select(with_display_fields(value),mirror.mailbox,thread_id,message_id))
         binding=current.get()
         await asyncio.to_thread(recheck)
         return {**selected,**attributes(selected),'mailbox_id':binding.box['id'] if binding else 'default'}
     value=await asyncio.to_thread(mirror.get,thread_id,history=True,include_state=reading_enabled())
     if not value:
+        if stored_mail.enabled():
+            raise HTTPException(404,detail='工作台尚未同步这封来信。')
         value=await fill_mirror(mirror,thread_id)
     from app.workbench_channels import attributes
+    if stored_mail.enabled():
+        from app import mailboxes
+        from app.document_reading import ENGINE
+        value={**value,'attachment_readings':await asyncio.to_thread(mirror.message_readings,thread_id,ENGINE)}
+        await asyncio.to_thread(mailboxes.recheck)
     decorated=await decorate(mirror,with_display_fields(value))
     return {**decorated,**attributes(value)}
 
@@ -1737,6 +1782,15 @@ async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=
 @api.get('/threads/{thread_id}/customer-history')
 async def customer_history(thread_id: str, page_token: str = Query('',max_length=1024)):
     if len(thread_id)>128:raise HTTPException(422,detail='无效对话。')
+    from app import mailboxes, stored_mail
+    if stored_mail.enabled():
+        from app.customer_history import saved
+        from app.mail_sync import store
+        if page_token and not re.fullmatch(r'[0-9]{1,9}',page_token):
+            raise HTTPException(422,detail='历史分页已更新，请重新展开。')
+        result = await asyncio.to_thread(saved,store(),thread_id,int(page_token or 0))
+        await asyncio.to_thread(mailboxes.recheck)
+        return result
     return await listing('search_customer_threads',(thread_id,page_token),False)
 
 

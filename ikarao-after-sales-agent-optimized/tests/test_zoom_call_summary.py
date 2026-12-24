@@ -8,13 +8,15 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+import uuid
 from unittest.mock import patch
 
+import httpx
 from fastapi import HTTPException
 
 from app import zoom_call_summary as summary
 from app import zoom_personal_media as personal
-from app import zoom_phone_media, zoom_user_history
+from app import llm_providers, zoom_phone_media, zoom_summary_repair, zoom_user_history
 from app.operations import OperationsStore
 
 TRANSCRIPT = [
@@ -214,6 +216,139 @@ class ZoomCallSummary(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(contacts[1]['uncertain'])
         self.assertEqual(contacts[2]['value'], '+1 202-555-0146')
         self.assertFalse(contacts[2]['uncertain'])
+
+    def saved_original(self, row):
+        source = {**self.data, 'member_source': (self.target, row['key'], row, row['recording_id'])}
+        summary.save_source(self.store, source, summary.access_basis(self.store, *source['member_source']))
+        return source
+
+    def set_summary(self, version, status):
+        row = {'kind': 'zoom802_call_summary', 'status': status, 'attempt': 3, 'available_at': 0}
+        if status == 'ready':
+            row['summary'] = {'requests': []}
+        self.store._atomic(version, lambda _: (row, None))
+
+    async def test_retry_one_of_45_preserves_originals_and_other_summaries(self):
+        rows = [{**self.row, 'key': 'zoom_history_'+f'{i:064x}', 'call_id': f'c{i}',
+                 'call_element_id': f'e{i}', 'recording_id': f'r{i}'} for i in range(45)]
+        self.row = rows[0]
+        self.save_history(*rows[1:])
+        targets = []
+        with patch.object(zoom_phone_media, 'get_media', side_effect=AssertionError('repair called Zoom')) as media:
+            for i,row in enumerate(rows):
+                version = summary.summary_key(self.saved_original(row))
+                self.set_summary(version, 'ready' if i < 35 else 'failed')
+                targets.append(version)
+            self.store._atomic('manual-fixture', lambda _: ({'note': 'manual input'}, None))
+            before = dict(self.store._conn.execute('SELECT key, data FROM operations'))
+            plan = zoom_summary_repair.plan_one(self.store, self.target)
+            self.assertEqual((plan['status'], plan['summary_key'], plan['expected_attempt']),
+                             ('eligible', targets[35], 3))
+            args = (self.store, None, self.target, plan['history_key'], plan['summary_key'], 3)
+            results = await asyncio.gather(*(zoom_summary_repair.run_one(*args, plan['operation_id'],
+                                            provider=self.model) for _ in range(2)))
+            self.assertIn('ready', {r['status'] for r in results})
+            self.assertEqual(self.model.calls, 1)
+            after = dict(self.store._conn.execute('SELECT key, data FROM operations'))
+            self.assertEqual(set(after), set(before))
+            self.assertEqual({key for key in before if before[key] != after[key]}, {targets[35]})
+            self.assertEqual(self.store.get(targets[35])['diagnostics'][-1]['mode'], 'repair')
+            next_plan = zoom_summary_repair.plan_one(self.store, self.target)
+            self.assertEqual(next_plan['summary_key'], targets[36])
+            media.assert_not_called()
+
+    async def test_repair_revalidates_current_authorization_and_exact_version(self):
+        source = self.saved_original(self.row)
+        version = summary.summary_key(source)
+        self.set_summary(version, 'failed')
+        with patch.object(zoom_phone_media, 'get_media', side_effect=AssertionError('repair called Zoom')):
+            args = (self.store, None, self.target, self.row['key'])
+            stale = await zoom_summary_repair.run_one(*args, 'incorrect', 3, uuid.uuid4().hex, provider=self.model)
+            self.assertEqual(stale['status'], 'source_changed_or_unavailable')
+            entered, release = asyncio.Event(), asyncio.Event()
+            class Slow:
+                async def generate_with_tools(inner, **kwargs):
+                    entered.set()
+                    await release.wait()
+                    return await self.model.generate_with_tools(**kwargs)
+            task = asyncio.create_task(zoom_summary_repair.run_one(
+                *args, version, 3, uuid.uuid4().hex, provider=Slow()))
+            await entered.wait()
+            self.scopes(personal.AUDIO)
+            release.set()
+            finished = await task
+            self.assertEqual(finished['status'], 'failed')
+            self.assertEqual(finished['diagnostic']['stage'], 'authorize_result')
+            self.assertEqual(finished['diagnostic']['http_status'], 403)
+            self.assertIsNone(self.store.get(version).get('summary'))
+            self.assertEqual(self.store.get(summary.source_version_key(source))['text'], source['text'])
+
+    async def test_failed_repair_is_terminal_and_can_be_replayed_safely(self):
+        source = self.saved_original(self.row)
+        version = summary.summary_key(source)
+        self.set_summary(version, 'failed')
+        called = []
+        class Broken:
+            async def generate_with_tools(_, **kwargs):
+                called.append(True)
+                llm_providers._record_http_status(200)
+                return SimpleNamespace(raw_text='BODY-MUST-NOT-LOG not JSON')
+        args = (self.store, None, self.target, self.row['key'], version, 3)
+        operation = uuid.uuid4().hex
+        with self.assertLogs('app.zoom_call_summary', level='INFO') as logs:
+            first = await zoom_summary_repair.run_one(*args, operation, provider=Broken())
+        replay = await zoom_summary_repair.run_one(*args, operation, provider=Broken())
+        stale_attempt = await zoom_summary_repair.run_one(*args, uuid.uuid4().hex, provider=Broken())
+        self.assertEqual(first, replay)
+        self.assertEqual(stale_attempt['status'], 'not_claimed')
+        self.assertFalse(await summary.generate(self.store, None, source, Broken()))
+        self.assertEqual(called, [True])
+        self.assertEqual(first['status'], 'failed')
+        self.assertEqual(first['diagnostic']['stage'], 'output_validate')
+        self.assertEqual(first['diagnostic']['reason'], 'invalid_json')
+        self.assertEqual(first['diagnostic']['http_status'], 200)
+        self.assertNotIn('BODY-MUST-NOT-LOG', str(logs.output))
+        self.assertNotIn('BODY-MUST-NOT-LOG', json.dumps(self.store.get(version)))
+
+    async def test_diagnostics_separate_transport_http_envelope_and_evidence(self):
+        malformed = deepcopy(SECTIONS)
+        malformed['checks'][0]['quote'] = 'MUST-NOT-LOG fake quote'
+        scenarios = [
+            (None, TimeoutError('MUST-NOT-LOG'), 'model_request', 'timeout'),
+            (None, httpx.ConnectError('MUST-NOT-LOG'), 'model_request', 'transport'),
+            (429, RuntimeError('MUST-NOT-LOG'), 'model_request', 'provider_http'),
+            (200, llm_providers.LLMResponseError('MUST-NOT-LOG'), 'model_response', 'provider_envelope'),
+            (200, json.dumps(malformed), 'output_validate', 'evidence_mismatch'),
+        ]
+        for i, (status, outcome, stage, reason) in enumerate(scenarios):
+            with self.subTest(reason=reason):
+                class Broken:
+                    async def generate_with_tools(_, **kwargs):
+                        if status is not None:
+                            llm_providers._record_http_status(status)
+                        if isinstance(outcome, Exception):
+                            raise outcome
+                        return SimpleNamespace(raw_text=outcome)
+                source = self.download()
+                source['text'] += f'\nCase {i}'
+                with self.assertLogs('app.zoom_call_summary', level='INFO') as logs:
+                    self.assertFalse(await summary.generate(self.store, None, source, Broken()))
+                diagnostic = self.store.get(summary.summary_key(source))['diagnostics'][-1]
+                self.assertEqual((diagnostic['stage'], diagnostic['reason'], diagnostic.get('http_status')),
+                                 (stage, reason, status))
+                self.assertNotIn('MUST-NOT-LOG', str(logs.output))
+
+    async def test_http_status_observation_uses_transport_not_response_text(self):
+        async_client = httpx.AsyncClient
+        transport = httpx.MockTransport(lambda _: httpx.Response(503, text='MUST-NOT-LOG'))
+        with patch.object(httpx, 'AsyncClient', side_effect=lambda **kwargs:
+                          async_client(transport=transport, **kwargs)):
+            with llm_providers.capture_http_statuses() as observed:
+                with self.assertRaises(RuntimeError):
+                    await llm_providers._post_json('https://fixture.invalid', {}, {})
+            self.assertEqual(observed, [503])
+            with llm_providers.capture_http_statuses() as new_observation:
+                self.assertEqual(new_observation, [])
 
     def test_only_documented_unit_shapes_yield_audio_position(self):
         text, cues = zoom_phone_media.transcript_lines({'segments': [

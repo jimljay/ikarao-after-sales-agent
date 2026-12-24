@@ -123,7 +123,7 @@ def remember_channels(db, key, response):
     return response
 
 
-def lookup(store, view, email, require_archived=None):
+def lookup(store, view, email, require_archived=None, *, stored_only=False, archived_worker=False):
     raw = os.getenv('METABASE_SHIPMENT_CONFIG')
     if not raw:
         return result('unconfigured')
@@ -143,7 +143,9 @@ def lookup(store, view, email, require_archived=None):
     key = lookup_service_auth.cache_identity(os.getenv('METABASE_API_KEY'), 'METABASE')
     if not key:
         return result('unconfigured','missing_service_authorization')
-    return scoped_lookup(store,view,email,cfg,key,'metabase-210-channel-v2',fetch,result, require_archived=require_archived, project_result=remember_channels)
+    return scoped_lookup(store,view,email,cfg,key,'metabase-210-channel-v2',fetch,result,
+                         require_archived=require_archived,project_result=remember_channels,
+                         stored_only=stored_only,archived_worker=archived_worker)
 
 
 def supplement(profile, inquiry, thread_id, shipment):

@@ -556,7 +556,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 </section>
 <div id="social-view" data-pane="list" hidden>
 <section class="social-list"><div class="social-head"><h2 id="social-title">社交私信</h2><button class="button subtle" id="social-refresh">刷新</button></div><p class="social-note" role="status" id="social-status"></p><div class="social-scroll" id="social-rows"></div><button class="button subtle hidden" id="social-more">加载更多</button></section>
-<section class="social-thread"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="list">返回列表</button><h2>客户对话</h2><button class="button subtle social-mobile" data-social-pane="draft">回复草稿</button></div><p class="social-note" id="social-recipient"></p><div class="social-scroll" id="social-messages"></div></section>
+<section class="social-thread"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="list">返回列表</button><h2>客户对话</h2><button class="button subtle social-mobile" data-social-pane="draft">回复草稿</button></div><p class="social-note" id="social-recipient"></p><details class="social-note hidden" id="social-reading"><summary>中文来意与摘要</summary><div id="social-reading-body"></div></details><div class="social-scroll" id="social-messages"></div></section>
 <section class="social-draft"><div class="social-head"><button type="button" class="button subtle social-mobile" data-social-pane="thread">返回对话</button><h2>回复草稿</h2></div><p class="social-note" id="social-sender"></p><textarea id="social-editor" maxlength="2000" aria-label="私信回复正文" placeholder="选择会话后编辑回复" disabled></textarea><div class="social-footer"><small role="status" id="social-draft-state"></small><button id="social-reread" class="button subtle" hidden>查看最新会话</button><button class="button primary" id="social-send" disabled>发送</button></div></section></div>
 <div id="view-loading-bar" class="hidden" role="status" aria-live="polite"><span class="gray-spinner" aria-hidden="true"></span><span id="view-loading-text">正在加载…</span></div>
 <section class="board" id="board"><aside class="list"><div class="list-top"><div class="list-title hidden"><span id="list-title">待审核草稿</span> <span class="count" id="draft-count">0</span></div><label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" placeholder="搜索邮件…" aria-label="搜索草稿"></label><div class="mail-order"><select class="hidden" id="mail-source-filter" aria-label="邮箱来源"><option value="all">全部邮箱</option></select><select class="hidden" id="mail-channel" aria-label="来信渠道"><option value="all">全部渠道</option><option value="official">官网邮箱</option></select><button type="button" id="mail-sort" title="切换为最早在前">最新在前 ↓</button></div><div class="filters"><button class="filter active" data-filter="all">全部</button><button class="filter" data-filter="ready">有草稿</button><button class="filter" data-filter="attention">待起草</button><button type="button" id="priority-sort" class="hidden" role="switch" aria-checked="false"><span aria-hidden="true"></span>紧急优先</button></div><div class="filters hidden" id="history-filters" aria-label="历史邮件范围"><button class="filter active" data-archive="all">全部</button><button class="filter" data-archive="no_reply">不回复</button><button class="filter" data-archive="notice">系统通知</button></div></div><div id="history-export-bar" class="history-export-bar hidden">
@@ -1178,6 +1178,9 @@ function paintThreadMessages(view){
     summary.open=!target&&tier.mode!=='with_summary';originals.open=!summary.open;
     panel.append(summary,originals);
   }
+  if(tier?.status==='missing'||tier?.status==='pending'){
+    const note=document.createElement('p');note.className='muted';note.textContent='往来摘要尚未预备，可查看原文。';panel.prepend(note);
+  }
   if(warning){const note=document.createElement('p');note.className='muted';note.setAttribute('role','status');note.textContent=warning;panel.prepend(note)}
   if(!notice)addCustomerHistory(view);document.querySelectorAll('[data-file]').forEach(b=>b.onclick=()=>openAttachment(view.thread_id||selected?.thread_id,b.dataset.message,Number(b.dataset.file),b));}
 let manualRewriteLanguage=null,mailToolsStart=null,personalMode=false;
@@ -1450,7 +1453,7 @@ async function openRow(id,rowHint=null,afterMissing=false){
       detailCache.set('saved-snapshot:'+id,snapshot);
       $('drafting-indicator').classList.add('hidden');
       $('verify-draft').onclick=verifySnapshot;
-      await verifySnapshot(true);return;
+      if(!prepared.stored_only)await verifySnapshot(true);return;
     }
     const provisional=matchingSaved&&prepared.provisional?.source!=='last_saved'
       ? {...prepared.provisional,body:draftText(cached),source:'last_saved',reply_language:cached.reply_language,language_mismatch:cached.language_mismatch===true} : prepared.provisional;
@@ -1473,6 +1476,10 @@ async function openRow(id,rowHint=null,afterMissing=false){
     if(!isCurrent())return;
     const result=job?.result?.results?.[0],made=job?.result?.results?.find(r=>['draft_created','draft_available'].includes(r.action));
     if(!made)throw Error(result?.reason||'暂未生成新的回复');
+    if(prepared.stored_only){
+      if(!selected?.localEdited)return openRow(id,row);
+      return;
+    }
     const view=await api('/review/drafts/'+encodeURIComponent(made.draft_id),'GET',undefined,target.originalBox);
     if(!isCurrent()||target.conflict)return;
     if(target.message_id&&latestMessageId(view)!==target.message_id)throw Error('来信已更新，请重新打开核对');
@@ -2371,7 +2378,7 @@ async function confirmGenerate(){
           throw Error(row?.message||row?.reason||job?.error?.message||'暂未取得草稿，请稍后重新打开来信核对。');
         if(row.thread_id!==threadId||row.message_id!==messageId)throw Error('草稿与所选来信不一致，请重新打开核对。');
         reused=row.action==='draft_available';
-        draft=await api('/review/drafts/'+encodeURIComponent(row.draft_id),'GET',undefined,box);
+        draft=await api('/review/drafts/'+encodeURIComponent(row.draft_id)+'?verify=true','GET',undefined,box);
       }
       if(!isCurrent())return;
       if(draft?.thread_id!==threadId||latestMessageId(draft)!==messageId||draft.stale)
@@ -2728,7 +2735,7 @@ $('identity-form').onsubmit=async event=>{
 $('password-exit').onclick=()=>{$('password-dialog').close();$('profile-dialog').close()};
 $('account-form-exit').onclick=()=>{$('account-form-dialog').close();$('accounts-dialog').close();$('settings-dialog').close()};
 $('profile-close').onclick=()=>$('profile-dialog').close();$('customer-close').onclick=()=>$('customer-dialog').close();
-function addCustomerHistory(view){if(demo||!view.thread_id)return;const node=document.createElement('details');node.className='customer-history';node.innerHTML='<summary>该客户历史往来 · 包含更早邮件</summary><div class="customer-history-list">展开后查询同一邮箱的全部往来。</div>';let started=false;node.ontoggle=async()=>{if(!node.open||started)return;started=true;const list=node.querySelector('.customer-history-list');list.textContent='正在查询历史往来…';let token='',historyRows=[],seen=new Set();try{do{const result=await api('/review/threads/'+encodeURIComponent(view.thread_id)+'/customer-history?page_token='+encodeURIComponent(token));if(!node.isConnected)return;historyRows.push(...result.threads);const unique=[...new Map(historyRows.map(r=>[r.thread_id,r])).values()];list.innerHTML=unique.map(r=>'<button class="customer-row" data-customer-thread="'+esc(r.thread_id)+'">'+esc(r.subject||'（无主题）')+'<br><span class="muted">'+esc(r.date||'')+(r.current_thread?' · 当前线程':'')+'</span></button>').join('')||'<p>暂无其他往来；也可在当前邮件的“之前的对话”查看原线程。</p>';if(result.gmail_unavailable)list.innerHTML+='<p class="muted">Gmail 暂时不可用，先显示已归档的往来。</p>';list.querySelectorAll('[data-customer-thread]').forEach(b=>b.onclick=()=>{const target=unique.find(r=>r.thread_id===b.dataset.customerThread);return target?.reply_state==='pending'?openRow(target.thread_id,target):openCustomerThread(b.dataset.customerThread)});token=result.next_page_token||'';if(token&&seen.has(token))throw Error('历史分页未前进');seen.add(token);}while(token&&node.open);if(token)started=false}catch(e){list.textContent='历史查询失败：'+e.message;started=false}};$('thread-messages').appendChild(node);}
+function addCustomerHistory(view){if(demo||!view.thread_id)return;const node=document.createElement('details');node.className='customer-history';node.innerHTML='<summary>该客户历史往来</summary><div class="customer-history-list">展开后查看工作台已保存的往来。</div>';let started=false;node.ontoggle=async()=>{if(!node.open||started)return;started=true;const list=node.querySelector('.customer-history-list');list.textContent='正在查询历史往来…';let token='',historyRows=[],seen=new Set();try{do{const result=await api('/review/threads/'+encodeURIComponent(view.thread_id)+'/customer-history?page_token='+encodeURIComponent(token));if(!node.isConnected)return;historyRows.push(...result.threads);const unique=[...new Map(historyRows.map(r=>[r.thread_id,r])).values()];list.innerHTML=unique.map(r=>'<button class="customer-row" data-customer-thread="'+esc(r.thread_id)+'">'+esc(r.subject||'（无主题）')+'<br><span class="muted">'+esc(r.date||'')+(r.current_thread?' · 当前线程':'')+'</span></button>').join('')||'<p>暂无其他往来；也可在当前邮件的“之前的对话”查看原线程。</p>';if(result.gmail_unavailable)list.innerHTML+='<p class="muted">Gmail 暂时不可用，先显示已归档的往来。</p>';list.querySelectorAll('[data-customer-thread]').forEach(b=>b.onclick=()=>{const target=unique.find(r=>r.thread_id===b.dataset.customerThread);return target?.reply_state==='pending'?openRow(target.thread_id,target):openCustomerThread(b.dataset.customerThread)});token=result.next_page_token||'';if(token&&seen.has(token))throw Error('历史分页未前进');seen.add(token);}while(token&&node.open);if(token)started=false}catch(e){list.textContent='历史查询失败：'+e.message;started=false}};$('thread-messages').appendChild(node);}
 async function openCustomerThread(thread){$('customer-title').textContent='客户历史往来';$('customer-content').textContent='正在读取完整对话…';$('customer-dialog').showModal();try{const value=await api('/review/threads/'+encodeURIComponent(thread));$('customer-title').textContent=value.subject||'客户历史往来';$('customer-content').innerHTML=(value.turns||[]).map(t=>'<article class="message"><strong>'+esc(t.sender||t.from||'')+'</strong><p class="muted">'+esc(t.date||'')+'</p><pre class="file-text">'+esc(t.display_body??t.body??'')+'</pre>'+(t.attachments||[]).map((a,i)=>'<button class="button" data-old-file="'+i+'" data-old-message="'+esc(t.id)+'">▧ '+esc(a.filename)+'</button>').join('')+'</article>').join('');document.querySelectorAll('[data-old-file]').forEach(b=>b.onclick=()=>openAttachment(thread,b.dataset.oldMessage,Number(b.dataset.oldFile),b))}catch(e){$('customer-content').textContent=e.message}}
 function showPdfPage(){if(!pdfPreview)return;const p=pdfPreview;$('attachment-image').src=mailboxUrl(p.base+'/preview?page='+p.page);$('attachment-image').classList.remove('hidden');$('attachment-page').textContent=(p.page+1)+' / '+p.pages;$('attachment-prev').disabled=p.page===0;$('attachment-next').disabled=p.page>=p.pages-1;}
 $('attachment-prev').onclick=()=>{if(pdfPreview&&pdfPreview.page>0){--pdfPreview.page;showPdfPage()}};$('attachment-next').onclick=()=>{if(pdfPreview&&pdfPreview.page<pdfPreview.pages-1){++pdfPreview.page;showPdfPage()}};
@@ -2868,6 +2875,7 @@ function clearSocialThread(){
   stopIgMedia();
   ++socialThreadVersion;socialSeen='';socialCurrent='';socialThread=null;socialMessages=[];socialCanPage=false;
   $('social-editor').value='';$('social-sender').textContent='';$('social-recipient').textContent='';
+  $('social-reading').open=false;$('social-reading').classList.add('hidden');$('social-reading-body').replaceChildren();
   $('social-messages').replaceChildren();updateSocialControls();
 }
 function socialContactLabel(thread){
@@ -2879,11 +2887,9 @@ function socialContactLabel(thread){
   return thread.peer_username_verified===true&&username?'@'+username:'IG 用户';
 }
 function paintSocialRows(){
-  $('social-rows').innerHTML=socialRows.map(t=>'<button class="social-row '+(t.id===socialThread?.id?'active':'')+'" data-social-id="'+esc(t.id)+'"><time>'+esc(socialClock(t.last_timestamp_ms))+'</time><strong>'+esc(socialContactLabel(t))+'</strong><span class="excerpt">'+esc(t.last_message||'消息记录')+'</span><small>'+socialNames[t.channel]+'</small></button>').join('');
+  $('social-rows').innerHTML=socialRows.map(t=>'<button class="social-row '+(t.id===socialThread?.id?'active':'')+'" data-social-id="'+esc(t.id)+'"><time>'+esc(socialClock(t.last_timestamp_ms))+'</time><strong>'+esc(socialContactLabel(t))+'</strong><span class="excerpt">'+esc(t.last_message||'消息记录')+'</span><small>'+socialNames[t.channel]+(t.intent_label?' · '+esc(t.intent_label):'')+'</small></button>').join('');
 }
-let igMediaObserver=null, igMediaQueue=Promise.resolve();
 function stopIgMedia(){
-  igMediaObserver?.disconnect();igMediaObserver=null;
   if($('ig-media-dialog').open)$('ig-media-dialog').close();
   $('ig-media-body').replaceChildren();
 }
@@ -2893,7 +2899,7 @@ function igMediaMarkup(m,thread){
   if(thread.channel!=='instagram')return '';
   if(m.limited_media)return '<div class="ig-limited"><small>限时内容，请前往 Instagram 手机端查看</small>'+
     '<a href="https://www.instagram.com/direct/inbox/" target="_blank" rel="noopener noreferrer">打开 Instagram 收件箱</a><small>联系人：'+esc(socialContactLabel(thread))+'</small></div>';
-  return /^[a-f0-9]{64}$/.test(m.media_ref||'')?'<div class="ig-media-card" data-media-ref="'+m.media_ref+'">正在读取附件预览…</div>':'';
+  return /^[a-f0-9]{64}$/.test(m.media_ref||'')?'<div class="ig-media-card" data-media-ref="'+m.media_ref+'"><button type="button" class="button subtle" data-ig-preview>预览附件</button></div>':'';
 }
 async function loadIgMediaCard(card,thread,version){
   const live=()=>card.isConnected&&socialLive(version)&&socialThread?.id===thread.id&&!$('social-view').hidden;
@@ -2936,18 +2942,24 @@ async function loadIgMediaCard(card,thread,version){
     card.replaceChildren('暂时无法取得附件预览。',retry);
   }
 }
-function observeIgMedia(node){
-  igMediaObserver?.disconnect();igMediaObserver=null;
-  const cards=node.querySelectorAll('.ig-media-card');
-  if(!cards.length)return;
+function bindIgMedia(node){
   const thread=socialThread,version=socialThreadVersion;
-  igMediaObserver=new IntersectionObserver((entries,observer)=>{
-    for(const entry of entries)if(entry.isIntersecting){
-      observer.unobserve(entry.target);
-      igMediaQueue=igMediaQueue.then(()=>loadIgMediaCard(entry.target,thread,version)).catch(()=>{});
-    }
-  },{root:node});
-  cards.forEach(card=>igMediaObserver.observe(card));
+  for(const card of node.querySelectorAll('.ig-media-card')){
+    const button=card.querySelector('[data-ig-preview]');
+    button.onclick=()=>{card.textContent='正在读取附件预览…';void loadIgMediaCard(card,thread,version)};
+  }
+}
+function paintSocialReading(reading){
+  const panel=$('social-reading'),body=$('social-reading-body');
+  panel.classList.remove('hidden');
+  const status=reading?.status||'pending';
+  if(status!=='ready'){
+    body.textContent={pending:'后台正在整理，原文可以照常查阅。',empty:'可用文字暂未识别出明确来意。',blocked:'当前渠道授权需要重新核验，摘要暂不可用。'}[status]||'摘要暂不可用。';
+    return;
+  }
+  const summary=reading.summary||{};
+  const lines=[reading.intent_label,summary.request,...(Array.isArray(summary.facts)?summary.facts:[]),summary.deadline].filter(Boolean);
+  body.replaceChildren(...lines.map(line=>{const p=document.createElement('p');p.textContent=line;return p}));
 }
 function paintSocialMessages(){
   const node=$('social-messages');
@@ -2957,7 +2969,7 @@ function paintSocialMessages(){
       (m.text?'<p>'+esc(m.text)+'</p>':'')+(m.limited_media?'':m.content_label?'<small>'+esc(m.content_label)+'</small>':types.length?'<small>附件 · '+esc(types.join('、'))+'</small>':!m.text?'<small>此条记录没有可显示的正文</small>':'')+igMediaMarkup(m,socialThread)+'</article>';
   }).join('');
   if(!socialMessages.length)node.textContent='此会话暂无已收录的消息';
-  observeIgMedia(node);
+  bindIgMedia(node);
   if(socialCanPage)$('social-earlier').onclick=loadEarlierSocial;
 }
 async function loadEarlierSocial(){
@@ -2984,7 +2996,7 @@ async function openSocialThread(row,mobile=true,reviewDraft=false){
     socialThread=v.thread;socialMessages=v.messages;socialCanPage=v.has_more===true;
     $('social-recipient').textContent=socialContactLabel(socialThread)+' · '+socialNames[row.channel];
     $('social-sender').textContent='回复渠道 · '+socialNames[row.channel]+'　收件人 · '+socialContactLabel(socialThread);
-    paintSocialRows();paintSocialMessages();$('social-messages').scrollTop=$('social-messages').scrollHeight;
+    paintSocialReading(v.reading);paintSocialRows();paintSocialMessages();$('social-messages').scrollTop=$('social-messages').scrollHeight;
     const draft=socialReadDraft(row);
     socialCurrent=v.view_version||'';
     socialSeen=draft.text?(draft.view_version||''):socialCurrent;
@@ -3054,7 +3066,7 @@ async function refreshFacebookPending(){
     }
     const data=await socialApi(socialPath(t.id)+'?limit=100&offset=0');
     if(!active()||data.thread?.id!==t.id||data.thread.channel!=='facebook'||data.thread.peer_id!==t.peer_id||!Array.isArray(data.messages))return;
-    socialCurrent=data.view_version||'';updateSocialControls();
+    paintSocialReading(data.reading);socialCurrent=data.view_version||'';updateSocialControls();
     const newest=data.messages;
     const overlap=newest.length?socialMessages.findIndex(m=>m.id===newest[0].id):-1;
     const older=data.has_more&&overlap>0?socialMessages.slice(0,overlap):[];
@@ -3068,6 +3080,20 @@ async function refreshFacebookPending(){
   }catch{/* Keep the displayed conversation and draft available until the next poll. */}
   finally{facebookRefreshing=false}
 }
+let socialReadingRefreshing=false;
+async function refreshInstagramReading(){
+  const thread=socialThread,version=socialThreadVersion;
+  if(socialReadingRefreshing||thread?.channel!=='instagram'||!socialLive(version)||document.hidden||demo)return;
+  socialReadingRefreshing=true;
+  try{
+    const data=await socialApi(socialPath(thread.id)+'?limit=1');
+    if(socialLive(version)&&data.thread?.id===thread.id&&data.thread.channel===thread.channel&&data.thread.peer_id===thread.peer_id){
+      paintSocialReading(data.reading);
+    }
+  }catch{/* Keep the visible local conversation and retry on the next refresh. */}
+  finally{socialReadingRefreshing=false}
+}
+setInterval(refreshInstagramReading,20000);
 let facebookWatching=false;
 async function watchFacebookInbox(){
   const owner=status.user?.id;
@@ -3156,7 +3182,7 @@ async function readChineseMessage({box, thread, id, mode, actor, retry, active, 
   };
   try {
     let data=await request('GET');
-    if(data.status==='missing'||(data.status==='failed'&&retry))data=await request('POST');
+    if(!data.precomputed_only&&(data.status==='missing'||(data.status==='failed'&&retry)))data=await request('POST');
     let interval=1000;
     while(data.status==='pending'){
       pending=true;
@@ -3238,9 +3264,9 @@ function bindChineseReadings(panel, view, detail, turns, box) {
       contents.className='';
       if (!result || state.job) {contents.textContent = mode === 'summary'?'正在读取本封摘要…':'正在读取全文翻译…';return}
       if (result.status !== 'ready') {
-        const names={failed:'暂时无法读取。', pending:'仍在准备中。', empty:'没有可用内容。', unavailable:'当前服务不可用。',changed:'原文版本已变化，请重新打开来信。'};
+        const names={missing:'摘要尚未预备，可先查看原文。', failed:'暂时无法读取。', pending:'仍在准备中。', empty:'没有可用内容。', unavailable:'当前服务不可用。',changed:'原文版本已变化，请重新打开来信。'};
         contents.textContent=(mode==='summary'?'本封摘要：':'本封翻译：')+(names[result.status] || names.failed);
-        if (['pending','failed','unavailable'].includes(result.status)) {
+        if (['pending','failed','unavailable','missing'].includes(result.status)) {
           const retryButton=document.createElement('button');
           retryButton.type='button';retryButton.className='cn-retry';
           retryButton.textContent=result.status==='pending'?'查看进度':'重试';

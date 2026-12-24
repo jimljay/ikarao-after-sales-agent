@@ -179,7 +179,7 @@ def fetch_authorized(cfg,serial,secret,transport,*,detect_expiry=False,deadline=
     except (KeyError,TypeError,AttributeError,ValueError,RecursionError):return result('error','unexpected_response')
 
 
-def confirmed(store, view, email, *, require_archived=False):
+def confirmed(store, view, email, *, require_archived=False, stored_only=False):
     """Re-read scoped stored evidence on completion, including concurrent manual changes."""
     from app.customer_history import identity
     from app.customer_inquiry import product_summary, read
@@ -202,7 +202,7 @@ def confirmed(store, view, email, *, require_archived=False):
     if not latest or not request_turns or request_turns[-1].get('id')!=latest:return '', '', 'changed'
     rows=archive.message_readings(tid,ENGINE)
     current={**current,'attachment_readings':rows or view.get('attachment_readings',[])}
-    if mid!=latest and any(
+    if not stored_only and mid!=latest and any(
             row.get('message_id')==latest and any(f.get('field')=='serial_number' for f in
                 (row.get('image_evidence') or {}).get('candidates',[])) for row in rows):
         # A late OCR completion may precede the first profile GET. Use the current mirror only.
@@ -242,7 +242,7 @@ def claim(store, key):
         return owner,None
 
 
-def lookup(store,view,email,require_archived=None):
+def lookup(store,view,email,require_archived=None, *, stored_only=False, archived_worker=False):
     try:cfg=configuration()
     except (KeyError,TypeError,ValueError):return result('unconfigured','invalid_configuration')
     if not cfg:return result('unconfigured')
@@ -253,24 +253,37 @@ def lookup(store,view,email,require_archived=None):
         authorization=lookup_service_auth.cache_identity(authorization,'COMPANY_SN_PRODUCTION')
     if not authorization:return result('unconfigured','missing_service_authorization')
     return scoped_lookup(store,view,email,cfg,authorization,'activation-only-scoped-v4',provider,result,
-                         require_archived=require_archived)
+                         require_archived=require_archived,stored_only=stored_only,archived_worker=archived_worker)
 
 
-def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result,require_archived=None, *, project_result=None):
+def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result,require_archived=None, *,
+                  project_result=None,stored_only=False,archived_worker=False):
     """Cache a narrow projection only for the current authorized device and message."""
     from app.mail_sync import store as mail_store
     bound=mailboxes.current.get()
-    if not bound or not bound.actor_id or bound.box['email'].casefold()!=store.mailbox or bound.box['id'] not in cfg['mailbox_ids']:
+    if (not bound or bound.box['email'].casefold()!=store.mailbox or bound.box['id'] not in cfg['mailbox_ids']
+            or (not bound.actor_id and not (archived_worker and require_archived is True))):
         return status_result('unavailable','mailbox_not_enabled')
     mailboxes.recheck()
     try:
         if require_archived is None:
-            require_archived=mail_store().get(view['thread_id']) is not None
-        mid,serial,reason=confirmed(store,view,email,require_archived=require_archived)
+            require_archived=stored_only or mail_store().get(view['thread_id']) is not None
+        confirmation_options={'require_archived':require_archived}
+        if stored_only:
+            confirmation_options['stored_only']=True
+        mid,serial,reason=confirmed(store,view,email,**confirmation_options)
         if reason:return status_result('conflict' if reason=='serial_conflict' else 'unavailable',reason)
         credential_scope=hashlib.sha256(authorization.encode()).hexdigest()
         key=hashlib.sha256(json.dumps([namespace,credential_scope,cfg,bound.box['id'],store.mailbox,view['thread_id'],email,mid,serial],sort_keys=True).encode()).hexdigest()
-        owner,value=claim(store,key)
+        if stored_only:
+            with store.db() as db:
+                exists=db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='company_serial_cache'").fetchone()
+                row=db.execute('SELECT payload FROM company_serial_cache WHERE key=?',(key,)).fetchone() if exists else None
+            if not row or not row[0]:
+                return status_result('pending','not_saved')
+            owner,value='',json.loads(row[0])
+        else:
+            owner,value=claim(store,key)
         if not owner and value.get('status')=='pending':
             return status_result('pending',value.get('reason',''))
         if owner:
@@ -297,9 +310,9 @@ def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_r
                                   (expires,json.dumps(value),key,owner))
                 if not change.rowcount:return status_result('pending','superseded')
         mailboxes.recheck()
-        if confirmed(store,view,email,require_archived=require_archived)!=(mid,serial,''):
+        if confirmed(store,view,email,**confirmation_options)!=(mid,serial,''):
             if owner:
-                # The update released our token. Never remove a newer claim for this key.
+                # Never remove a newer claim for this key.
                 with store.db() as db:
                     db.execute("DELETE FROM company_serial_cache WHERE key=? AND token='' AND until=?",(key,expires))
             return status_result('unavailable','changed')

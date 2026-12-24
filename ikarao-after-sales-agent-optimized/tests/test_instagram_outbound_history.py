@@ -35,7 +35,7 @@ class OutboundHistory(unittest.TestCase):
 
     def ids(self,limit=100,offset=0):
         thread=self.store.get('social-thread:'+self.tid)
-        return [r['id'] for r in hist.display_page(self.store,thread,limit,offset,None)]
+        return [r['id'] for r in hist.display_page(self.store,thread,limit,offset)]
 
     def message_key(self,mid):
         return 'social-message:'+si.digest(self.tid,mid)
@@ -101,7 +101,7 @@ class OutboundHistory(unittest.TestCase):
         self.store._atomic(key,lambda _:(stale,None))
         self.assertEqual(self.store.get(key)['text'],'same')
         thread=self.store.get('social-thread:'+self.tid)
-        page=hist.display_page(self.store,thread,100,0,None)
+        page=hist.display_page(self.store,thread,100,0)
         self.assertCountEqual([row['id'] for row in page],[source,target])
         for row in page:
             self.assertIs(row['withdrawn'],True)
@@ -198,13 +198,13 @@ class OutboundHistory(unittest.TestCase):
         self.withdraw('e1')
         self.assertIs(self.store.get(self.message_key('e1'))['withdrawn'],True)
         thread=self.store.get('social-thread:'+self.tid)
-        page=hist.display_page(self.store,thread,100,0,None)
+        page=hist.display_page(self.store,thread,100,0)
         receipts=[row for row in page if row['id'] in ('r1','r2')]
         self.assertCountEqual([row['id'] for row in receipts],['r1','r2'])
         self.assertCountEqual([(row.get('withdrawn',False),row['text']) for row in receipts],
                               [(True,'[消息已撤回]'),(False,'same')])
         # The same withdrawal cannot consume a second mask on another page.
-        paged=[row for i in range(len(page)) for row in hist.display_page(self.store,thread,1,i,None)]
+        paged=[row for i in range(len(page)) for row in hist.display_page(self.store,thread,1,i)]
         self.assertEqual(paged,page)
         for mid,original in intact.items():
             self.assertEqual(original['text'],'same')
@@ -222,7 +222,7 @@ class OutboundHistory(unittest.TestCase):
         self.assertIs(self.store.get(self.message_key('echo'))['withdrawn'],True)
         self.assertEqual(self.store.get(self.message_key('receipt')),original)
         thread=self.store.get('social-thread:'+self.tid)
-        page={row['id']:row for row in hist.display_page(self.store,thread,100,0,None)}
+        page={row['id']:row for row in hist.display_page(self.store,thread,100,0)}
         self.assertEqual(page['receipt']['text'],'same')
         self.assertFalse(page['receipt'].get('withdrawn'))
 
@@ -233,7 +233,7 @@ class OutboundHistory(unittest.TestCase):
         self.withdraw('e1')
         self.withdraw('r1')
         thread=self.store.get('social-thread:'+self.tid)
-        page={row['id']:row for row in hist.display_page(self.store,thread,100,0,None)}
+        page={row['id']:row for row in hist.display_page(self.store,thread,100,0)}
         for mid in ('e1','r1'):
             self.assertIs(page[mid]['withdrawn'],True)
         self.assertFalse(page['r2'].get('withdrawn'))

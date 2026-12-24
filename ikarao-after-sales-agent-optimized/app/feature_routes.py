@@ -516,11 +516,16 @@ def compose_options(payload,request,previous):
     return s,{'footer':footer,'pixel':pixel_url,'uploads':[{**r,'path':str(s.folder/r['id'])} for r in rows]}
 
 
-async def customer_view(thread_id,*,include_readings=True):
+async def customer_view(thread_id,*,include_readings=True,stored_only=False):
     from app.mail_sync import store as mail_store
     from app.customer_history import identity
     mirror=mail_store()
-    view=await asyncio.to_thread(mirror.get,thread_id) or await review.fill_mirror(mirror,thread_id)
+    view=await asyncio.to_thread(mirror.get,thread_id)
+    if view is None:
+        if stored_only:
+            raise HTTPException(404,detail='工作台尚未同步这封来信。')
+        view=await review.fill_mirror(mirror,thread_id)
+
     from app.email_parser import thread_notice
     if thread_notice(view):
         raise HTTPException(409,detail='该邮件是平台自动通知，无客户咨询资料。')
@@ -529,11 +534,15 @@ async def customer_view(thread_id,*,include_readings=True):
     if not include_readings:
         return view,email
     # Repair the selected sender's image readings, using a bound part ID only on a local miss.
-    from app.document_reading import profile_readings
+    from app.document_reading import ENGINE, profile_readings
     from app.customer_profiles import scoped_view
-    archive=mail_store()
-    turns=scoped_view(view,email,archive.mailbox).get('turns',[])
-    readings,pending=await profile_readings(archive,view,turns[-1] if turns else {})
+    archive=mirror
+    if stored_only:
+        readings=await asyncio.to_thread(archive.message_readings,thread_id,ENGINE)
+        pending=False
+    else:
+        turns=scoped_view(view,email,archive.mailbox).get('turns',[])
+        readings,pending=await profile_readings(archive,view,turns[-1] if turns else {})
     if pending:view={**view,'sn_reading_pending':True}
     if readings:
         view={**view,'attachment_readings':readings}
@@ -557,14 +566,17 @@ class CustomerEdit(BaseModel):
 
 @router.get('/threads/{thread_id}/customer-profile')
 async def customer(thread_id:str):
+    from app import stored_mail
     from app.mail_sync import store as mail_store
-    view,email=await customer_view(thread_id)
+    stored_only=stored_mail.enabled()
+    view,email=await customer_view(thread_id,stored_only=stored_only)
     from app.customer_profiles import ingest,ingest_enriched,scoped_view
     from app.sn_device import attachment_facts
-    if view.get('attachment_readings'):
-        await asyncio.to_thread(ingest_enriched,scoped_view(view,email,store().mailbox),store())
-    else:
-        await asyncio.to_thread(ingest,view,None,store())
+    if not stored_only:
+        if view.get('attachment_readings'):
+            await asyncio.to_thread(ingest_enriched,scoped_view(view,email,store().mailbox),store())
+        else:
+            await asyncio.to_thread(ingest,view,None,store())
     # All saved information is already in the profile. Historical backfill runs
     # once over the local mirror, never a full scan/download for every selection.
     scoped=scoped_view(view,email,store().mailbox)
@@ -573,10 +585,18 @@ async def customer(thread_id:str):
         candidates.extend(attachment_facts(scoped,turn.get('id'),include_uncertain=True))
     unique={(c['message_id'],c['field'],c['value'],c.get('purchase_order','')):c for c in candidates}
     from app.customer_erp import current
-    erp=await current(view)
-    from app.customer_inquiry import product_summary
+    erp=await current(view,stored_only=True) if stored_only else await current(view)
+    from app.customer_inquiry import product_summary, read
     from app.inquiry_resolution import resolve
-    inquiry=await resolve(store(),view,email,review.services().get_settings())
+    if stored_only:
+        inquiry=await asyncio.to_thread(read,store(),thread_id,email)
+        turns=scoped.get('turns',[])
+        mid=turns[-1].get('id') if turns else None
+        if inquiry.get('latest_message_id')!=mid:
+            inquiry={**inquiry,'models':[],'status':'unknown','resolution_status':'pending',
+                     'latest_message_id':mid,'topic_start_message_id':mid,'relevant_facts':[],'source':{}}
+    else:
+        inquiry=await resolve(store(),view,email,review.services().get_settings())
     profile=store().customer(email)
     profile['product_summary'],profile['ambiguous_fields'],profile['product_summary_sources']=product_summary(view,email,inquiry,profile,store().mailbox,True)
     profile['summary_scope']='current_inquiry'
@@ -593,10 +613,11 @@ async def customer(thread_id:str):
     from app.image_evidence import aggregate
     images=aggregate(view.get('attachment_readings',[]),{t.get('id') for t in scoped['turns']},thread_id)
     from app import shipment_channel
-    activation,shipment=await asyncio.gather(asyncio.to_thread(lookup,store(),view,email),
-        asyncio.to_thread(shipment_channel.lookup,store(),view,email))
+    options = {'stored_only':True} if stored_only else {}
+    activation,shipment=await asyncio.gather(asyncio.to_thread(lookup,store(),view,email,**options),
+        asyncio.to_thread(shipment_channel.lookup,store(),view,email,**options))
     lookup_changed=activation.get('reason')=='changed' or shipment.get('reason')=='changed'
-    if lookup_changed:
+    if lookup_changed and not stored_only:
         # A slow lookup must not revive a prior message or a concurrently cleared field.
         updated,current_email=await customer_view(thread_id,include_readings=False)
         latest_now=scoped_view(updated,current_email,store().mailbox).get('turns') or []
@@ -607,8 +628,9 @@ async def customer(thread_id:str):
         view={**view,'attachment_readings':mail_store().message_readings(thread_id,ENGINE)}
     fresh_profile=store().customer(email)
     if lookup_changed or fresh_profile['revision']!=profile['revision']:
-        from app.customer_inquiry import ensure
-        inquiry=ensure(store(),view,email)
+        if not stored_only:
+            from app.customer_inquiry import ensure
+            inquiry=ensure(store(),view,email)
         profile=fresh_profile
         profile['product_summary'],profile['ambiguous_fields'],profile['product_summary_sources']=product_summary(view,email,inquiry,profile,store().mailbox,True)
         profile['summary_scope']='current_inquiry'
@@ -626,6 +648,9 @@ async def customer(thread_id:str):
     sender = latest.get('sender') or latest.get('from','')
     if latest.get('id') and latest['id'] == inquiry.get('latest_message_id') and is_website_support_form({'from':sender,'subject':latest.get('subject','')}):
         response['form_sender'] = sender
+    if stored_only:
+        from app import mailboxes
+        await asyncio.to_thread(mailboxes.recheck)
     return response
 
 

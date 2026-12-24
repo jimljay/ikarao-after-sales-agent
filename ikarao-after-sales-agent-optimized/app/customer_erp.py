@@ -81,6 +81,10 @@ class ERPStore:
             value={**value,'updated_at':now,'capabilities':CAPABILITIES}
             db.execute('UPDATE erp_cache SET value=?,revision=revision+1,expires=?,retry_at=?,lease=?,lease_until=0,failures=? WHERE mailbox=? AND email=? AND scope=?',
                 (json.dumps(value,ensure_ascii=False),now+(60 if failed else TTL),retry,'',failures,self.mailbox,email,scope))
+    def release(self,email,scope,token):
+        with self.db() as db:
+            db.execute("UPDATE erp_cache SET lease='',lease_until=0 WHERE mailbox=? AND email=? AND scope=? AND lease=?",
+                       (self.mailbox,email,scope,token))
     def decisions(self,email):
         with self.db() as db:return {r['id']:dict(r) for r in db.execute('SELECT * FROM erp_links WHERE mailbox=? AND email=?',(self.mailbox,email))}
     def decide(self,email,scope,identifier,revision,action,reason,actor):
@@ -213,12 +217,14 @@ def backend(settings):
     return None
 
 
-async def prepare(context,settings=None,s=None,service=None,force=False,kb=None):
+async def prepare(context,settings=None,s=None,service=None,force=False,kb=None,*,check_access=None):
     if settings is None:
         from app import main
         settings=main.get_settings()
     s=s or store(settings);email,scope,hints,platforms,limited=await asyncio.to_thread(inputs,context,s)
     if not email:return {'status':'no_identity','identity_email':'','orders':[],'candidates':[],'capabilities':CAPABILITIES,'sn':{'status':'unknown','message':'无法确认客户身份，未查询ERP。'}}
+    if check_access and not await asyncio.to_thread(check_access):
+        return {'status':'discarded'}
     token=await asyncio.to_thread(s.claim,email,scope,force)
     if token is None:
         # A model must wait for another worker's bounded preparation rather
@@ -301,6 +307,15 @@ async def prepare(context,settings=None,s=None,service=None,force=False,kb=None)
                 if not pairs and not errors:value['message']='查询范围内无匹配结果；不代表客户未购买。Amazon买家邮箱查询未开放。'
     except Exception as exc:
         failed=True;value.update(status='failed',error_code=error_code(exc),message='领星资料准备失败，未据此判断客户是否购买。')
+    if check_access:
+        try:
+            still_allowed=await asyncio.to_thread(check_access)
+        except Exception:
+            await asyncio.to_thread(s.release,email,scope,token)
+            raise
+        if not still_allowed:
+            await asyncio.to_thread(s.release,email,scope,token)
+            return {'status':'discarded'}
     await asyncio.to_thread(s.finish,email,scope,token,value,failed)
     result=public(await asyncio.to_thread(s.read,email,scope))
     if result.get('orders'):
@@ -336,10 +351,10 @@ def merge_profile(email,orders):
         merge_customer(profile_store(),email,candidates,'erp:'+order['id'])
 
 
-async def current(context,settings=None):
+async def current(context,settings=None,*,stored_only=False):
     s=store(settings);email,scope,_,_,_=await asyncio.to_thread(inputs,context,s)
     value=await asyncio.to_thread(s.read,email,scope)
-    if email and value['status']!='loading' and value.get('expires_at',0)<=time.time() and value.get('retry_at',0)<=time.time():
+    if not stored_only and email and value['status']!='loading' and value.get('expires_at',0)<=time.time() and value.get('retry_at',0)<=time.time():
         task=asyncio.create_task(prepare(context,settings,s));tasks.add(task);task.add_done_callback(tasks.discard)
         value['status']='loading'
     return public(value)

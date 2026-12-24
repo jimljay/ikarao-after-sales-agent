@@ -53,14 +53,18 @@ def events(entry, channel):
             raise HTTPException(400)
         for item in items:
             yield field, item
-    if channel != 'instagram':
-        return
     changes = entry.get('changes', [])
     if not isinstance(changes, list):
-        raise HTTPException(400)
+        if channel == 'instagram':
+            raise HTTPException(400)
+        return
+    selected = ('message_edit', 'messages', 'messaging_postbacks', 'standby') if channel == 'instagram' else ('message_edits',)
     for change in changes:
-        if isinstance(change, dict) and change.get('field') in ('messages','messaging_postbacks','standby'):
-            yield ('standby' if change['field']=='standby' else 'messaging'), change.get('value')
+        if not isinstance(change, dict):
+            continue
+        field = change.get('field')
+        if field in selected:
+            yield ('standby' if field == 'standby' else 'messaging'), change.get('value')
 
 
 def message_refs(payload):
@@ -82,6 +86,13 @@ def message_refs(payload):
             if not isinstance(event, dict):
                 continue
             msg = event.get('message')
+            edit = event.get('message_edit')
+            edit_version = 0
+            if isinstance(edit, dict):
+                edit_version, edit_text = edit.get('num_edit'), edit.get('text')
+                if type(edit_version) is not int or edit_version <= 0 or not isinstance(edit_text, str):
+                    continue
+                msg = edit
             postback = event.get('postback')
             is_postback = channel=='instagram' and not isinstance(msg,dict) and isinstance(postback,dict)
             if is_postback:
@@ -89,8 +100,8 @@ def message_refs(payload):
             if not isinstance(msg,dict):
                 continue
             inbound = not msg.get('is_echo', False)
-            withdrawn = channel == 'instagram' and not is_postback and msg.get('is_deleted') is True
-            if withdrawn or is_postback:
+            withdrawn = not is_postback and not edit_version and msg.get('is_deleted') is True
+            if withdrawn or is_postback or edit_version:
                 source = event.get('sender')
                 if not isinstance(source, dict):
                     continue
@@ -128,6 +139,10 @@ def message_refs(payload):
                 continue
             text = msg.get('text')
             record['text'] = text if isinstance(text, str) else ''
+            if edit_version:
+                record['edit_version'] = edit_version
+                yield record
+                continue
             attachments = msg.get('attachments')
             if isinstance(attachments, list):
                 record['attachment_types'] = [a['type'] for a in attachments if isinstance(a, dict)
@@ -148,7 +163,7 @@ def persist(payload, body):
     store = base_operations() if records else None
     for rec in records:
         key = (rec['kind'],rec.get('event_id'),rec.get('peer_id'),rec.get('message_id'),
-               rec.get('delivery'),rec.get('withdrawn'),rec.get('direction'))
+               rec.get('delivery'),rec.get('withdrawn'),rec.get('direction'),rec.get('edit_version'))
         if key in seen:
             continue
         seen.add(key)
@@ -176,9 +191,9 @@ def persist(payload, body):
                 safe_maintain(body)
 
     if channel == 'page':
-        return {r['peer_id'] for r in records if r['direction'] == 'inbound'}
+        return {r['peer_id'] for r in records if r['direction'] == 'inbound' and not r.get('edit_version') and not r.get('withdrawn')}
     if channel == 'instagram':
-        return {r['peer_id'] for r in records if r['kind'] != 'meta_postback' and not r.get('withdrawn')}
+        return {r['peer_id'] for r in records if r['kind'] != 'meta_postback' and not r.get('withdrawn') and not r.get('edit_version')}
     return set()
 
 

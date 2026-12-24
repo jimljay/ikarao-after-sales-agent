@@ -10,6 +10,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -95,7 +96,7 @@ async def select_current_facts(**kwargs):
 async def exercise(client, archive, case, *, subject='Speaker question', body='Can you help?',
                    photos=(), serial='', order='', manual=False, conflict=False, barcode=False,
                    verify_paddle=True):
-    from app import document_reading as docs, main
+    from app import document_reading as docs, mailboxes, main, stored_mail
     from app.gmail_client import GmailServiceClient
     email = case + '@example.test'
     mid = 'msg-' + case
@@ -105,7 +106,8 @@ async def exercise(client, archive, case, *, subject='Speaker question', body='C
         attachments.append(dict(filename=name, mime_type='image/jpeg'))
         parts.append(dict(filename=name, mimeType='image/jpeg',
                           body={'data': base64.urlsafe_b64encode(data).decode()}))
-    turn = dict(id=mid, role='customer', sender=email, subject=subject, body=body, attachments=attachments)
+    turn = dict(id=mid, role='customer', sender=email, subject=subject, body=body, attachments=attachments,
+                received_ms=int(time.time()*1000))
     view = dict(thread_id=case, subject=subject, turns=[turn], latest_customer_message_id=mid)
     raw = {'id':case, 'messages':[dict(id=mid, threadId=case, payload={'parts':parts})]}
     archive.save(view, dict(reply_state='pending', customer=email, latest_customer_message_id=mid), [], raw)
@@ -121,8 +123,25 @@ async def exercise(client, archive, case, *, subject='Speaker question', body='C
         return response.json()
 
     initial = await open_profile()
+    if stored_mail.enabled():
+        if docs._photo_repairs:
+            raise ValueError('profile browsing started external or OCR work')
+        if not await asyncio.to_thread(stored_mail.process,archive,queue_chinese=False):
+            raise ValueError('stored text worker did not claim this case')
+
+        async def prepare_candidate():
+            # Each synthetic case represents a separate tick after the mailbox budget has elapsed.
+            with archive.connection() as db:
+                db.execute('DELETE FROM mail_history_summary_budget WHERE mailbox=? AND priority=?',
+                           (archive.mailbox,stored_mail.PROFILE_BUDGET))
+            await stored_mail.enrich_profile(archive)
+            return True
+
+        await mailboxes.each(prepare_candidate)
+        if not photos:
+            initial = await open_profile()
     if docs._photo_repairs:
-        await asyncio.wait_for(asyncio.gather(*list(docs._photo_repairs.values())), 210)
+        await asyncio.wait_for(asyncio.gather(*list(docs._photo_repairs.values())), 300)
     profile = await open_profile()
     readings = archive.message_readings(case, docs.ENGINE)
     problems = []
@@ -235,7 +254,6 @@ async def run():
                 patch.object(paddle_evidence, 'infer', side_effect=trace_infer):
             for case, params in cases.items():
                 try:
-                    import time
                     started=time.monotonic()
                     calls.clear()
                     await exercise(client, mail_sync.store(), case, verify_paddle=verify_paddle, **params)

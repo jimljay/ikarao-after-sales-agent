@@ -1,0 +1,236 @@
+"""Stored text on the normal authenticated browsing and incremental paths."""
+import asyncio
+from contextlib import ExitStack
+import json
+import os
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+import unittest
+
+from fastapi.testclient import TestClient
+
+from app import chinese_reading, document_reading, history_tiers, mail_sync, main, review_routes, stored_mail
+from app.mail_archive import MailArchive
+import test_inbound_drafts
+import test_workbench
+
+ORIGIN='http://localhost'
+
+
+def message(mid,text,age=0,**fields):
+    return dict(id=mid,received_ms=int(time.time()*1000)-age*history_tiers.DAY,role='customer',
+                sender='guest@example.test',subject='Fixture',body=text,attachments=[],**fields)
+
+
+def seed(archive,thread,turns,state='pending'):
+    view={'thread_id':thread,'subject':'Fixture','latest_rfc_id':f'<{thread}@example.test>','turns':turns}
+    archive.save(view,{'reply_state':state,'customer':'guest@example.test',
+                       'latest_customer_message_id':turns[-1]['id']},['guest@example.test'])
+    return view
+
+
+def login():
+    users=review_routes.users()
+    users.setup(users.grant_setup(),'readerTest','Reader Test','isolated-password')
+    client=TestClient(main.app,base_url=ORIGIN,headers={'Origin':ORIGIN})
+    response=client.post('/review/connect',json={'username':'readerTest','password':'isolated-password'})
+    assert response.status_code==200,response.text
+    return client
+
+
+def offline(stack):
+    for function in ('app.review_routes.gmail','app.review_routes.fill_mirror','app.main.gmail_call',
+                     'app.inquiry_resolution.resolve','app.document_reading.profile_readings',
+                     'app.customer_erp.prepare','app.llm_providers.build_llm_provider'):
+        stack.enter_context(patch(function,side_effect=AssertionError('unexpected '+function)))
+
+
+class StoredMail(unittest.TestCase):
+    setUp=test_workbench.TestWorkbench.setUp
+    tearDown=test_workbench.TestWorkbench.tearDown
+    ready=test_workbench.TestWorkbench.ready
+
+    def test_legacy_cursor_keeps_claimed_work_across_restart(self):
+        with patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='false'):
+            mirror=mail_sync.store()
+            seed(mirror,'legacy',[message('old','Could you confirm delivery?',30)])
+        with patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true'):
+            self.assertEqual(stored_mail.claim(mirror),'legacy')
+            reopened=MailArchive(mirror.path,mirror.mailbox)
+            self.assertEqual(stored_mail.claim(reopened),'legacy')
+            self.assertTrue(stored_mail.prepare(reopened,'legacy'))
+            self.assertEqual(stored_mail.lookup(reopened,reopened.get('legacy'))['status'],'ready')
+
+    def test_saved_mail_profile_is_enriched_before_read_only_reopen(self):
+        from app import company_device_lookup, mailboxes
+
+        serial = 'BKX1f14820573619'
+        activate = {'status':'found','first_activated_at':'2026-02-02 07:04:37'}
+        config = dict(environment='test',url='https://admin-api-test.ikarao.com/sysDevice/list',mailbox_ids=['default'])
+        client = login()
+        with mailboxes.init().connection() as db:
+            worker_box = mailboxes.bind(mailboxes.load(db,'default'))
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',
+                COMPANY_SN_LOOKUP_CONFIG=json.dumps(config),COMPANY_SN_LOOKUP_TOKEN='fixture'))
+            lookup = stack.enter_context(patch.object(company_device_lookup,'activation_provider',return_value=activate))
+            mirror = mail_sync.store()
+            seed(mirror,'device',[message('device-mail','Break X1, Serial Number: '+serial)])
+            token = mailboxes.current.set(worker_box)
+            try:
+                self.assertTrue(stored_mail.process(mirror,queue_chinese=False))
+                asyncio.run(stored_mail.enrich_profile(mirror))
+                asyncio.run(stored_mail.enrich_profile(mirror))
+            finally:
+                mailboxes.current.reset(token)
+            lookup.assert_called_once_with(config,serial)
+            for _ in range(2):
+                response = client.get('/review/threads/device/customer-profile')
+                self.assertEqual(response.status_code,200,response.text)
+                data = response.json()
+                self.assertEqual(data['profile']['product_summary']['serial_number'],serial)
+                self.assertEqual(data['activation']['first_activated_at'],activate['first_activated_at'])
+            lookup.assert_called_once()
+
+    def test_archive_and_customer_history_do_not_fetch_or_extract_while_browsing(self):
+        mirror=mail_sync.store()
+        seed(mirror,'history',[message('h','I received the tracking number.',120)],'replied')
+        seed(mirror,'open',[message('o','Please check the microphone.',0)])
+        client=login()
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',MAIL_CHINESE_READING_ENABLED='true'))
+            offline(stack)
+            get=lambda endpoint: client.get(endpoint)
+            with patch.object(history_tiers,'_extract',side_effect=AssertionError('extract in HTTP request')):
+                result=get('/review/history-text/original?thread=history&summarize=true').json()
+                self.assertEqual(result['history']['status'],'missing')
+                self.assertEqual(result['view']['turns'][0]['body'],'I received the tracking number.')
+            self.assertTrue(stored_mail.process(mirror))
+            self.assertEqual(stored_mail.lookup(mirror,mirror.get('open'))['status'],'ready')
+            for _ in range(4):
+                stored_mail.process(mirror)
+            with patch.object(history_tiers,'_extract',side_effect=AssertionError('extract in HTTP request')):
+                for _ in range(2):
+                    history=get('/review/history-text/original?thread=history&summarize=true').json()
+                    self.assertEqual(history['history']['status'],'ready')
+                    self.assertTrue(history['history']['items'][0]['quotes'])
+                    detail=get('/review/threads/history?message_id=h')
+                    self.assertEqual(detail.status_code,200,detail.text)
+                    self.assertEqual(detail.json()['history_view']['status'],'ready')
+                    self.assertEqual(get('/review/mailbox?state=all&scope=archive').json()['total'],2)
+                    self.assertEqual(get('/review/mail').json()['total'],2)
+                    linked=get('/review/threads/open/customer-history').json()
+                    self.assertEqual({r['thread_id'] for r in linked['threads']},{'open','history'})
+                    self.assertEqual(linked['source'],'mail_archive')
+                    self.assertFalse(linked['archive_complete'])
+                    self.assertEqual(get('/review/threads/missing').status_code,404)
+                    self.assertEqual(get('/review/threads/open/customer-profile').status_code,200)
+            # A changed snapshot must never expose a previous version's summary.
+            seed(mirror,'history',[message('h','Corrected tracking information.',120)],'replied')
+            self.assertEqual(get('/review/history-text/original?thread=history&summarize=true').json()['history']['status'],'pending')
+            self.assertTrue(stored_mail.process(mirror))
+            new=get('/review/history-text/original?thread=history&summarize=true').json()['history']
+            self.assertIn('Corrected',new['items'][0]['quotes'][0]['text'])
+
+    def test_open_and_reopen_preserve_saved_drafts_and_prepared_reading(self):
+        client=login()
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',MAIL_CHINESE_READING_ENABLED='true'))
+            offline(stack)
+            mirror=mail_sync.store()
+            turn=message('m1','When is delivery?',0)
+            seed(mirror,'t1',[turn])
+            mirror.save_message_reading('t1',document_reading.ENGINE,{
+                'message_id':'m1','index':0,'filename':'attachment.txt','status':'read','text':'stored receipt text'})
+            reply=review_routes.archive()
+            reply.event('t1','draft-existing','edited',{'parent_message_id':'m1','reply_body':'My existing reply about delivery.'})
+            path='/review/threads/t1/prepare-reply'
+            for _ in range(2):
+                opened=client.post(path,json={'confirmed':True,'message_id':'m1'})
+                self.assertEqual(opened.status_code,200,opened.text)
+                self.assertTrue(opened.json()['stored_only'])
+                self.assertEqual(opened.json()['provisional']['body'],'My existing reply about delivery.')
+                self.assertTrue(opened.json()['verification_required'])
+            self.assertEqual(client.get('/review/drafts').json()['drafts'][0]['id'],'draft-existing')
+            local=client.get('/review/drafts/draft-existing').json()
+            self.assertEqual(local['reply_body'],'My existing reply about delivery.')
+            self.assertIsNone(local['revision'])
+            self.assertEqual(client.get('/review/threads/t1/verified-draft?opening=true&message_id=m1').json()['status'],'unverified')
+            detail=client.get('/review/threads/t1?message_id=m1').json()
+            self.assertEqual(detail['attachment_readings'][0]['text'],'stored receipt text')
+            seed(mirror,'unprepared',[message('u','What should I do?')])
+            wait=client.post('/review/threads/unprepared/prepare-reply',json={'confirmed':True,'message_id':'u'}).json()
+            self.assertIsNone(wait['job_id'])
+            self.assertEqual(wait['reason'],'waiting_for_saved_draft')
+
+    def test_archive_model_budget_persists_and_does_not_delay_new_mail(self):
+        with patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',MAIL_CHINESE_READING_ENABLED='true'):
+            mirror=mail_sync.store()
+            for thread in ('old1','old2'):
+                seed(mirror,thread,[message(thread,'Please check delivery.',50)],'replied')
+            self.assertTrue(stored_mail.process(mirror))
+            self.assertTrue(stored_mail.process(mirror))
+            first=chinese_reading.claim(mirror)
+            self.assertEqual(first['priority'],-2)
+            reopened=MailArchive(mirror.path,mirror.mailbox)
+            self.assertIsNone(chinese_reading.claim(reopened))
+            seed(mirror,'new',[message('new','Please reply about the microphone.')])
+            mirror.update_state(inbound_arrivals=[('new','new')])
+            self.assertEqual(chinese_reading.claim(reopened)['thread_id'],'new')
+            with patch('app.chinese_reading.time.time',return_value=time.time()+61):
+                second=chinese_reading.claim(reopened)
+            self.assertEqual(second['priority'],-2)
+            self.assertNotEqual(second['thread_id'],first['thread_id'])
+
+    def test_summary_post_never_queues_but_explicit_translation_does(self):
+        client=login()
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',MAIL_CHINESE_READING_ENABLED='true'))
+            offline(stack)
+            mirror=mail_sync.store()
+            view=seed(mirror,'t1',[message('m1','When will it arrive?')])
+            uri='/review/threads/t1/messages/m1/chinese-reading'
+            self.assertEqual(client.post(uri).json()['status'],'missing')
+            self.assertIsNone(chinese_reading.claim(mirror))
+            self.assertTrue(stored_mail.process(mirror))
+            self.assertEqual(client.get(uri).json()['status'],'pending')
+            model=AsyncMock(side_effect=[
+                SimpleNamespace(raw_text=json.dumps(dict(intent_label='询问到货',request='询问何时到货',
+                    facts=[],deadline='',deadline_quote=''))),
+                SimpleNamespace(raw_text=json.dumps({'translation':'什么时候到货？'}))])
+            provider=SimpleNamespace(generate_with_tools=model)
+            self.assertTrue(asyncio.run(chinese_reading.process(mirror,main.get_settings(),provider)))
+            self.assertEqual(client.get(uri).json()['intent_label'],'询问到货')
+            self.assertEqual(client.get(uri+'?mode=translation').json()['status'],'missing')
+            self.assertEqual(client.post(uri+'?mode=translation').json()['status'],'pending')
+            self.assertTrue(asyncio.run(chinese_reading.process(mirror,main.get_settings(),provider)))
+            reopened=MailArchive(mirror.path,mirror.mailbox)
+            entry=chinese_reading.source(view,mirror.mailbox,'t1','m1')
+            self.assertEqual(chinese_reading.lookup(reopened,entry,'translation')['translation'],'什么时候到货？')
+            self.assertEqual(client.get(uri+'?mode=translation').json()['translation'],'什么时候到货？')
+            self.assertFalse(asyncio.run(chinese_reading.process(reopened,main.get_settings(),provider)))
+            self.assertEqual(model.await_count,2)
+            second=MailArchive(mirror.path,'other@example.test')
+            other=seed(second,'t1',[message('m1','When will it arrive?')])
+            self.assertEqual(stored_mail.lookup(second,other)['status'],'pending')
+            self.assertEqual(chinese_reading.lookup(second,entry,'translation')['status'],'missing')
+
+
+class IncrementalStoredMail(unittest.TestCase):
+    setUp=test_inbound_drafts.InboundDrafts.setUp
+    tearDown=test_inbound_drafts.InboundDrafts.tearDown
+    ready=test_inbound_drafts.InboundDrafts.ready
+    ingest=test_inbound_drafts.InboundDrafts.ingest
+
+    def test_new_gmail_history_mirrors_then_prepares_background_text(self):
+        with patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',MAIL_CHINESE_READING_ENABLED='true'):
+            self.ingest()
+            view=self.archive.get('t1')
+            self.assertEqual(stored_mail.lookup(self.archive,view)['status'],'pending')
+            with patch('app.main.gmail_call',side_effect=AssertionError('unexpected second Gmail read')):
+                self.assertTrue(stored_mail.process(self.archive))
+                stored_mail.process(self.archive)
+            self.assertEqual(stored_mail.lookup(self.archive,view)['status'],'ready')
+            with self.archive.connection() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM mail_chinese_reading WHERE mode='summary'").fetchone()[0],1)

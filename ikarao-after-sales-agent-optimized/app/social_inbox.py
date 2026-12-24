@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app import instagram_connection as ig
 from app import instagram_outbound_history as ig_history
-from app import instagram_media
+from app import instagram_media, social_reading
 from app.instagram_content import label as content_label
 from app.instagram_contacts import valid_username
 from app.meta_messaging import ASSETS, secret
@@ -101,6 +101,7 @@ def message_text_sha(row):
 
 def redacted_message(row):
     redacted = dict(row, withdrawn=True, text=WITHDRAWN_TEXT, attachment_types=[], content_types=[])
+    redacted.pop('graph_text_candidate', None)
     text_sha = message_text_sha(row) if row.get('direction') == 'outbound' else ''
     if text_sha:
         redacted['text_sha'] = text_sha
@@ -117,7 +118,7 @@ def redact_receipts(rows, writes, thread_id, thread, receipts):
     for mid in receipts:
         key = 'social-message:' + digest(thread_id, mid)
         linked = rows[key]
-        if not linked:
+        if not linked or linked['kind'] == 'social-edit-pending':
             writes[key] = {'kind': 'social-withdrawal'}
         elif linked['kind'] != 'social-withdrawal':
             redacted = redacted_message(linked)
@@ -130,15 +131,73 @@ def redact_receipts(rows, writes, thread_id, thread, receipts):
     return changed
 
 
-def _merge_message(old, row, withdrawn, channel):
+def _edited(row, version, text, channel):
+    updated = dict(row, edit_version=version, text=text)
+    updated.pop('graph_text_candidate', None)
+    if channel == 'instagram' and updated['direction'] == 'outbound':
+        updated.pop('text_sha', None)
+        if text.strip():
+            updated['text_sha'] = digest(text.strip())
+    return updated
+
+
+def _merge_message(old, row, withdrawn, channel, *, edit_version=0, text_only=False):
     """Keep the first copy, including a withdrawal that preceded the original."""
-    if not old or old['kind'] == 'social-withdrawal':
+    if old and old['kind'] == 'social-withdrawal':
+        if withdrawn or edit_version:
+            return old, False, False
+        return redacted_message(row), True, True
+    if not old or old['kind'] == 'social-edit-pending':
         if withdrawn:
             return {'kind': 'social-withdrawal'}, False, False
-        return redacted_message(row) if old else row, True, True
+        if edit_version:
+            if old and old['edit_version'] >= edit_version:
+                return old, False, False
+            return {'kind': 'social-edit-pending', 'edit_version': edit_version,
+                    'text': row['text'], 'direction': row['direction']}, False, False
+        if (old and old['direction'] == row['direction'] and 'ephemeral' not in row.get('attachment_types', ())
+                and 'unsupported' not in row.get('content_types', ())):
+            row = _edited(row, old['edit_version'], old['text'], channel)
+        return row, True, True
     if withdrawn or old.get('withdrawn'):
         return redacted_message(old), False, not old.get('withdrawn')
+    if edit_version:
+        if (edit_version <= old.get('edit_version', 0) or old['direction'] != row['direction']
+                or 'ephemeral' in old.get('attachment_types', ()) or 'unsupported' in old.get('content_types', ())):
+            return old, False, False
+        return _edited(old, edit_version, row['text'], channel), False, True
+    if (text_only and row.get('text') and not old.get('edit_version')
+            and old['direction'] == row['direction'] and old['timestamp_ms'] == row['timestamp_ms']
+            and 'ephemeral' not in old.get('attachment_types', ())
+            and 'unsupported' not in old.get('content_types', ())):
+        revised = (old.get('graph_text_candidate') or {})
+        current = row['text']
+        # A textual change to an exact Graph message needs independent observations.
+        # Keep no shadow copy. Signed, sequence-numbered edits take precedence.
+        if not old.get('text') or (revised.get('digest') == digest(current)
+                                   and time.time() >= revised['first_seen'] + 60):
+            updated = _edited(old, 0, current, channel)
+            updated.pop('graph_text_candidate', None)
+            return updated, False, True
+        if current != old['text'] and revised.get('digest') != digest(current):
+            return dict(old, graph_text_candidate={'digest': digest(current), 'first_seen': int(time.time())}), False, False
+        if current == old['text'] and revised:
+            clean = dict(old)
+            clean.pop('graph_text_candidate', None)
+            return clean, False, False
 
+    augmented = not text_only and old.get('text_sync_only', False)
+    if augmented:
+        # A text-only catch-up can precede the original notification. Let that
+        # notification supply ordinary media metadata without losing a text edit.
+        old = dict(old, attachment_types=row['attachment_types'])
+        old.pop('text_sync_only', None)
+        if channel == 'instagram':
+            old['content_types'] = row.get('content_types', [])
+            if 'ephemeral' in old['attachment_types'] or 'unsupported' in old['content_types']:
+                old['text'] = ''
+                old.pop('text_sha', None)
+                old.pop('graph_text_candidate', None)
     enriched = (not old.get('text') and not old.get('attachment_types')
                 and old.get('content_types') in (None, [], ['unknown'])
                 and row.get('content_types') not in (None, [], ['unknown']))
@@ -151,7 +210,7 @@ def _merge_message(old, row, withdrawn, channel):
     ):
         old = dict(old, delivery=received)
         return old, False, True
-    return old, False, enriched
+    return old, False, enriched or augmented
 
 
 def _inbound_position(thread):
@@ -238,7 +297,11 @@ def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None)
         types = record.get('content_types') or []
         if types or (not row['text'] and not row['attachment_types']):
             row['content_types'] = types or ['unknown']
-    withdrawn = channel == 'instagram' and record.get('withdrawn') is True
+    withdrawn = record.get('withdrawn') is True
+    edit_version = record.get('edit_version', 0)
+    text_only = record.get('text_only', False)
+    if text_only:
+        row['text_sync_only'] = True
     thread_key = 'social-thread:' + thread_id
     display_key = 'ig-outbound-display:' + thread_id
     keys = [key, thread_key]
@@ -251,9 +314,10 @@ def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None)
 
     def merge(rows):
         thread = rows[thread_key]
-        msg, inserted, changed = _merge_message(rows[key], row, withdrawn, channel)
+        msg, inserted, changed = _merge_message(rows[key], row, withdrawn, channel,
+                                                edit_version=edit_version, text_only=text_only)
         linked = []
-        if check_pairs:
+        if check_pairs and msg['kind'] != 'social-edit-pending':
             proofs = rows[display_key] or {}
             pairs = ig_history.strict_pairs(proofs.get('pairs', {}))
             linked = pairs['echo'].get(mid, []) + pairs['receipt'].get(mid, [])
@@ -278,9 +342,10 @@ def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None)
                 changed |= not thread.get('last_withdrawn', False)
                 thread.update(last_message=WITHDRAWN_TEXT, last_withdrawn=True)
 
-        if msg['kind'] == 'social-withdrawal':
-            # An unsend alone must not create a conversation or advance its clock.
+        if msg['kind'] in ('social-withdrawal', 'social-edit-pending'):
+            # Edits or withdrawals that precede the original do not create a timeline entry.
             if thread and changed:
+                thread.pop('reading', None)
                 thread['message_version'] = thread.get('message_version', 0) + 1
                 writes[thread_key] = thread
             return writes, (None, None)
@@ -303,7 +368,12 @@ def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None)
             _clear_dispatch(thread)
             changed = True
         if changed:
+            thread.pop('reading', None)
             thread['message_version'] = thread.get('message_version', 0) + 1
+        if edit_version or (text_only and not inserted and not withdrawn):
+            if changed and thread.get('last_mid') == mid:
+                thread['last_message'] = msg['text'] or content_label(msg.get('content_types', []))
+            return ({**writes, thread_key: thread} if changed else writes), (None, False)
         # A replay of a delayed receipt must not promote it above the next complaint.
         target = reply_to_inbound
         if msg['direction'] == 'outbound' and target is None:
@@ -334,7 +404,7 @@ def save_message(store, record, *, reply_to_inbound=None, release_dispatch=None)
     msg, inserted = result
     if msg and msg['direction'] == 'inbound' and not withdrawn and record.get('delivery') != 'graph_sync':
         mark_evidence(store, channel, asset, 'last_inbound_ms', msg['timestamp_ms'])
-    if inserted and channel == 'facebook':
+    if (inserted or edit_version or withdrawn) and channel == 'facebook':
         facebook_changed()
     return inserted
 
@@ -449,19 +519,26 @@ def threads(view: Literal['pending', 'replied', 'history'] = 'pending',
             limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
             channel: Literal['facebook', 'instagram'] | None = None):
     kinds = [thread_kind(ch, asset) for ch, asset in assets().items() if asset and (channel is None or ch == channel)]
-    rows = query_rows(db(), kinds, view, limit + 1, offset)
-    return dict(items=[public(row, THREAD_FIELDS) for row in rows[:limit]], has_more=len(rows) > limit)
+    store = db()
+    rows = query_rows(store, kinds, view, limit + 1, offset)
+    permissions = {}
+    for row in rows[:limit]:
+        pair = row['channel'], row['asset_id']
+        if pair not in permissions:
+            permissions[pair] = store.get(social_reading.reading_key(*pair))
+    items = [dict(public(row, THREAD_FIELDS), intent_label=social_reading.opened_reading(
+        row, permissions[row['channel'], row['asset_id']]).get('intent_label', '')) for row in rows[:limit]]
+    return dict(items=items, has_more=len(rows) > limit)
 
 
 @router.get('/threads/{thread_id}')
-def detail(thread_id: str, limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0),
-           background_tasks: BackgroundTasks = None):
+def detail(thread_id: str, limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0)):
     thread = get_thread(thread_id)
+    store = db()
     if thread['channel']=='instagram':
-        from app.instagram_outbound_history import display_page
-        rows = display_page(db(),thread,limit+1,offset,background_tasks)
+        rows = ig_history.display_page(store, thread, limit + 1, offset)
     else:
-        rows = query_rows(db(), ['social-messages:' + thread_id], 'history', limit + 1, offset)
+        rows = query_rows(store, ['social-messages:' + thread_id], 'history', limit + 1, offset)
     messages = []
     for row in reversed(rows[:limit]):
         item = public(row, MESSAGE_FIELDS)
@@ -471,8 +548,12 @@ def detail(thread_id: str, limit: int = Query(100, ge=1, le=100), offset: int = 
             elif instagram_media.ordinary(row):
                 item['media_ref'] = digest(thread_id,row['id'])
         messages.append(item)
+    permission = store.get(social_reading.reading_key(thread['channel'], thread['asset_id']))
+    current = get_thread(thread_id)
+    reading = (social_reading.opened_reading(current, permission)
+               if current.get('message_version', 0) == thread.get('message_version', 0) else {'status': 'pending'})
     return dict(view_version=view_version(thread), thread=public(thread, THREAD_FIELDS), has_more=len(rows) > limit,
-                messages=messages)
+                messages=messages, reading=reading)
 
 
 def preview_record(thread_id, media_ref):

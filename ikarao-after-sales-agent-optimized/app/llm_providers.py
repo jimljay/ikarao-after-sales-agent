@@ -7,6 +7,8 @@ import os
 import tempfile
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -15,6 +17,29 @@ from app.config import Settings
 from app.stability import guarded
 
 ToolExecutor = Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]]
+_http_statuses: ContextVar[list[int] | None] = ContextVar('llm_http_statuses', default=None)
+
+
+@contextmanager
+def capture_http_statuses():
+    """Collect only status codes for the current model operation."""
+    statuses: list[int] = []
+    token = _http_statuses.set(statuses)
+    try:
+        yield statuses
+    finally:
+        _http_statuses.reset(token)
+
+
+def _record_http_status(status):
+    statuses = _http_statuses.get()
+    if statuses is not None:
+        statuses.append(status)
+
+
+class LLMResponseError(RuntimeError):
+    """The provider returned a response that could not supply a generation."""
+
 
 
 @dataclass(frozen=True)
@@ -50,6 +75,7 @@ async def _post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any],
 
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(url, headers=headers, json=payload)
+            _record_http_status(resp.status_code)
             if resp.status_code >= 400:
                 raise RuntimeError(f"HTTP {resp.status_code} from {url}: {resp.text[:500]}")
             return resp.json()
@@ -59,8 +85,10 @@ async def _post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any],
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    _record_http_status(resp.status)
                     return json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as err:
+                _record_http_status(err.code)
                 detail = err.read().decode("utf-8", errors="ignore")[:500]
                 raise RuntimeError(f"HTTP {err.code} from {url}: {detail}") from err
 
@@ -208,13 +236,13 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             data = await _post_json(self.endpoint_url, self._headers(), payload)
             choices = data.get("choices") or []
             if not choices:
-                raise RuntimeError(f"Empty choices returned by {self.provider_name}: {data}")
+                raise LLMResponseError(f"Empty choices returned by {self.provider_name}: {data}")
 
             assistant_msg = choices[0].get("message") or {}
             tcalls = assistant_msg.get("tool_calls") or []
 
             if final_round and tcalls:
-                raise RuntimeError("Model ignored final answer requirement after tool budget")
+                raise LLMResponseError("Model ignored final answer requirement after tool budget")
 
             if not tcalls:
                 final_text = str(assistant_msg.get("content") or "")

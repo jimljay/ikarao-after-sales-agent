@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 
-from app import chinese_reading as reading, mail_sync, mailboxes
+from app import chinese_reading as reading, mail_sync, mailboxes, stored_mail
 from app.review_routes import access, services
 
 router = APIRouter(prefix='/review', dependencies=[Depends(access)])
@@ -30,13 +30,14 @@ async def chinese_reading(request: Request, thread_id: Id, message_id: Id,
             status = {'status':'empty'}
         elif status['status'] not in ('ready','empty') and not reading.configured(services().get_settings()):
             status = {'status':'unavailable'}
-        elif request.method == 'POST':
+        elif request.method == 'POST' and (mode == 'translation' or not stored_mail.enabled()):
             await asyncio.to_thread(mailboxes.recheck)
             status = await asyncio.to_thread(reading.schedule, archive, entry, mode)
     # Do not return data if the browser's mailbox authorization changed while reading.
     await asyncio.to_thread(mailboxes.recheck)
     return {'mailbox_id':binding.box['id'] if binding else 'default', 'thread_id':thread_id,
-            'message_id':message_id, 'mode':mode, 'source_revision':entry.revision, **status}
+            'message_id':message_id, 'mode':mode, 'source_revision':entry.revision,
+            'precomputed_only':mode=='summary' and stored_mail.enabled(), **status}
 
 
 async def decorate(archive, view):
