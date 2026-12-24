@@ -120,6 +120,11 @@ class ActivationRecovery(unittest.TestCase):
                 self.assertEqual(db.execute('SELECT count(*) FROM activation_open_priority').fetchone()[0],1)
             self.case(archive,'visible-pending',S3,state='replied')
             self.assertFalse(client.get(path).json()['waiting'])
+            queue.unlink()
+            self.case(archive,'next-pending',S3)
+            self.assertFalse(client.post('/review/threads/next-pending/activation-status',json={}).json()['waiting'])
+            self.assertTrue(client.get('/review/threads/next-pending/customer-profile').json()['activation_queue'])
+            self.assertFalse(queue.exists())
 
     def test_terminal_and_missing_jobs_recover_only_confirmed_sn_and_keep_results(self):
         client=login()

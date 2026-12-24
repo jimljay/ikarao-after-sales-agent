@@ -11,11 +11,12 @@ from app import company_device_lookup as devices, mailboxes
 
 def enabled():
     path=os.getenv('MAIL_ACTIVATION_PENDING_QUEUE','')
-    return bool(path and Path(path).is_absolute() and Path(path).is_file())
+    return bool(path and Path(path).is_absolute())
 
 
 def connection():
-    return sqlite3.connect(os.environ['MAIL_ACTIVATION_PENDING_QUEUE'],timeout=1)
+    path=Path(os.environ['MAIL_ACTIVATION_PENDING_QUEUE'])
+    return sqlite3.connect(path.as_uri()+'?mode=rw',uri=True,timeout=1)
 
 
 def visible(archive,thread_id):
