@@ -208,37 +208,35 @@ class ERPRoutes(ERPContextMixin, unittest.TestCase):
         from app import main
         self.context()
         settings=replace(self.settings,lingxing_mcp_url='https://example.test/mcp',lingxing_mcp_key='fixture')
-        settings_patch=patch.object(main,'_settings',settings)
-        settings_patch.start()
-        self.addCleanup(settings_patch.stop)
-        svc = service(matching=False)
-        with patch('app.customer_erp.backend', return_value=svc):
-            refresh = self.client.post('/review/threads/t1/customer-profile/erp-refresh', headers=test_api.HEADERS, json={'email': 'alex@example.com'})
-        self.assertEqual(refresh.status_code, 200, refresh.text)
-        erp = refresh.json()
-        self.assertEqual(erp['candidates'][0]['match_status'], 'needs_confirmation')
-        candidate = erp['candidates'][0]['id']
-        stale = self.client.put(f'/review/threads/t1/customer-profile/erp-links/{candidate}', headers=test_api.HEADERS,
-                                json={'email': 'alex@example.com', 'revision': erp['revision'] - 1, 'action': 'confirm', 'reason': '人工核对店铺与订单一致'})
-        self.assertEqual(stale.status_code, 409)
-        short = self.client.put(f'/review/threads/t1/customer-profile/erp-links/{candidate}', headers=test_api.HEADERS,
-                                json={'email': 'alex@example.com', 'revision': erp['revision'], 'action': 'confirm', 'reason': '短'})
-        self.assertEqual(short.status_code, 422)
-        other = self.client.put(f'/review/threads/t1/customer-profile/erp-links/{candidate}', headers=test_api.HEADERS,
-                                json={'email': 'other@example.com', 'revision': erp['revision'], 'action': 'confirm', 'reason': '人工核对店铺与订单一致'})
-        self.assertEqual(other.status_code, 409)
-        confirmed = self.client.put(f'/review/threads/t1/customer-profile/erp-links/{candidate}', headers=test_api.HEADERS,
-                                    json={'email': 'alex@example.com', 'revision': erp['revision'], 'action': 'confirm', 'reason': '人工核对店铺与订单一致'})
-        self.assertEqual(confirmed.status_code, 200, confirmed.text)
-        result = confirmed.json()
-        self.assertEqual([o['order_number'] for o in result['orders']], ['IKA1001'])
-        self.assertEqual(result['orders'][0]['match_status'], 'manual_confirmed')
-        self.assertEqual(result['orders'][0]['match_basis'], ['human_verified'])
-        self.assertNotIn('confirmation_reason', json.dumps(result['orders']))
-        profile = self.client.get('/review/threads/t1/customer-profile', headers=test_api.HEADERS)
-        self.assertEqual(profile.status_code, 200)
-        saved = next(p for p in profile.json()['profile']['purchases'] if p.get('order_number') == 'IKA1001')
-        self.assertEqual(saved['sources']['order_number']['method'], 'lingxing_readonly')
+        with patch.object(main,'_settings',settings):
+            svc = service(matching=False)
+            with patch('app.customer_erp.backend', return_value=svc):
+                refresh = self.client.post('/review/threads/t1/customer-profile/erp-refresh', headers=test_api.HEADERS, json={'email': 'alex@example.com'})
+            self.assertEqual(refresh.status_code, 200, refresh.text)
+            erp = refresh.json()
+            self.assertEqual(erp['candidates'][0]['match_status'], 'needs_confirmation')
+            candidate = erp['candidates'][0]['id']
+            stale = self.client.put(f'/review/threads/t1/customer-profile/erp-links/{candidate}', headers=test_api.HEADERS,
+                                    json={'email': 'alex@example.com', 'revision': erp['revision'] - 1, 'action': 'confirm', 'reason': '人工核对店铺与订单一致'})
+            self.assertEqual(stale.status_code, 409)
+            short = self.client.put(f'/review/threads/t1/customer-profile/erp-links/{candidate}', headers=test_api.HEADERS,
+                                    json={'email': 'alex@example.com', 'revision': erp['revision'], 'action': 'confirm', 'reason': '短'})
+            self.assertEqual(short.status_code, 422)
+            other = self.client.put(f'/review/threads/t1/customer-profile/erp-links/{candidate}', headers=test_api.HEADERS,
+                                    json={'email': 'other@example.com', 'revision': erp['revision'], 'action': 'confirm', 'reason': '人工核对店铺与订单一致'})
+            self.assertEqual(other.status_code, 409)
+            confirmed = self.client.put(f'/review/threads/t1/customer-profile/erp-links/{candidate}', headers=test_api.HEADERS,
+                                        json={'email': 'alex@example.com', 'revision': erp['revision'], 'action': 'confirm', 'reason': '人工核对店铺与订单一致'})
+            self.assertEqual(confirmed.status_code, 200, confirmed.text)
+            result = confirmed.json()
+            self.assertEqual([o['order_number'] for o in result['orders']], ['IKA1001'])
+            self.assertEqual(result['orders'][0]['match_status'], 'manual_confirmed')
+            self.assertEqual(result['orders'][0]['match_basis'], ['human_verified'])
+            self.assertNotIn('confirmation_reason', json.dumps(result['orders']))
+            profile = self.client.get('/review/threads/t1/customer-profile', headers=test_api.HEADERS)
+            self.assertEqual(profile.status_code, 200)
+            saved = next(p for p in profile.json()['profile']['purchases'] if p.get('order_number') == 'IKA1001')
+            self.assertEqual(saved['sources']['order_number']['method'], 'lingxing_readonly')
 
     def test_refresh_rejects_a_changed_customer_identity(self):
         with patch('app.customer_erp.backend', return_value=service()):
