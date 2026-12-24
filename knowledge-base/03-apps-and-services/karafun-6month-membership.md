@@ -8,11 +8,23 @@ channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
+source_id: ["internal-case-sop-40", "internal-skills-production", "official-support-v4-guided", "historical-dec-welcome-audit-30"]
 source_ref: ["../ikarao-after-sales-agent-optimized/rules/case_sop.json","../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md","../ikarao-after-sales-agent-optimized/skills/app-6month-activation/SKILL.md","raw-sources/official-pages/guided-help.json","raw-sources/official-pages/support-guided-help.json"]
-updated_at: "2026-12-16"
+updated_at: "2026-12-24"
 ---
 
 # KaraFun 六个月会员激活与扣费
+
+## 触发条件与负向排除规则（Negative Triggers）
+
+**正向触发条件**。仅当客户明确提及 **KaraFun** 会员、6 个月免费试用/激活/兑换、30 秒试听限制或 KaraFun 扣费/取消续订时触发。
+
+**负向排除（严禁兜底接管）**
+
+- Quick Start / 说明书二维码或链接失效（`1a20f1663729bad0`）→ [官方说明书与视频教程](../01-products/official-links/manuals-and-video-tutorials.md)。
+- 开机报“邮箱错误”或非 KaraFun 账号登录、密码重置（`1a2761ac4f57eac5`、`1a23c4681a8d263d`、`1a25b873f8b2d702`）→ 常规账号/密码排查（待审新卡 `apps-account-password-email-error-and-parental-control`），严禁套用 KaraFun 试用模板。
+- 仅提到“New device”或咨询新机上手（`1a257c81531f5a8f`）→ [首次回复自查](../02-troubleshooting/guided-help-step-by-step-flows.md)。
+- 一般 Wi-Fi、蓝牙、配件兼容、退换货或保修咨询，严禁触发本卡。
 
 覆盖 case_sop.json 场景 01.1、01.2、01.3、01.4。
 

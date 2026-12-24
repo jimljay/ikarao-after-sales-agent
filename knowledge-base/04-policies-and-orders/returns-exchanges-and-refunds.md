@@ -8,8 +8,9 @@ channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
+source_id: ["internal-case-sop-40", "internal-skills-production", "official-site-policies", "historical-dec-welcome-audit-30"]
 source_ref: ["../ikarao-after-sales-agent-optimized/rules/case_sop.json","../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md","raw-sources/official-pages/return-exchange-policy.json","raw-sources/official-pages/support-policy.json"]
-updated_at: "2026-12-16"
+updated_at: "2026-12-24"
 ---
 
 # 取消订单、退换货与退款追踪
@@ -25,9 +26,20 @@ updated_at: "2026-12-16"
 ## 08.2 官网 Return & Exchange Policy 与交寄
 
 - 签收后 30 个自然日内退回。先邮件联系 support@ikarao.com，提供订单号、照片或视频及购买凭证，客服在 3 个工作日内判定资格。未经授权不收件。保持收货原状、未穿用或使用、标签齐全及原包装，客户造成的损坏或遗失不退款。
-- 官网列有免费预付面单，同时按原因规定运费。错发或质量问题全额退含运费，买方改变主意或选错由买方承担运费。一般退商品款含税，礼品包装和运费不退，无补货费。由人工明确个案费用和面单，勿一概承诺免运。
-- 尊重退货决定。获批后一次说明退件地址、主机及麦克风、线材和附件清单、可打印面单及交寄方式。原箱已丢时经人工确认可用坚固替代箱并充分缓冲。箱内附写有 **SN 和简短问题描述** 的纸条。已封箱无需拆开，邮件确认 SN 即可。
+- 错发或质量问题全额退含运费。一般退商品款含税，礼品包装和运费不退，无补货费。由人工明确个案费用和面单。
+- 尊重退货决定。获批后一次说明退件地址、需退的主机、麦克风、线材及附件清单、是否附面单和交寄方式。原箱已丢时经人工确认可用坚固替代箱并充分缓冲。箱内附写有 **SN 和简短问题描述** 的纸条。已封箱无需拆开，邮件确认 SN 即可。
 - 使用可追踪运输，建议签收服务，保留运单。面单打不开、方向错误或多包分退，由人工逐包核对并补发，说明旧单处理。收件后 3–5 个工作日内检查，再安排换货或退款。
+
+**退货标签与运费承担矩阵（渠道 × 原因）**
+
+| 渠道 | 原因 | 退运费、标签与回复要求 |
+|---|---|---|
+| 官网独立站 | 个人原因（改变主意/买错） | 买家承担退运费，默认**不提供免费 Prepaid Label**。**必须在发送退件仓地址的同一封邮件中写清运费归属、是否附标签及需退配件清单**（反例 `1a2863a1171ba597`）。 |
+| 官网独立站 | 质量缺陷/错发 | 人工核准后由 Ikarao 承担退运费并提供免费 **Prepaid Label**。说明标签已附或何时发送，并列明需退配件。 |
+| Amazon | 个人原因/质量缺陷/错发 | 引导客户在 Amazon 订单页申请平台退货标签。超过平台退货窗的一手正品质量故障，收齐 SN 与购买凭证后，转 3 个工作日内部核查，品牌兜底须人工审批。 |
+| eBay / 第三方卖家 | 个人原因/质量缺陷/错发 | 优先由实际卖家或原平台办理退换。涉及品牌兜底时先核 SN 与购买凭证，未经人工批准**不得承诺跨平台免费 Prepaid Label**。 |
+
+待审动作槽位模板 `RETURN_GUIDANCE_AND_LABEL`（`../06-templates-and-tone/action-slot-templates-and-rendering-contract.md`）。
 
 ## 08.3 仅换不退
 

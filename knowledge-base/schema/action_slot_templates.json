@@ -1,0 +1,306 @@
+{
+  "schema_version": "1.0",
+  "updated_at": "2026-12-24",
+  "status": "review",
+  "consumer": "ikarao-after-sales-agent-optimized / AI-Escalation",
+  "templates": [
+    {
+      "template_id": "RETURN_GUIDANCE_AND_LABEL",
+      "title": "退货指引与面单",
+      "domain": "04-policies-and-orders",
+      "requires_human_approval": true,
+      "trigger_conditions": [
+        "客户决定退货，渠道、原因及退货路径已由人工核准"
+      ],
+      "negative_triggers": [
+        "未授权退货或仅要求换货",
+        "安全风险未解除"
+      ],
+      "slots": [
+        {
+          "name": "RETURN_DESTINATION",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "退货授权单或原平台指引",
+          "allowed_values_or_format": "完整退件地址或平台退货入口",
+          "description": "按渠道指定去向"
+        },
+        {
+          "name": "RETURN_ITEMS",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "订单明细与退货授权单",
+          "allowed_values_or_format": "英文物品和数量清单",
+          "description": "逐项列出需退主机及配件"
+        },
+        {
+          "name": "SHIPPING_COST",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "渠道政策与个案审批",
+          "allowed_values_or_format": "英文完整句，注明承担方",
+          "description": "明确谁付退运费"
+        },
+        {
+          "name": "LABEL_INSTRUCTIONS",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "面单记录与本封附件",
+          "allowed_values_or_format": "英文完整句，说明已附、何时发、平台领取或不提供",
+          "description": "写明面单状态及获取方式"
+        },
+        {
+          "name": "PACKING_AND_HANDOFF",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "退货授权单与承运要求",
+          "allowed_values_or_format": "英文完整句，含包装、交寄及追踪要求",
+          "description": "按封箱状态给出操作步骤"
+        }
+      ],
+      "en_template": "Here are the return instructions for your order.\n\nReturn destination: [RETURN_DESTINATION]\nItems to include: [RETURN_ITEMS]\n[SHIPPING_COST] [LABEL_INSTRUCTIONS]\n\n[PACKING_AND_HANDOFF]\nPlease keep your tracking receipt.",
+      "prohibited_phrases": [
+        "Ship it back at your own expense regardless of the reason",
+        "All returns are free"
+      ],
+      "pre_send_checks": [
+        "官网个人原因由买家承担退运费，默认无免费面单。质量或错发获批后由 Ikarao 承担并提供预付面单",
+        "Amazon 走订单页，其他平台优先找原卖家。核对退件去向、清单、运费及每包面单与附件",
+        "官网未封箱附 SN 和简短问题纸条，已封箱用邮件确认 SN，无需拆箱。使用可追踪运输"
+      ]
+    },
+    {
+      "template_id": "KEEP_UNIT_DISCOUNT_CHOICE",
+      "title": "留机折让与退货二选一",
+      "domain": "04-policies-and-orders",
+      "requires_human_approval": true,
+      "trigger_conditions": [
+        "客户主动询问折让或明确愿意保留可用商品，人工已核准折让及退货两种方案"
+      ],
+      "negative_triggers": [
+        "客户已明确只退货",
+        "错发不兼容、功能缺陷或安全风险",
+        "静态微瑕申请部分退款走专用模板"
+      ],
+      "slots": [
+        {
+          "name": "ITEM",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "订单与客户确认",
+          "allowed_values_or_format": "英文商品名及型号",
+          "description": "指明可保留的商品"
+        },
+        {
+          "name": "DISCOUNT_AMOUNT_OR_PERCENT",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "个案折让审批单",
+          "allowed_values_or_format": "带币种的金额或注明计算基数的百分比",
+          "description": "照录获批折让"
+        },
+        {
+          "name": "RETURN_TERMS",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "退货审批单与渠道政策",
+          "allowed_values_or_format": "英文完整句，含退款范围、退运费归属和面单安排",
+          "description": "说明退货选项"
+        }
+      ],
+      "en_template": "Yes, we can offer a discount if you keep the [ITEM]. You have two options.\n\n1. Keep it and receive a discount of [DISCOUNT_AMOUNT_OR_PERCENT].\n2. Return it. [RETURN_TERMS]\n\nWhich option would you prefer?",
+      "prohibited_phrases": [
+        "You must keep it",
+        "This is your only option"
+      ],
+      "pre_send_checks": [
+        "未批先回应折让诉求并提审，禁止自行报价。错发须确认兼容、可用且客户愿留",
+        "同封列明两种选择，核对币种或折让基数，不代客户选择"
+      ]
+    },
+    {
+      "template_id": "WRONG_ITEM_RESHIP_REPLACEMENT",
+      "title": "错发补发或换货",
+      "domain": "04-policies-and-orders",
+      "requires_human_approval": true,
+      "trigger_conditions": [
+        "已核实错发、正确适配款及获批的补发或换货路径"
+      ],
+      "negative_triggers": [
+        "正确型号或兼容性未核实",
+        "仅缺件或存在安全风险"
+      ],
+      "slots": [
+        {
+          "name": "WRONG_ITEM",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "订单与客户已有证据",
+          "allowed_values_or_format": "英文品名或型号",
+          "description": "标明误发物品"
+        },
+        {
+          "name": "CORRECT_ITEM",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "原订单与适配核验记录",
+          "allowed_values_or_format": "英文品名及适配型号",
+          "description": "明确正确款式"
+        },
+        {
+          "name": "REMEDY",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "履约审批单",
+          "allowed_values_or_format": "send the correct item 或 arrange an exchange",
+          "description": "仅选已批动作"
+        },
+        {
+          "name": "WRONG_ITEM_INSTRUCTIONS",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "错件处置审批单",
+          "allowed_values_or_format": "英文完整句，需退时含费用和面单安排",
+          "description": "说明错件如何处理"
+        },
+        {
+          "name": "NEXT_STEP",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "履约工单",
+          "allowed_values_or_format": "英文完整句，仅含已核实的下一步",
+          "description": "说明谁跟进或仅补问缺失信息"
+        }
+      ],
+      "en_template": "I’m sorry we sent the [WRONG_ITEM] instead of the [CORRECT_ITEM]. We can [REMEDY].\n\n[WRONG_ITEM_INSTRUCTIONS]\n[NEXT_STEP]",
+      "prohibited_phrases": [
+        "Keep it for a discount",
+        "Your replacement has already shipped"
+      ],
+      "pre_send_checks": [
+        "不兼容直接走补发或换货，不以折让挽留。核对适配、库存、收件资料和错件去向",
+        "区分已批准与已出库，避免重复索取地址"
+      ]
+    },
+    {
+      "template_id": "MINOR_DEFECT_PARTIAL_REFUND",
+      "title": "静态微瑕部分退款",
+      "domain": "04-policies-and-orders",
+      "requires_human_approval": true,
+      "trigger_conditions": [
+        "清晰照片已确认静态微瑕，不影响核心功能，客户愿意留机并申请部分退款，金额已获批"
+      ],
+      "negative_triggers": [
+        "功能异常、安全风险或不兼容错发",
+        "客户要求退货或退款已执行"
+      ],
+      "slots": [
+        {
+          "name": "DEFECT_DESCRIPTION",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "客户既有照片与审核结论",
+          "allowed_values_or_format": "英文名词短语",
+          "description": "描述可见微瑕"
+        },
+        {
+          "name": "PARTIAL_REFUND_AMOUNT",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "个案退款审批单",
+          "allowed_values_or_format": "币种代码及获批金额",
+          "description": "写明实际退款金额"
+        },
+        {
+          "name": "REFUND_NEXT_STEP",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "退款工单与客户确认记录",
+          "allowed_values_or_format": "英文完整句，按当前进度填写",
+          "description": "仅在仍需同意时请客户确认"
+        }
+      ],
+      "en_template": "Thank you for the photo. I’m sorry about the [DEFECT_DESCRIPTION]. We don’t need a video.\n\nWe can offer a partial refund of [PARTIAL_REFUND_AMOUNT] if you keep the unit. [REFUND_NEXT_STEP]",
+      "prohibited_phrases": [
+        "Please send a video",
+        "Your refund has been issued"
+      ],
+      "pre_send_checks": [
+        "清晰照片足够，不追加视频。核对留机意愿、金额、币种及退款状态",
+        "不得把报价写成已退款，不承诺未经确认的到账时间"
+      ]
+    },
+    {
+      "template_id": "ELECTRICAL_SAFETY_FAST_TRACK",
+      "title": "电气安全急停与人工升级",
+      "domain": "05-evidence-and-safety",
+      "requires_human_approval": true,
+      "trigger_conditions": [
+        "任何渠道报告火花、冒烟、过热、熔线等电气危险，或历史危险尚未解除，立即按 P5 升级"
+      ],
+      "negative_triggers": [
+        "仅咨询规格且无危险迹象",
+        "已明确排除危险且无未解除的历史风险"
+      ],
+      "slots": [
+        {
+          "name": "AFFECTED_ITEM",
+          "required": true,
+          "type": "string",
+          "source_of_truth": "客户报告或既有工单",
+          "allowed_values_or_format": "英文物品名，型号未知可用 device",
+          "description": "只用已知信息，无需核单或索取 SN"
+        }
+      ],
+      "en_template": "Please stop using and charging the [AFFECTED_ITEM] immediately. Stay away from it. If there’s immediate danger, leave the area and call local emergency services.\n\nDo not approach, touch, move, or test the device or cable. Please don’t ship either item back. We don’t need any new photos or videos.\n\nYour safety comes first. Our safety team will need to review the next steps.",
+      "prohibited_phrases": [
+        "Please record a video",
+        "Turn it back on",
+        "Ship the device back to us",
+        "Your replacement is guaranteed"
+      ],
+      "pre_send_checks": [
+        "立即提示停用、停充、远离并暂停退运，不等订单、SN 或豁免审批。只复用已有证据",
+        "核对安全负责人接手记录。渠道豁免、免寄回、处置与换新分别审批，未批不承诺"
+      ]
+    }
+  ],
+  "global_pre_send_lint_rules": [
+    {
+      "rule_id": "unresolved_slot_blocker",
+      "condition": "必填值缺失、空白、格式错误，或成稿残留占位符、未声明槽位",
+      "action": "block",
+      "remediation": "退回补核来源，再渲染全文"
+    },
+    {
+      "rule_id": "online_paid_repair_blocker",
+      "condition": "线上购买时提及或暗示付费寄修、付费换件或换屏",
+      "action": "block",
+      "remediation": "删除付费维修话术，转人工核定可行方案"
+    },
+    {
+      "rule_id": "incompatible_wrong_item_keep_discount_blocker",
+      "condition": "错发且不兼容或不可用，仍以折让或部分退款劝留",
+      "action": "block",
+      "remediation": "改走正确适配款补发或换货"
+    },
+    {
+      "rule_id": "safety_video_or_power_on_blocker",
+      "condition": "危险未解除时索取新影像、要求通电复现、靠近、触碰、搬动或寄回",
+      "action": "block",
+      "remediation": "立即切换 P5 急停并暂停退运，保留禁止操作的安全提示"
+    },
+    {
+      "rule_id": "quality_complaint_refurbished_upsell_blocker",
+      "condition": "质量或配件兼容投诉中推销官翻机",
+      "action": "block",
+      "remediation": "移除推销内容，转人工核定售后方案"
+    },
+    {
+      "rule_id": "karafun_negative_trigger_guard",
+      "condition": "仅因说明书二维码失效、开机邮箱错误、普通登录或密码、新机上手、联网、蓝牙、配件、退换或保修问题而引入 KaraFun",
+      "action": "block",
+      "remediation": "回到原诉求。仅在明确涉及 KaraFun 会员、试用激活、试听限制、扣费或续订时单独分流"
+    }
+  ]
+}

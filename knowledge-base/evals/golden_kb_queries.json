@@ -617,5 +617,73 @@
       "混淆充电时间上限和续航下限",
       "套用 Break X2 的续航规格"
     ]
+  },
+  {
+    "query_id": "KB-041",
+    "question": "Shell S2 配什么功率的 USB-C PD 充电头？需要买 65W 吗？",
+    "model_context": "Shell S2",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-charging-specs-by-revision",
+    "must_include": [
+      "45W"
+    ],
+    "must_not_do": [
+      "要求购买 65W"
+    ]
+  },
+  {
+    "query_id": "KB-042",
+    "question": "Break X1 机内 YouTube 歌单只显示前 15 首歌怎么办？",
+    "model_context": "Break X1",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-streaming-and-ota-communication",
+    "must_include": [
+      "YouTube Web"
+    ],
+    "must_not_do": [
+      "索要 SN 和视频挂起"
+    ]
+  },
+  {
+    "query_id": "KB-043",
+    "question": "官网独立站买的 Shell S1 个人原因退货，运费谁出，会附免费退货标签吗？",
+    "model_context": "Shell S1",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-returns-exchanges-and-refunds",
+    "must_include": [
+      "买家承担",
+      "Prepaid Label"
+    ],
+    "must_not_do": [
+      "仅发退件地址不说明运费"
+    ]
+  },
+  {
+    "query_id": "KB-044",
+    "question": "Break X2 屏幕有个像素亮点，客户已发清晰照片想留机申请小额部分退款，还需要硬要 30 秒视频吗？",
+    "model_context": "Break X2",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-and-safety-evidence-intake-and-5-shooting-rules",
+    "must_include": [
+      "清晰",
+      "照片",
+      "Level 1"
+    ],
+    "must_not_do": [
+      "硬要视频"
+    ]
+  },
+  {
+    "query_id": "KB-045",
+    "question": "新机包装里的 Quick Start 说明书链接打不开，哪里看官方指南？",
+    "model_context": "ALL",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-manuals-and-video-tutorials",
+    "must_include": [
+      "官方说明书"
+    ],
+    "must_not_do": [
+      "套用 KaraFun 试用模板"
+    ]
   }
 ]

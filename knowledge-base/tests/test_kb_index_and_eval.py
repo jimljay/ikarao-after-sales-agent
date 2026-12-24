@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -12,6 +13,10 @@ import query_kb
 REVIEW_IDS = {
     "evidence-social-media-dm-triage-and-handoff",
     "templates-social-media-dm-short-replies",
+    "policies-keep-unit-discount-and-wrong-item-matrix",
+    "evidence-electrical-safety-waiver-and-legacy-channel",
+    "apps-account-password-email-error-and-parental-control",
+    "templates-action-slot-rendering-contract",
 }
 
 
@@ -26,7 +31,7 @@ class IndexAndRetrievalTests(unittest.TestCase):
         self.assertTrue(build_kb_index.DEFAULT_INDEX_PATH.read_bytes() == data.encode("utf-8"),
                         "Stale index. Run build_kb_index.py")
         self.assertEqual(fresh["stats"]["ready_count"], 40)
-        self.assertEqual(fresh["stats"]["excluded_count"], 2)
+        self.assertEqual(fresh["stats"]["excluded_count"], 6)
         self.assertIn(("products-cross-source-spec-discrepancies", "ready"),
                       {(c["id"], c["status"]) for c in fresh["cards"]})
         self.assertEqual({c["id"] for c in fresh["excluded_cards"] if c["status"] == "review"},
@@ -74,10 +79,34 @@ class IndexAndRetrievalTests(unittest.TestCase):
             self.assertEqual(query_kb.search_kb(query, self.index), [])
         self.assertEqual(query_kb.search_kb("续航", self.index, top_k=0), [])
 
+    def test_karafun_negative_triggers(self):
+        for query in ("Quick Start 链接打不开", "New device how to set up"):
+            with self.subTest(query=query):
+                hits = query_kb.search_kb(query, self.index, top_k=1)
+                self.assertTrue(hits)
+                self.assertNotEqual(hits[0]["id"], "apps-and-services-karafun-6month-membership")
+
+    def test_action_slot_templates_schema(self):
+        path = ROOT / "schema/action_slot_templates.json"
+        contract = json.loads(path.read_text(encoding="utf-8-sig"))
+        templates = contract["templates"]
+        self.assertCountEqual([t["template_id"] for t in templates], [
+            "RETURN_GUIDANCE_AND_LABEL",
+            "KEEP_UNIT_DISCOUNT_CHOICE",
+            "WRONG_ITEM_RESHIP_REPLACEMENT",
+            "MINOR_DEFECT_PARTIAL_REFUND",
+            "ELECTRICAL_SAFETY_FAST_TRACK",
+        ])
+        for template in templates:
+            with self.subTest(template_id=template["template_id"]):
+                placeholders = set(re.findall(r"\[([A-Z][A-Z0-9_]*)\]", template["en_template"]))
+                self.assertCountEqual([slot["name"] for slot in template["slots"]], placeholders)
+        self.assertEqual(len(contract["global_pre_send_lint_rules"]), 6)
+
     def test_golden_queries(self):
         queries = json.loads(eval_kb_retrieval.DEFAULT_QUERIES.read_text(encoding="utf-8-sig"))
         report = eval_kb_retrieval.evaluate(queries, self.index)
-        self.assertEqual(report["total"], 40)
+        self.assertEqual(report["total"], 45)
         self.assertEqual(report["leakage"], 0, report["leaks"])
         self.assertGreaterEqual(report["top3_rate"], 0.95, report["misses"])
-        self.assertEqual(report["top3_hits"], 40, report["misses"])
+        self.assertEqual(report["top3_hits"], 45, report["misses"])

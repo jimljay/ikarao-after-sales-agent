@@ -1,6 +1,6 @@
 # Ikarao 售后知识库
 
-六个核心库共 42 张卡片，40 张 `ready` 可供检索，2 张 `review` 待人工确认。先核对[机型](01-products/official-links/manuals-and-video-tutorials.md)、[硬件版本](01-products/revisions-sn/sn-and-hardware-revisions.md)和购买渠道，再选处理步骤。
+六个核心库共 46 张卡片，40 张 `ready` 可供检索，6 张 `review` 待人工确认。先核对[机型](01-products/official-links/manuals-and-video-tutorials.md)、[硬件版本](01-products/revisions-sn/sn-and-hardware-revisions.md)和购买渠道，再选处理步骤。
 
 | 目录 | 用途 |
 |---|---|
@@ -10,6 +10,8 @@
 | 04-policies-and-orders | 订单、配送、退换与保修 |
 | 05-evidence-and-safety | 取证、安全与升级条件 |
 | 06-templates-and-tone | 回复模板与语气 |
+
+[五大动作槽位模板契约](schema/action_slot_templates.json)列出英文模板、必填槽位和发送前检查规则。
 
 [Break X2](01-products/models/break-x2.md) 满电续航按保守口径答复，主机亮屏 ≥ 6 小时、息屏 ≥ 11 小时、无线麦克风 ≥ 20 小时。音量、亮度和灯光会影响实际续航。
 
@@ -33,7 +35,7 @@ python3 knowledge-base/scripts/eval_kb_retrieval.py --min-top3 0.95
 python3 -m unittest discover -s knowledge-base/tests -v
 ```
 
-[知识库 CI 模板](ci/knowledge-base-ci.yml)定义了对知识库或工作流变更的 push 和 pull request 检查（卡片校验、37 条护栏回归、索引比对、40 条黄金查询评测和单元测试）。将模板复制到 `.github/workflows/knowledge-base-ci.yml`（推送需 GitHub Token 具备 `workflow` 权限）即可启用自动 CI。评测命令要求 Top-3 ≥ 95% 且零泄漏，单测另核对 40 条全部命中 Top-3。本地 `raw-sources/pdfs/` 下的 PDF 不入库，CI 不单独运行官网资料核验。
+[知识库 CI 模板](ci/knowledge-base-ci.yml)定义了对知识库或工作流变更的 push 和 pull request 检查（卡片校验、37 条护栏回归、索引比对、45 条黄金查询评测和单元测试）。将模板复制到 `.github/workflows/knowledge-base-ci.yml`（推送需 GitHub Token 具备 `workflow` 权限）即可启用自动 CI。评测命令要求 Top-3 ≥ 95% 且零泄漏，单测另核对 45 条全部命中 Top-3。本地 `raw-sources/pdfs/` 下的 PDF 不入库，CI 不单独运行官网资料核验。
 
 ## 集中审批
 

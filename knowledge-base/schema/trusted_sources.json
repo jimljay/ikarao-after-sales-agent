@@ -159,6 +159,16 @@
       "location_or_url": "ikarao-agent-data/operations.db (read-only aggregated stats) + app/social_inbox.py",
       "ingest_status": "ingested_in_review",
       "description": "基于 815 个真实 FB/IG 私信会话的分布统计、连发行为、跨渠道催单、合规反例及短句情绪特征提炼（全量脱敏，零原始会话落盘）。"
+    },
+    {
+      "source_id": "historical-dec-welcome-audit-30",
+      "name": "2026年12月 Welcome 后 30 个非 KaraFun 售后未闭环 Case 与 12-22~24 工作台草稿/实发审计",
+      "category": "internal_verified_sop",
+      "trust_level": "verified",
+      "default_gate_tier": "yellow",
+      "location_or_url": "cross-project-handoff:退货原因&售后邮件分析 (desensitized thread_ids only)",
+      "ingest_status": "ingested_in_review",
+      "description": "基于 12 月 Welcome 发信后的 30 个非 KaraFun 真实售后未闭环 Case 及 2026-12-22~24 线上工作台 DS 草稿与实发记录逐条倒查（全量脱敏，仅保留 thread_id 证据索引），提炼退货标签/运费承担、留机折让与错发处理、电气安全豁免、全机型充电/App限制/密码重置及 KaraFun 负向触发规则。"
     }
   ]
 }

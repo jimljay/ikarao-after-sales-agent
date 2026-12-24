@@ -8,8 +8,9 @@ channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
+source_id: ["internal-skills-production", "internal-brand-guardrails", "historical-dec-welcome-audit-30"]
 source_ref: ["../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md", "../ikarao-after-sales-agent-optimized/skills/ikarao-evidence-extraction/SKILL.md", "../ikarao-after-sales-agent-optimized/rules/support_workflow.md"]
-updated_at: "2026-12-16"
+updated_at: "2026-12-24"
 ---
 
 # 故障取证、五项拍摄标准与证据归属
@@ -21,12 +22,25 @@ updated_at: "2026-12-16"
 ## 首封与二封
 
 - 首封回应具体影响，只给 1–3 个安全、易在手机上执行的轻自查。二封未解决时一次性补齐决策所需缺项。明确到货即坏或破损可跳过排查。两封都禁止索取收货地址，方案确认后按履约需要再核对。
-- 一次收集订单号和渠道（或含卖家、日期的凭证）、设备 SN、清晰照片或短视频。可开机看 Settings > About，不开机看机身背面或底部接口附近的 SN 贴纸。已给资料跳过。
-- 当前进入 evidence_intake 时优先按阶段处理。新故障仅请提供 SN 和一份已有照片或短片，拍摄不便接受文字。收到任何证据即交人工判断，不再追问或加测。危险优先急停，不复现损坏或危险。
+- 按下方分级一次补齐所需资料，跳过已给信息。需核单时收集订单号和渠道（或含卖家、日期的凭证）。需核 SN 时，可开机看 Settings > About，不开机看机身背面或底部接口附近的 SN 贴纸。
+- 进入 evidence_intake 后，Level 2 新故障仅请提供 SN 和一份已有照片或短片，拍摄不便接受文字。收到任何证据即交人工判断，不再追问或加测。危险优先急停，不复现损坏或危险。
+
+## 免拍视频 / 仅需版本号或照片的故障分级清单
+
+**Level 0（免图免视频，文字/订单号一轮闭环）** 适用于密码重置、Quick Start/手册链接失效、充电器瓦数规格咨询、YouTube 歌单数量上限等端内已知限制，以及仅问政策或延保登记。
+
+**Level 1（仅需静态照片或版本号截图，严禁硬要视频）**
+
+- 静态外观微瑕或屏幕像素亮点，客户愿留机并申请小额部分退款，清晰照片即可提交审批（反例 `1a261d1dbb2bac97`）。
+- 错发配件或物理不兼容，实物对比照即可。
+- 家长控制或 OTA 推送资格核查，只需 `Settings > About` 版本号和 SN（反例 `1a25adf16b35b194`）。
+- 电气安全隐患立即停用，仅复用已有的安全距离照片，严禁通电复现或要求拍摄。
+
+**Level 2（才需 10–30 秒连续视频）** 仅限静态照片无法证实且可安全拍摄的动态或间歇性故障，如断音、闪烁、卡死、按键无响应、充电动态异常。优先复用已有素材，超过 25MB 时引导客户提供云盘链接。
 
 ## 五项拍摄标准
 
-仅供安全且适合拍摄的普通故障参考，优先用已有素材。
+仅适用于可安全拍摄的 Level 2 故障。
 
 1. 光线充足，焦点清晰。
 2. 连续拍摄 10–30 秒，不剪辑。

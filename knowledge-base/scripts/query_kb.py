@@ -31,7 +31,7 @@ SYNONYMS = (
     ("退货", "退运费", "退换货", "运费", "30天", "return", "returns"),
     ("退款", "refund", "refunded"),
     ("实体店", "线下门店", "门店", "经销商", "渠道", "dealer", "retailer"),
-    ("会员", "激活", "兑换", "karafun", "membership", "redeem", "activate", "activation"),
+    ("会员", "激活", "兑换", "新邮箱", "提示付费", "仍见付费", "karafun", "membership", "redeem", "activate", "activation"),
     ("保护膜", "麦槽", "不充", "触点", "dock", "protective film"),
     ("铭牌", "原配", "nameplate"),
     ("功率", "峰值", "rms", "wattage", "peak power"),

@@ -10,9 +10,9 @@ hardware_rev: "ALL"
 channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
-source_id: ["official-support-v4-guided", "candidate-feishu-docs", "internal-skills-production"]
+source_id: ["official-support-v4-guided", "candidate-feishu-docs", "internal-skills-production", "historical-dec-welcome-audit-30"]
 source_ref: ["raw-sources/official-pages/guided-help.json", "raw-sources/official-pages/videos.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md"]
-updated_at: "2026-12-17"
+updated_at: "2026-12-24"
 ---
 
 # 第三方流媒体 App 使用与 OTA 更新沟通
@@ -24,6 +24,14 @@ updated_at: "2026-12-17"
 麦克风实体播放、暂停和切歌键仅控制 **Local Music**，部分型号也支持基础蓝牙播放控制。第三方流媒体 App 不支持这些实体键，请使用 App 内的播放控件。若屏幕操作正常，仅实体键无法切歌，先解释控制范围。
 
 官方教学视频参考 ID 为 `sCTsgLwce_c`、`1Lnbj2-sU8A`、`l1cZt7frhrM`、`DWO5aJ6Bdqw`。发送前核对视频内容与客户界面。
+
+## 端内 App 已知限制与替代用法
+
+**YouTube 歌单显示数量上限**（如仅显示前 15 首，`1a28f7b2a25a214d`）属于端内客户端或第三方接口的显示限制，非硬件故障。**严禁因此索要 SN 或 10–30 秒视频挂起工单**。仅在全局闪退或无法加载时按动态故障取证。
+
+可直接建议客户打开 `More Apps → YouTube Web` 网页端、搜索单曲播放或把长歌单拆成短歌单，也可通过手机蓝牙播放伴奏。
+
+**建曲库与歌词/输入边界**。先区分在线流媒体歌单与本地 U 盘/TF 卡曲库。未核实具体机型时，不承诺离线歌词同步或支持特定第三方输入法。
 
 ## 先判断客户遇到的具体问题
 
