@@ -348,12 +348,18 @@ def recovery_available(mailbox_id):
 
 
 def lookup(store,view,email,require_archived=None, *, stored_only=False, archived_worker=False, recovery=False):
-    from app import stored_mail
+    from app import activation_pending, stored_mail
 
     access=activation_access()
     if isinstance(access,dict):
         return access
     cfg,provider,authorization=access
+    if not stored_only and activation_pending.enabled():
+        from app.mail_sync import store as mail_store
+        activation_pending.schedule(mail_store(),store,view,email)
+        if archived_worker:
+            return result('unavailable','batch_in_progress')
+        stored_only=True
     return scoped_lookup(store,view,email,cfg,authorization,'activation-only-scoped-v4',provider,result,
                          require_archived=require_archived,stored_only=stored_only,archived_worker=archived_worker,
                          save_activation=stored_only or archived_worker or stored_mail.enabled(),recovery=recovery)

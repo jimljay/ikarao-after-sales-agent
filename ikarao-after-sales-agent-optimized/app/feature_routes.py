@@ -570,7 +570,7 @@ class CustomerEdit(BaseModel):
 
 @router.get('/threads/{thread_id}/customer-profile')
 async def customer(thread_id:str):
-    from app import stored_mail
+    from app import activation_pending, stored_mail
     from app.mail_sync import store as mail_store
     stored_only=stored_mail.enabled()
     view,email=await customer_view(thread_id,stored_only=stored_only)
@@ -651,7 +651,7 @@ async def customer(thread_id:str):
     if activation.get('serial_number') and (activation['serial_number']!=profile['product_summary'].get('serial_number')
             or activation.get('message_id')!=inquiry.get('latest_message_id')):
         activation=lookup_status('unavailable','changed')
-    response={'image_evidence':images,'shipment_channel':shipment,'activation':activation,'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
+    response={'image_evidence':images,'shipment_channel':shipment,'activation':activation,'activation_queue':activation_pending.enabled(),'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
     # scoped_view has already verified each turn belongs to this customer.
     from app.email_parser import is_website_support_form
     latest = scoped['turns'][-1] if scoped['turns'] else {}
@@ -662,6 +662,23 @@ async def customer(thread_id:str):
         from app import mailboxes
         await asyncio.to_thread(mailboxes.recheck)
     return response
+
+
+@router.api_route('/threads/{thread_id}/activation-status',methods=['GET','POST'])
+async def pending_activation(thread_id:str,request:Request):
+    from app import activation_pending, company_device_lookup, stored_mail
+    from app.mail_sync import store as mail_store
+
+    if not stored_mail.enabled() or not activation_pending.enabled():
+        raise HTTPException(404,'激活时间后台查询暂未启用。')
+    view,email=await customer_view(thread_id,include_readings=False,stored_only=True)
+    profiles,archive=store(),mail_store()
+    if request.method=='POST':
+        queued=await asyncio.to_thread(activation_pending.schedule,archive,profiles,view,email,focus=True)
+    else:
+        queued=await asyncio.to_thread(activation_pending.waiting,archive,profiles,view,email)
+    result=await asyncio.to_thread(company_device_lookup.lookup,profiles,view,email,stored_only=True)
+    return {'activation':result,'waiting':queued}
 
 
 class ERPRefresh(BaseModel):

@@ -104,9 +104,16 @@ def preview(archive,profiles,*,state='pending',since=0,limit=5000):
 
 def enqueue_confirmed(archive,profiles,thread):
     """A just-read attachment can become eligible after the original worker finished."""
+    from app import activation_pending
+
     if not authorization(archive) or profiles.mailbox!=archive.mailbox:
         return
     view,saved=inspect(archive,profiles,thread,'pending',rebuild=True)
+    if activation_pending.enabled():
+        email=identity(view,archive.mailbox) if view else ''
+        if email:
+            activation_pending.schedule(archive,profiles,view,email)
+        return
     if view and saved.get('recheck_due'):
         with archive.connection() as db:
             db.execute(STORE_JOB,(archive.mailbox,thread,job_revision(view,'event'),MAX_ATTEMPTS))
@@ -187,10 +194,11 @@ def finish(archive,thread,due,outcome):
 
 
 def run(archive):
-    """Run only from the background profile worker; opening a mail cannot enqueue or query."""
+    """Run ordinary recovery when no dedicated pending queue owns lookups."""
+    from app import activation_pending
     from app.feature_routes import store
 
-    if not authorization(archive):
+    if activation_pending.enabled() or not authorization(archive):
         return
     with archive.connection() as db:
         cooling=db.execute('SELECT 1 FROM mail_history_summary_budget '

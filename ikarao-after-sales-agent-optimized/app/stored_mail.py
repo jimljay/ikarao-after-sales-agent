@@ -243,7 +243,7 @@ def claim_profile(archive, *, prepare_orders=False):
 
 
 async def enrich_profile(archive):
-    from app import activation_recovery, company_device_lookup, customer_erp, document_reading, mailboxes, shipment_channel
+    from app import activation_pending, activation_recovery, company_device_lookup, customer_erp, document_reading, mailboxes, shipment_channel
     from app.customer_history import identity
     from app.customer_profiles import scoped_view
     from app.erp_compact_profile import authorization_scope
@@ -252,6 +252,8 @@ async def enrich_profile(archive):
 
     binding = mailboxes.current.get()
     if not binding or binding.actor_id or binding.box['email'].casefold()!=archive.mailbox:
+        return
+    if await asyncio.to_thread(activation_pending.foreground_due,binding.box['id'],time.time()):
         return
     order_authority = authorization_scope(binding.settings)
     granted = await asyncio.to_thread(claim_profile,archive,prepare_orders=bool(order_authority))

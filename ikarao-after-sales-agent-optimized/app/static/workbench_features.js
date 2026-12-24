@@ -2279,10 +2279,12 @@ const customerKeys=['product','serial_number','channel','order_number','phone'];
 const purchaseKeys=['product','serial_number','channel','order_number','address'];
 let customerRequest=0,customerSaving=false,productEditBase=null,customerTurnKey='',customerReading=false;
 let customerMessage='',customerStaleMessage='';
+let activationWatch=null;
 const customerCurrent=(request,thread)=>request===customerRequest&&customerThread===thread&&selected?.thread_id===thread;
 const textField=value=>typeof value==='string'?value:'';
 const factText=value=>value===undefined||value===null||String(value).trim()===''?'<span class="customer-empty">—</span>':esc(String(value));
 function resetCustomer(){
+  clearTimeout(activationWatch?.timer);activationWatch=null;
   clearActivation();
   $('thread-priority').classList.add('hidden');$('contact-evidence').textContent='';$('activation-status').textContent='';
   clearTimeout(customerPollTimer);photoWatch=null;++erpReadVersion;++erpOpVersion;erpBusy=false;erpError='';erpLinkEdits.clear();
@@ -2456,6 +2458,35 @@ function syncActivation(serial){
   $('activation-status').textContent='激活时间 · '+note;
   if(state==='error'||state==='changed')$('customer-retry').classList.remove('hidden');
 }
+function watchPendingActivation(){
+  if(demo||!customerData?.activation_queue||customerStaleMessage||!customerTurnKey||tab!=='drafts')return;
+  const serial=conversationValues().serial_number;
+  if(!serial||customerData.activation?.serial_number===serial&&customerData.activation.first_activated_at)return;
+  const request=customerRequest,thread=customerThread,key=customerTurnKey;
+  if(activationWatch?.request===request&&activationWatch.key===key&&activationWatch.serial===serial)return;
+  clearTimeout(activationWatch?.timer);
+  const watch=activationWatch={request,key,serial,timer:null};
+  const path='/review/threads/'+encodeURIComponent(thread)+'/activation-status';
+  const current=()=>activationWatch===watch&&customerCurrent(request,thread)&&customerTurnKey===key&&
+        conversationValues().serial_number===serial&&!customerStaleMessage&&tab==='drafts';
+  const next=(focus,ms)=>{watch.timer=setTimeout(()=>check(focus),ms)};
+  async function check(focus){
+    if(!current())return;
+    if(document.hidden){next(focus,8000);return}
+    try{
+      const value=focus?await api(path,'POST',{}):await api(path);
+      if(!current())return;
+      const result=value.activation;
+      if(result?.message_id&&result.message_id!==latestMessageId(selected)||result?.serial_number&&result.serial_number!==serial)return;
+      if(result){
+        customerData.activation=value.waiting&&!result.first_activated_at?{...result,status:'pending',reason:'not_saved'}:result;
+        syncActivation(serial);
+      }
+      if(value.waiting)next(false,6000);
+    }catch(e){if(current()&&e.status!==403&&e.status!==404)next(focus,8000)}
+  }
+  next(true,0);
+}
 function customerEditMode(enabled){
   $('consultation-models').classList.toggle('hidden',enabled);
   customerEditing=enabled;$('customer-profile-panel').classList.toggle('editing',enabled);
@@ -2517,7 +2548,7 @@ function fillCustomer(){
   const snWarning=conflict?'SN 信息有冲突，请核对。':uncertain?'图片中的 SN 待核对。':'';
   $('customer-conflict-status').textContent=snWarning+(p.conflicts?.length?'资料存在差异，保留各来源，待核对。':'');
   $('customer-retry').classList.add('hidden');$('customer-sources').classList.remove('hidden');$('customer-profile-panel').setAttribute('aria-busy','false');
-  renderCompactProduct();customerEditMode(false);renderCandidates();renderImageEvidence();renderErp();rememberCustomer();
+  renderCompactProduct();customerEditMode(false);renderCandidates();renderImageEvidence();renderErp();rememberCustomer();watchPendingActivation();
 }
 // Only server-classified, scoped evidence belongs here. Do not search OCR
 // text, infer a purchase, or copy image values into the reply or profile.
@@ -2793,7 +2824,9 @@ async function reconcileErpProfile(request,thread,readVersion=erpReadVersion){
   const changed=value.profile&&(value.profile.revision>customerData.profile.revision||value.inquiry?.revision>(customerData.inquiry?.revision??-1)||
     value.inquiry?.resolution_status!==customerData.inquiry?.resolution_status||deviceSnapshot(value)!==deviceSnapshot(customerData));
   if(!customerEditing&&!customerSaving){
-    customerData.activation=value.activation;customerData.shipment_channel=value.shipment_channel;
+    if(!customerData.activation_queue||!activationWatch||value.activation?.first_activated_at)
+      customerData.activation=value.activation;
+    customerData.shipment_channel=value.shipment_channel;
   }
   if(changed&&!customerEditing&&!customerSaving)customerData={...customerData,profile:value.profile,inquiry:value.inquiry,image_evidence:value.image_evidence,candidates:value.candidates||customerData.candidates};
   else if(changed){
@@ -2809,7 +2842,7 @@ function scheduleProfilePoll(request,thread,attempt=0){
   if(!customerCurrent(request,thread)||customerStaleMessage)return;
   clearTimeout(customerPollTimer);
   const readingPhoto=customerData?.inquiry?.sn_reading_pending===true||imageRows(customerData?.image_evidence?.images).some(r=>r.status==='pending'&&customerImage(r));
-  const pendingActivation=customerData?.activation?.status==='pending'&&attempt<6&&!customerEditing&&!customerSaving;
+  const pendingActivation=!customerData?.activation_queue&&customerData?.activation?.status==='pending'&&attempt<6&&!customerEditing&&!customerSaving;
   const pendingInquiry=readingPhoto||customerData?.inquiry?.resolution_status==='pending';
   const watch=photoWatch;
   // A draft's old pending snapshot must not keep polling a finished profile.
@@ -2820,7 +2853,7 @@ function scheduleProfilePoll(request,thread,attempt=0){
   const missingSerial=!customerData.inquiry?.sn_manual&&!conversationValues().serial_number&&!serialState().conflict&&!serialState().uncertain;
   const pendingPhoto=watch&&!watch.deferred&&(watch.refresh||(awaitingLabel&&(missingSerial||
     (customerData.image_evidence?.version===1&&watch.attempt<2))));
-  if(customerData?.activation?.status==='pending'&&customerData.activation.reason!=='not_saved'&&attempt>=6&&!customerEditing&&!customerSaving){
+  if(!customerData?.activation_queue&&customerData?.activation?.status==='pending'&&customerData.activation.reason!=='not_saved'&&attempt>=6&&!customerEditing&&!customerSaving){
     customerData.activation={status:'error',reason:'timeout'};syncActivation(conversationValues().serial_number);
   }
   if((watch?.deferred||!pendingInquiry&&!pendingPhoto&&!pendingActivation)&&customerData?.erp?.status!=='loading')return;

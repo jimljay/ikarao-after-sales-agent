@@ -504,6 +504,24 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     check_clean_fields()
     sn_reply('SLX1-DEMO002',['Break X1'],sn_color='',sn_conflict=False)
     assert full.inner_text()=='SLX1-DEMO002' and chips.inner_text()=='Break X1'
+    page.evaluate("""()=>{
+      const previous=window.fetch;
+      fixture.restoreActivationFetch=()=>{window.fetch=previous;delete fixture.profiles.alpha.activation_queue};
+      fixture.profiles.alpha.activation_queue=true;
+      fixture.activationTrace=[];
+      window.fetch=(path,opt)=>{
+        if(!String(path).endsWith('/activation-status'))return previous(path,opt);
+        const focus=opt?.method==='POST';fixture.activationTrace.push(focus?'priority':'poll');
+        const activation={status:focus?'pending':'found',first_activated_at:focus?null:'2026-10-11 13:43:10',
+                          serial_number:'SLX1-DEMO002',message_id:'demo-current',environment:'production'};
+        return Promise.resolve(new Response(JSON.stringify({waiting:focus,activation}),{headers:{'content-type':'application/json'}}));
+      }
+    }""")
+    sn_reply('SLX1-DEMO002',['Break X1'],sn_color='',sn_conflict=False)
+    page.wait_for_function("fixture.activationTrace.join(',')==='priority,poll'",timeout=9000)
+    page.wait_for_function("document.getElementById('activation-time').textContent==='2026-10-11 13:43:10'")
+    page.evaluate("fixture.restoreActivationFetch()")
+    passed('Opened pending device claims priority asynchronously and paints its stored activation without reopening')
     sn_reply('BKX2-DEMO003',[])
     assert chips.inner_text()=='—' and full.inner_text()=='BKX2-DEMO003'
     sn_reply('',[],sn_conflict=True)

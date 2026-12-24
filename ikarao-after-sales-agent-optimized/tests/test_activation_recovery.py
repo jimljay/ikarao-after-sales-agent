@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -92,6 +93,33 @@ class ActivationRecovery(unittest.TestCase):
         owner,miss=devices.claim(profiles,key,save_activation=True,recovery=True)
         self.assertEqual((owner,miss['status']),('','not_found'))
         self.assertTrue(devices.claim(profiles,'new-confirmed-binding',save_activation=True)[0])
+
+    def test_pending_activation_endpoint_prioritizes_visible_inbox_without_outbound_requests(self):
+        client=login()
+        with tempfile.TemporaryDirectory() as directory, self.recovery_environment(), \
+             patch.dict(os.environ,MAIL_ACTIVATION_PENDING_QUEUE=str(Path(directory)/'queue.db')), \
+             patch.object(devices,'fetch',side_effect=AssertionError('profile request must not access the provider')):
+            queue=Path(directory)/'queue.db'
+            with sqlite3.connect(queue) as db:
+                db.executescript('''CREATE TABLE meta (key TEXT PRIMARY KEY,value TEXT);
+                    CREATE TABLE provider(query_group TEXT PRIMARY KEY,state TEXT DEFAULT 'pending',attempt INTEGER DEFAULT 0,due REAL DEFAULT 0);
+                    CREATE TABLE member(key TEXT PRIMARY KEY,mailbox TEXT,thread TEXT,message TEXT,category TEXT,query_group TEXT,status TEXT DEFAULT 'pending');
+                    CREATE TABLE activation_open_priority (query_group TEXT PRIMARY KEY,focused_at REAL,expires REAL);''')
+            archive=mail_sync.store()
+            self.case(archive,'visible-pending',S3)
+            self.case(archive,'old-pending',OLD,age=500)
+            self.case(archive,'already-replied',X2,state='replied')
+            path='/review/threads/visible-pending/activation-status'
+            self.assertFalse(client.get(path).json()['waiting'])
+            self.assertTrue(client.post(path,json={}).json()['waiting'])
+            self.assertTrue(client.get(path).json()['waiting'])
+            for thread in ('old-pending','already-replied'):
+                self.assertFalse(client.post(f'/review/threads/{thread}/activation-status',json={}).json()['waiting'])
+            with sqlite3.connect(queue) as db:
+                self.assertEqual(db.execute('SELECT thread FROM member').fetchall(),[('visible-pending',)])
+                self.assertEqual(db.execute('SELECT count(*) FROM activation_open_priority').fetchone()[0],1)
+            self.case(archive,'visible-pending',S3,state='replied')
+            self.assertFalse(client.get(path).json()['waiting'])
 
     def test_terminal_and_missing_jobs_recover_only_confirmed_sn_and_keep_results(self):
         client=login()
