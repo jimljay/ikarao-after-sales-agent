@@ -212,13 +212,18 @@ def confirmed(store, view, email, *, require_archived=False, stored_only=False):
     if mid!=latest:return '', '', 'changed'
     profile=store.customer(email)
     summary,ambiguous,sources=product_summary(current,email,inquiry,profile,store.mailbox,True)
+    if not summary.get('serial_number') and 'serial_number' not in ambiguous:
+        from app import stored_mail
+        if stored_mail.enabled():
+            from app.erp_compact_profile import applied
+            applied(store,current,email,inquiry,profile,summary,ambiguous,sources)
     serial=summary.get('serial_number','')
     origin=sources.get('serial_number',{})
     manual=origin.get('method')=='manual'
     if 'serial_number' in ambiguous or (inquiry.get('sn_conflict') and not manual):return mid,'','serial_conflict'
     if not queryable_serial(serial):
         return mid,'','no_confirmed_serial'
-    if origin.get('method') not in {'manual','customer_subject','customer_mail','attachment_ocr','forwarded_receipt','attachment_format'}:
+    if origin.get('method') not in {'manual','customer_subject','customer_mail','attachment_ocr','forwarded_receipt','attachment_format','lingxing_readonly'}:
         return mid,'','no_confirmed_serial'
     if origin['method']=='attachment_ocr' and origin.get('reading_reliability') not in {'text','high_confidence_ocr'}:
         return mid,'','no_confirmed_serial'

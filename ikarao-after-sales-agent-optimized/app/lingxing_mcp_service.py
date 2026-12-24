@@ -66,6 +66,17 @@ def matching_metadata(row):
     return {'buyer_emails':list(set(emails)),'store_id':str(row.get('store_id') or row.get('sid') or row.get('sellerId') or '')}
 
 
+def profile_buyers(row):
+    """Only explicit buyer fields can own a compact order projection."""
+    fields = ('buyer_email','buyerEmail')
+    values = [row.get(field) for field in fields]
+    for key in ('buyer_info','buyerInfo'):
+        buyer = row.get(key)
+        if isinstance(buyer,dict):
+            values.extend(buyer.get(field) for field in (*fields,'email'))
+    return sorted({value.strip().lower() for value in values if isinstance(value,str) and '@' in value})
+
+
 def machine_serials(row):
     # Generic `sn` often means shipment/document number in Lingxing. Only
     # explicitly machine/device serial fields qualify, never SKU/ASIN/order IDs.
@@ -96,10 +107,13 @@ def sanitize_amazon_order(row: Dict[str, Any]) -> Dict[str, Any]:
         )
     return {
         '_match':matching_metadata(row),
+        "_profile_buyer_emails": profile_buyers(row),
         "platform": "Amazon",
         "store_name": row.get("sellerName"),
         "marketplace": row.get("marketplace"),
         "platform_order_no": row.get("amazonOrderId"),
+        "_profile_order_numbers": [row["amazonOrderId"]] if row.get("amazonOrderId") else [],
+        "_profile_order_groups": [[row["amazonOrderId"]]] if row.get("amazonOrderId") else [],
         "order_status": row.get("orderStatus"),
         "fulfillment_channel": row.get("fulfillmentChannel"),
         "purchase_time": row.get("purchaseDateLocal") or row.get("purchaseDate"),
@@ -117,7 +131,7 @@ def sanitize_multiplatform_order(row: Dict[str, Any]) -> Dict[str, Any]:
     Return customer-support-relevant multi-platform (Shopify / independent store) order fields.
     Explicitly strips internal cost/profit fields (cg_price_amount, gross_profit_amount, transaction_info).
     """
-    raw_items = row.get("order_item") or []
+    raw_items = row.get("order_item") or row.get("item_info") or []
     items = []
     for item in raw_items:
         if not isinstance(item, dict):
@@ -125,17 +139,27 @@ def sanitize_multiplatform_order(row: Dict[str, Any]) -> Dict[str, Any]:
         items.append(
             {
                 "sku": item.get("local_sku") or item.get("sku") or item.get("msku"),
-                "title": item.get("product_name") or item.get("title") or item.get("item_name"),
+                "title": item.get("product_name") or item.get("local_product_name") or item.get("title") or item.get("item_name"),
                 "quantity": item.get("quantity"),
+                "_profile_order_numbers": [str(item[key]) for key in ("platform_order_name","platform_order_no") if item.get(key)],
+                "_profile_line_id": str(item.get("order_item_id") or item.get("id") or ""),
+                "_profile_local_sku": str(item.get("local_sku") or ""),
+                "_profile_store_id": str(item.get("store_id") or ""),
             }
         )
 
     platform_orders = []
-    for p in row.get("order_platform") or []:
+    order_groups = []
+    for p in row.get("order_platform") or row.get("platform_info") or []:
         if isinstance(p, dict):
             no = p.get("platform_order_name") or p.get("platform_order_no")
             if no:
                 platform_orders.append(str(no))
+            if no:
+                order_groups.append([str(p[key]) for key in ("platform_order_name","platform_order_no") if p.get(key)])
+    if not order_groups:
+        explicit = [str(row[key]) for key in ("platform_order_name","platform_order_no") if row.get(key)]
+        order_groups = [explicit] if explicit else []
 
     tracking_numbers = [
         str(x)
@@ -145,10 +169,13 @@ def sanitize_multiplatform_order(row: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         '_match':matching_metadata(row),
+        "_profile_buyer_emails": profile_buyers(row),
         "platform": row.get("platform_name") or row.get("platform_code"),
         "store_name": row.get("store_name"),
         "platform_order_no": platform_orders[0] if platform_orders else (row.get("reference_no") or row.get("global_order_no")),
         "global_order_no": row.get("global_order_no"),
+        "_profile_order_numbers": [value for group in order_groups for value in group],
+        "_profile_order_groups": order_groups,
         "order_status": row.get("status_name") or row.get("status"),
         "order_sub_status": row.get("status_sub_name"),
         "cancel_status": row.get("cancel_status"),
@@ -163,6 +190,26 @@ def sanitize_multiplatform_order(row: Dict[str, Any]) -> Dict[str, Any]:
         "items": items,
         'sn':machine_serials(row),
     }
+
+
+def covered_order_page(payload, rows, limit, *, require_total=False):
+    total = payload.get('total')
+    if isinstance(total,str) and total.isascii() and total.isdecimal() and len(total) <= 12:
+        total = int(total)
+    if total is None and not require_total:
+        total = len(rows)
+    if require_total:
+        return type(total) is int and total == len(rows) < limit
+    return type(total) is int and 0 <= total <= len(rows) < limit
+
+
+def public_order(row):
+    """Exclude private order-to-item matching evidence from legacy tool callers."""
+    result = {key:value for key,value in row.items()
+              if not key.startswith(('_profile_', '_verified_outbound_'))}
+    result['items'] = [{key:value for key,value in item.items() if not key.startswith('_profile_')}
+                       for item in row.get('items', [])]
+    return result
 
 
 class LingxingMCPService:
@@ -183,7 +230,7 @@ class LingxingMCPService:
         if not result.get('ok'):result['error_code']=upstream_error(str(result.get('error',''))+' '+str(result.get('code','')))
         return result
 
-    async def _query_amazon_order(self, order_id: str) -> List[Dict[str, Any]]:
+    async def _query_amazon_order(self, order_id: str, *, require_total=False) -> List[Dict[str, Any]]:
         """Query Amazon sales order across two rolling 360-day windows (respecting Lingxing's 12-month limit)."""
         today = dt.date.today()
         windows = [
@@ -211,21 +258,21 @@ class LingxingMCPService:
             payload = res.get("payload") or {}
             if not isinstance(payload,dict) or not isinstance(payload.get('data'),list):raise RuntimeError('Lingxing response shape mismatch')
             rows = payload['data']
-            self._coverage_complete &= payload.get('total',len(rows))<=len(rows) and len(rows)<50
+            self._coverage_complete &= covered_order_page(payload,rows,50,require_total=require_total) and not failed
             if rows:
                 return [sanitize_amazon_order(r) for r in rows if isinstance(r, dict)]
         if failed:
             raise ERPQueryError(failure_code)
         return []
 
-    async def _query_multiplatform_order(self, order_id: str = "", buyer_email: str = "") -> List[Dict[str, Any]]:
+    async def _query_multiplatform_order(self, order_id: str = "", buyer_email: str = "", *, require_total=False) -> List[Dict[str, Any]]:
         """Query Shopify / independent store & multi-platform orders in Lingxing Order Management."""
         attempts: List[tuple[str, List[str]]] = []
         failed = False;failure_code='query_failed'
         if order_id:
             clean_id = order_id.strip()
             candidates = [clean_id]
-            if not clean_id.startswith("#") and clean_id.isdigit():
+            if not clean_id.startswith("#") and (require_total or clean_id.isdigit()):
                 candidates.append(f"#{clean_id}")
             attempts.append(("platform_order_name", candidates))
             attempts.append(("reference_no", [clean_id]))
@@ -250,7 +297,7 @@ class LingxingMCPService:
             payload = res.get("payload") or {}
             if not isinstance(payload,dict) or not isinstance(payload.get('list'),list):raise RuntimeError('Lingxing response shape mismatch')
             rows = payload['list']
-            self._coverage_complete &= payload.get('total',len(rows))<=len(rows) and len(rows)<50
+            self._coverage_complete &= covered_order_page(payload,rows,50,require_total=require_total) and not failed
             if rows:
                 result=[]
                 for row in rows:
@@ -259,19 +306,23 @@ class LingxingMCPService:
                     # A combined/split OMS row may represent multiple platform
                     # orders. Preserve the exact queried order, never assume the
                     # first nested number identifies the customer's purchase.
-                    known=[str(p.get(k) or '') for p in row.get('order_platform',[]) if isinstance(p,dict) for k in ('platform_order_name','platform_order_no')]
+                    known=value['_profile_order_numbers']
                     if order_id:
                         exact=next((n for n in known if n.lstrip('#').upper()==order_id.lstrip('#').upper()),None)
                         if exact:value['platform_order_no']=exact
                         elif known:continue
                     result.append(value)
-                return result
+                if result:
+                    return result
         if failed:
             raise ERPQueryError(failure_code)
         return []
 
+    async def query_profile_orders(self, order_id: str) -> Dict[str, Any]:
+        return await self.query_order_by_id_or_email(order_id=order_id, include_profile_evidence=True)
+
     async def query_order_by_id_or_email(
-        self, order_id: str = "", buyer_email: str = ""
+        self, order_id: str = "", buyer_email: str = "", *, include_profile_evidence=False
     ) -> Dict[str, Any]:
         """Unified read-only order lookup across Amazon + Shopify/independent store via Lingxing MCP."""
         order_id = (order_id or "").strip()
@@ -282,10 +333,11 @@ class LingxingMCPService:
         orders: List[Dict[str, Any]] = []
         self._coverage_complete=True
         if order_id and AMAZON_ORDER_RE.match(order_id):
-            orders.extend(await self._query_amazon_order(order_id))
+            orders.extend(await self._query_amazon_order(order_id,require_total=include_profile_evidence))
 
-        if not orders:
-            orders.extend(await self._query_multiplatform_order(order_id=order_id, buyer_email=buyer_email))
+        if not orders or include_profile_evidence:
+            orders.extend(await self._query_multiplatform_order(order_id=order_id,buyer_email=buyer_email,
+                                                                require_total=include_profile_evidence))
 
         if not orders:
             return {
@@ -293,7 +345,9 @@ class LingxingMCPService:
                 "message": "No matching result within the queried scope; this does not establish that the customer did not purchase. Amazon buyer-email lookup is not supported by this adapter.",
             }
 
-        return {"status": "found", "source": "lingxing_mcp", "orders": orders,'coverage_complete':self._coverage_complete}
+        return {"status": "found", "source": "lingxing_mcp",
+                "orders": orders if include_profile_evidence else [public_order(row) for row in orders],
+                'coverage_complete':self._coverage_complete}
 
     async def query_after_sales_work_orders(self, order_id: str, store_id: str = '') -> Dict[str, Any]:
         """Check whether an existing after-sales work order (return/replacement/refund) exists in Lingxing."""

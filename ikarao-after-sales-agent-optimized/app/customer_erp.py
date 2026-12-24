@@ -105,6 +105,7 @@ class ERPStore:
                 value['orders'].append(candidate)
             else:
                 value['orders']=[o for o in value['orders'] if o['id']!=identifier]
+                value['_compact_orders']={k:v for k,v in value.get('_compact_orders',{}).items() if v.get('link_id')!=identifier}
                 candidate['match_status']='rejected'
                 if not any(o['id']==identifier for o in value['pending']):value['pending'].append(candidate)
             value['status']='partial' if value.get('pending') else 'ready'
@@ -117,21 +118,35 @@ class ERPStore:
 def inputs(context,s):
     from app.customer_history import identity
     from app.customer_profiles import scoped_view
+    from app.erp_compact_profile import order_key
     from app.workbench_features import extract_candidates
+
     email=identity(context,s.mailbox)
     scoped=scoped_view(context,email,s.mailbox) if email else {**context,'turns':[]}
     candidates=extract_candidates(scoped)
-    orders=sorted({c['value'].strip().lstrip('#').upper() for c in candidates if c['field']=='order_number'})
-    platforms={c['value'].lower() for c in candidates if c['field']=='channel'}
+    orders={order_key(row['value']) for row in candidates if row['field']=='order_number'}
+    platforms={row['value'].lower() for row in candidates if row['field']=='channel'}
+    turns=scoped.get('turns', [])
+    mid=turns[-1].get('id') if turns else None
+    priority=[order_key(row['value']) for row in candidates if row['field']=='order_number'
+              and row.get('message_id')==mid]
     # Only a server-owned saved customer record may add manual order hints.
     try:
         from app.customer_profiles import store as profiles
         profile=profiles().customer(email) if email else {}
-        orders=sorted(set(orders)|{p['order_number'].strip().lstrip('#').upper() for p in profile.get('purchases',[]) if p.get('order_number') and p.get('source_thread')==context.get('thread_id')})
-        if profile.get('fields',{}).get('order_number'):orders=sorted(set(orders)|{profile['fields']['order_number'].strip().lstrip('#').upper()})
-    except Exception:pass
-    key=hashlib.sha256(json.dumps([email,orders,sorted(platforms)],ensure_ascii=False).encode()).hexdigest()
-    return email,key,orders[:5],platforms,len(orders)>5
+        orders.update(order_key(row['order_number']) for row in profile.get('purchases', [])
+                      if row.get('order_number') and row.get('source_thread')==context.get('thread_id'))
+        if profile.get('fields',{}).get('order_number'):
+            manual=order_key(profile['fields']['order_number'])
+            orders.add(manual)
+            origin=profile.get('sources',{}).get('order_number',{})
+            if origin.get('method')=='manual' and origin.get('thread_id')==context.get('thread_id'):
+                priority.insert(0,manual)
+    except Exception:
+        pass
+    key=hashlib.sha256(json.dumps([email,sorted(orders),sorted(platforms)],ensure_ascii=False).encode()).hexdigest()
+    hints=list(dict.fromkeys(priority+sorted(orders)))
+    return email,key,hints[:5],platforms,len(hints)>5
 
 
 def sn_summary(orders,baseline=None):
@@ -154,7 +169,7 @@ def sn_summary(orders,baseline=None):
 
 
 def public(value):
-    result={k:copy.deepcopy(v) for k,v in value.items() if k!='pending'}
+    result={k:copy.deepcopy(v) for k,v in value.items() if k not in {'pending','_compact_orders','_compact_authority'}}
     # Confirmation actors/reasons stay in the private audit table; the order
     # row is a display object, not a place for internal review notes.
     for order in result.get('orders',[]):
@@ -234,7 +249,9 @@ async def prepare(context,settings=None,s=None,service=None,force=False,kb=None,
             if cached['status']!='loading':return public(cached)
             await asyncio.sleep(.1)
         return {**public(cached),'status':'failed','error_code':'preparation_timeout','orders':[]}
-    value={'status':'ready','orders':[],'pending':[],'sn':{'status':'not_exposed','message':CAPABILITIES['message']},'coverage':{'amazon_email_lookup':False,'order_hint_limit':5,'limited':limited}}
+    from app.erp_compact_profile import authorization_scope
+    value={'status':'ready','orders':[],'pending':[],'_compact_orders':{},'sn':{'status':'not_exposed','message':CAPABILITIES['message']},'coverage':{'amazon_email_lookup':False,'order_hint_limit':5,'limited':limited}}
+    value['_compact_authority']=authorization_scope(settings)
     failed=False
     try:
         service=service or backend(settings)
@@ -242,15 +259,29 @@ async def prepare(context,settings=None,s=None,service=None,force=False,kb=None,
             value.update(status='not_configured',message='领星只读接口未配置，未核实订单。')
         else:
             raw_orders=[];errors=[];coverage_complete=True
+            exact_profile_rows={}
             async with asyncio.timeout(45):
                 # Order hints first. Exact email fallback is multi-platform only.
+                profile_lookup=getattr(type(service),'query_profile_orders',None)
                 for oid in hints:
                     try:
-                        result=await bounded(service.query_order_by_id_or_email,order_id=oid,buyer_email='')
+                        if profile_lookup:
+                            result=await bounded(service.query_profile_orders,order_id=oid)
+                        else:
+                            result=await bounded(service.query_order_by_id_or_email,order_id=oid,buyer_email='')
                         if result.get('status')=='found':
-                            raw_orders.extend(result.get('orders',[]));coverage_complete &= result.get('coverage_complete',True)
+                            rows=result.get('orders',[])
+                            raw_orders.extend(rows)
+                            coverage_complete &= result.get('coverage_complete',True)
+                            if result.get('coverage_complete') and len(rows)<50:
+                                exact_profile_rows[oid]=rows
                         elif result.get('status') not in {'not_found'}:errors.append(error_code(RuntimeError(result.get('message') or result.get('status','query_failed'))))
                     except Exception as exc:errors.append(error_code(exc))
+                if exact_profile_rows:
+                    from app.erp_compact_profile import verified_orders
+                    decisions=s.decisions(email)
+                    for oid,rows in exact_profile_rows.items():
+                        value['_compact_orders'].update(verified_orders(rows,[oid],email,decisions,kb))
                 if not hints or not raw_orders:
                     try:
                         result=await bounded(service.query_order_by_id_or_email,order_id='',buyer_email=email)
@@ -259,19 +290,29 @@ async def prepare(context,settings=None,s=None,service=None,force=False,kb=None,
                         elif result.get('status')!='not_found':errors.append(error_code(RuntimeError(result.get('message') or result.get('status','query_failed'))))
                     except Exception as exc:errors.append(error_code(exc))
                 pairs={}
+                unverified_profile_buyers=set()
                 for raw in raw_orders:
                     if not isinstance(raw,dict):continue
                     order=safe_order(raw)
                     if not order['order_number']:continue
                     normalized=order['order_number'].lstrip('#').upper()
                     if hints and normalized not in hints:continue
+                    if '_profile_buyer_emails' in raw:
+                        if set(raw['_profile_buyer_emails']) != {email}:
+                            unverified_profile_buyers.add(order['id'])
+                        if order['serial_numbers']:
+                            proof = value['_compact_orders'].get(normalized, {})
+                            serial = proof.get('serial_number') if proof.get('link_id') == order['id'] else None
+                            order['serial_numbers'] = [serial] if serial else []
+                            order['sn_status'] = 'confirmed' if serial else 'not_exposed'
                     pairs[order['id']]=(order,raw.get('_match',{}))
                 duplicates={}
                 for order,_ in pairs.values():duplicates.setdefault(order['order_number'].lstrip('#').upper(),set()).add((order.get('platform'),order.get('store_id') or order.get('store_name')))
                 decisions=s.decisions(email)
                 for order,match in pairs.values():
                     decision=decisions.get(order['id'],{});basis=[]
-                    exact=email in {str(v).lower() for v in match.get('buyer_emails',[])}
+                    exact=(order['id'] not in unverified_profile_buyers
+                           and email in {str(v).lower() for v in match.get('buyer_emails',[])})
                     context_ok=not platforms or any(p in str(order.get('platform','')).lower() for p in platforms)
                     duplicate=len(duplicates[order['order_number'].lstrip('#').upper()])>1
                     confirmed=exact and context_ok and not duplicate and len(raw_orders)<50 and coverage_complete

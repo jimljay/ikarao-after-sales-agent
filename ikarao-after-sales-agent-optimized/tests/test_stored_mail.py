@@ -187,6 +187,54 @@ class StoredMail(unittest.TestCase):
                 self.assertEqual(result['composer']['uploads'],[])
                 gmail.assert_awaited_once_with('read_review_draft','saved-draft')
 
+    def test_direct_review_uses_one_live_bundle_and_keeps_a_conflicting_draft(self):
+        client=login()
+        with patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',HUMAN_SEND_ENABLED='true'):
+            turn=message('m1','When is delivery?')
+            view=seed(mail_sync.store(),'t1',[turn])
+            baseline='This is the saved delivery reply.'
+            review_routes.archive().event('t1','saved-draft','edited',{'parent_message_id':'m1','reply_body':baseline})
+            opened=client.post('/review/threads/t1/prepare-reply',json={'confirmed':True,'message_id':'m1'})
+            self.assertEqual(opened.status_code,200,opened.text)
+            ref=opened.json()['stored_review']
+            live={**view,'id':'saved-draft','revision':'a'*64,'thread_revision':'b'*64,
+                  'parent_rfc_id':view['latest_rfc_id'],'stale':False,'body':baseline,'reply_body':baseline,
+                  'to':'guest@example.test','subject':'Re: Fixture','cc':'','bcc':'','attachments':[],
+                  'composer_saved':True,'tracking_enabled':False,'managed_upload_ids':[]}
+            outgoing='This edit answers the delivery question.'
+            bundle={'view':live,'raw_draft':{'id':'saved-draft'}}
+
+            async def provider(method,*args,**kwargs):
+                if method=='read_review_draft_bundle':
+                    return bundle
+                if method=='prepare_review_snapshot':
+                    self.assertIs(kwargs['preloaded'],bundle)
+                    self.assertIs(kwargs['verify'],False)
+                    return {'view':{**live,'body':outgoing},'raw':'fixture-only'}
+                raise AssertionError(method)
+
+            payload={'stored_review':ref,'body':outgoing}
+            path='/review/drafts/saved-draft/prepare-send'
+            with patch.object(review_routes,'gmail',AsyncMock(side_effect=provider)) as gmail:
+                result=client.post(path,json=payload)
+                self.assertEqual(result.status_code,200,result.text)
+                self.assertTrue(result.json()['token'])
+                self.assertEqual(result.json()['draft']['body'],outgoing)
+                self.assertEqual([call.args[0] for call in gmail.await_args_list],
+                                 ['read_review_draft_bundle','prepare_review_snapshot'])
+                gmail.reset_mock()
+                live.update(body='Changed elsewhere.',reply_body='Changed elsewhere.')
+                conflict=client.post(path,json=payload)
+                self.assertEqual(conflict.status_code,200,conflict.text)
+                self.assertEqual(conflict.json()['status'],'draft_changed')
+                self.assertNotIn('token',conflict.json())
+                self.assertEqual(conflict.json()['draft']['body'],'Changed elsewhere.')
+                gmail.assert_awaited_once_with('read_review_draft_bundle','saved-draft')
+                gmail.reset_mock()
+                blocked=client.post(path,json={**payload,'stored_review':{**ref,'message_id':'wrong'}})
+                self.assertEqual(blocked.status_code,409,blocked.text)
+                gmail.assert_not_awaited()
+
     def test_archive_model_budget_persists_and_does_not_delay_new_mail(self):
         with patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',MAIL_CHINESE_READING_ENABLED='true'):
             mirror=mail_sync.store()

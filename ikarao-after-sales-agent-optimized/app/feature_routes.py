@@ -589,6 +589,7 @@ async def customer(thread_id:str):
         candidates.extend(attachment_facts(scoped,turn.get('id'),include_uncertain=True))
     unique={(c['message_id'],c['field'],c['value'],c.get('purchase_order','')):c for c in candidates}
     from app.customer_erp import current
+    from app.erp_compact_profile import applied
     erp=await current(view,stored_only=True) if stored_only else await current(view)
     from app.customer_inquiry import product_summary, read
     from app.inquiry_resolution import resolve
@@ -642,6 +643,9 @@ async def customer(thread_id:str):
             or shipment.get('message_id')!=inquiry.get('latest_message_id')):
         shipment=shipment_channel.result('unavailable','changed')
     shipment_channel.supplement(profile,inquiry,thread_id,shipment)
+    if stored_only:
+        await asyncio.to_thread(applied,store(),view,email,inquiry,profile,profile['product_summary'],
+                                profile['ambiguous_fields'],profile['product_summary_sources'])
     if activation.get('serial_number') and (activation['serial_number']!=profile['product_summary'].get('serial_number')
             or activation.get('message_id')!=inquiry.get('latest_message_id')):
         activation=lookup_status('unavailable','changed')
@@ -684,7 +688,13 @@ async def link_erp(thread_id:str,candidate_id:str,payload:ERPLink,request:Reques
     s=erp_store();_,scope,_,_,_=await asyncio.to_thread(inputs,view,s)
     try:value=await asyncio.to_thread(s.decide,email,scope,candidate_id,payload.revision,payload.action,payload.reason,actor(request))
     except ERPConflict as exc:raise HTTPException(409,detail=str(exc)) from None
-    if payload.action=='confirm':await asyncio.to_thread(merge_profile,email,value['orders'])
+    if payload.action=='confirm':
+        await asyncio.to_thread(merge_profile,email,value['orders'])
+        from app import stored_mail
+        from app.mail_sync import store as mail_store
+        if stored_mail.enabled():
+            await asyncio.to_thread(stored_mail.requeue_profile,mail_store(),thread_id)
+
     return public(value)
 
 
@@ -713,6 +723,12 @@ async def put_customer(thread_id:str,payload:CustomerEdit,request:Request):
                 row['channel'] = purchase_channels.categories(row['channel'])
     from app.customer_profiles import manual_save
     s=store();result=conflict(manual_save,s,email,payload.fields,payload.purchases,payload.revision,request.state.actor['name'],thread_id,payload.inquiry.model_dump() if payload.inquiry else None,payload.inquiry_revision);s.audit(actor(request),'customer_confirmed',email)
+    if payload.fields.get('order_number'):
+        from app import stored_mail
+        from app.mail_sync import store as mail_store
+        if stored_mail.enabled():
+            await asyncio.to_thread(stored_mail.requeue_profile,mail_store(),thread_id)
+
     from app.company_device_lookup import lookup
     from app import shipment_channel
     activation,shipment=await asyncio.gather(asyncio.to_thread(lookup,s,view,email),

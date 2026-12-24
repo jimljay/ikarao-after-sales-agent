@@ -1271,19 +1271,21 @@ function displayOpeningReply(view){
     count();updateSend();$('save-state').textContent='已保留当前编辑 · 尚未保存';
   }
 }
-function showOpeningEditor(thread,id,fromList=false,provisional=null,verifying=false,requestLanguage='auto',storedDraft=null){
-  const saved=(provisional?.source==='last_saved'||(fromList||verifying)&&provisional?.source==='generated')&&!!provisional.body?.trim();
+function showOpeningEditor(thread,id,fromList=false,provisional=null,verifying=false,requestLanguage='auto',storedDraft=null,storedReview=null){
+  const saved=(provisional?.source==='last_saved'||(fromList||verifying||storedReview)&&provisional?.source==='generated')&&!!provisional?.body?.trim();
   const body=saved?provisional.editor_body??provisional.body:'';
   const latest=thread.selected_message||(thread.turns||[]).find(t=>t.id===thread.latest_customer_message_id)||(thread.turns||[]).findLast(t=>!t.is_support&&t.role!=='support');
-  displayOpeningReply({...thread,cc:storedDraft?.cc||'',bcc:storedDraft?.bcc||'',id,thread_id:id,revision:null,localReply:true,fromList,savedSnapshot:saved,verifying,editor_body:undefined,
+  displayOpeningReply({...thread,cc:storedDraft?.cc||'',bcc:storedDraft?.bcc||'',id:storedReview?provisional.draft_id:id,thread_id:id,revision:null,
+    localReply:true,fromList,savedSnapshot:saved,verifying,storedReview,editor_body:undefined,
     customer_language:fromList?undefined:provisional?.customer_language||thread.customer_language||(requestLanguage==='auto'?provisional?.language:undefined),
     target_reply_language:fromList?undefined:provisional?.target_reply_language||thread.target_reply_language,
     reply_language:saved?provisional.reply_language:undefined,
     language_mismatch:saved&&provisional.language_mismatch===true,
-    subject:thread.subject||'',to:latest?.sender||latest?.from||thread.sender||thread.customer||'',
+    subject:thread.subject||'',to:storedDraft?.to||latest?.sender||latest?.from||thread.sender||thread.customer||'',
     latest_customer_message_id:provisional?.message_id||thread.latest_customer_message_id||latest?.id,
     thread_revision:provisional?.thread_revision||thread.thread_revision,body,reply_body:undefined,quoted_body:'',attachments:[]});
-  if(!selected.localEdited)$('save-state').textContent=saved?(provisional.source==='generated'?'已载入生成记录 · 待核对云端版本':'已保存草稿 · 待核对版本'):body?'尚未保存':'';
+  if(!selected.localEdited)$('save-state').textContent=storedReview?'已载入工作台草稿，可编辑或直接审核':
+    saved?(provisional.source==='generated'?'已载入生成记录 · 待核对云端版本':'已保存草稿 · 待核对版本'):body?'尚未保存':'';
   if(fromList&&!currentOriginal(pendingOriginal))$('thread-messages').textContent='正在读取原邮件…';
 }
 function showStoredReply(view){
@@ -1408,7 +1410,6 @@ async function openRow(id,rowHint=null,afterMissing=false){
           throw Error('云端草稿与当前来信不一致');
         if(result.composer)live.verifiedComposer=result.composer;
         showStoredReply(live);
-        if(selected===live)return {view:live,sameDraft:live.id===prepared.provisional.draft_id};
       }catch(e){
         if(!isCurrent()||selected!==current)return;
         target.replyFailed=true;
@@ -1451,14 +1452,16 @@ async function openRow(id,rowHint=null,afterMissing=false){
       if(!snapshot?.message_id||snapshot.message_id!==latestMessageId(prepared.thread)||!['generated','last_saved'].includes(snapshot.source)){
         selected.verifying=true;throw Error('无法确认草稿所属来信，请重新打开。');
       }
-      showOpeningEditor(prepared.thread,id,false,snapshot,true,requestLanguage);
       detailCache.set('saved-snapshot:'+id,snapshot);
       $('drafting-indicator').classList.add('hidden');
+      if(prepared.stored_review){
+        showOpeningEditor(prepared.thread,id,false,snapshot,false,requestLanguage,snapshot.saved_envelope,prepared.stored_review);
+        return;
+      }
+      showOpeningEditor(prepared.thread,id,false,snapshot,true,requestLanguage);
       $('verify-draft').onclick=verifySnapshot;
-      if(prepared.stored_only){
-        target.verifyStoredDraft=verifySnapshot;
-        updateSend();
-      }else await verifySnapshot(true);
+      if(prepared.stored_only){selected.verificationError=true;updateSend()}
+      else await verifySnapshot(true);
       return;
     }
     const provisional=matchingSaved&&prepared.provisional?.source!=='last_saved'

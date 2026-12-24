@@ -15,6 +15,7 @@ from app.mail_display import with_display_fields
 PROFILE_INTERVAL = 60
 PROFILE_MAX_ATTEMPTS = 4
 PROFILE_BUDGET = -3
+PROFILE_ORDER_MIGRATION = -4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS mail_history_text (
@@ -199,12 +200,29 @@ def prepare_profile(archive, thread_id):
     ensure(profiles,view,email)
 
 
-def claim_profile(archive):
+def requeue_profile(archive, thread_id):
+    view=archive.get(thread_id,include_state=True)
+    if not view or view.get('reply_state')!='pending':
+        return
+    with archive.connection() as db:
+        db.execute('''INSERT INTO mail_profile_enrichment(mailbox,thread_id,revision) VALUES (?,?,?)
+                      ON CONFLICT DO UPDATE SET revision=excluded.revision,due=0,attempt=0''',
+                   (archive.mailbox,thread_id,revision(view)))
+
+
+def claim_profile(archive, *, prepare_orders=False):
     """Persist the next attempt and the mailbox budget before calling a provider."""
     now = time.time()
     box = archive.mailbox
     with archive.connection() as db:
         db.execute('BEGIN IMMEDIATE')
+        if prepare_orders and db.execute('INSERT OR IGNORE INTO mail_history_summary_budget VALUES (?,?,0)',
+                                         (box,PROFILE_ORDER_MIGRATION)).rowcount:
+            db.execute('''UPDATE mail_profile_enrichment SET due=0,attempt=0
+                          WHERE mailbox=? AND attempt=? AND thread_id IN (
+                            SELECT id FROM mail_threads WHERE mailbox=? AND state='pending' AND latest_ms>=?
+                            AND json_array_length(summary,'$.order_hints')>0)''',
+                       (box,PROFILE_MAX_ATTEMPTS,box,int(now*1000)-30*86400000))
         budget = db.execute('SELECT next_due FROM mail_history_summary_budget WHERE mailbox=? AND priority=?',
                             (box,PROFILE_BUDGET)).fetchone()
         if budget and budget[0]>now:
@@ -216,26 +234,29 @@ def claim_profile(archive):
         if not row:
             return None
         thread, version, prior = row
+        next_due = now+PROFILE_INTERVAL*2**prior
         db.execute('UPDATE mail_profile_enrichment SET due=?,attempt=? WHERE mailbox=? AND thread_id=? AND revision=?',
-                   (now+PROFILE_INTERVAL*2**prior,prior+1,box,thread,version))
+                   (next_due,prior+1,box,thread,version))
         db.execute('INSERT OR REPLACE INTO mail_history_summary_budget VALUES (?,?,?)',
                    (box,PROFILE_BUDGET,now+PROFILE_INTERVAL))
-        return thread, version
+        return thread, version, next_due
 
 
 async def enrich_profile(archive):
     from app import company_device_lookup, customer_erp, document_reading, mailboxes, shipment_channel
     from app.customer_history import identity
     from app.customer_profiles import scoped_view
+    from app.erp_compact_profile import authorization_scope
     from app.feature_routes import store
 
     binding = mailboxes.current.get()
     if not binding or binding.actor_id or binding.box['email'].casefold()!=archive.mailbox:
         return
-    granted = await asyncio.to_thread(claim_profile,archive)
+    order_authority = authorization_scope(binding.settings)
+    granted = await asyncio.to_thread(claim_profile,archive,prepare_orders=bool(order_authority))
     if not granted:
         return
-    thread, version = granted
+    thread, version, next_due = granted
 
     def current():
         mailboxes.recheck()
@@ -264,20 +285,34 @@ async def enrich_profile(archive):
         activation = await asyncio.to_thread(company_device_lookup.lookup,profiles,view,email,**options)
         shipment = await asyncio.to_thread(shipment_channel.lookup,profiles,view,email,**options)
         erp_status = 'idle'
-        if binding.settings.lingxing_mode in {'openapi','mcp'}:
+        if order_authority:
             erp_store = customer_erp.store(binding.settings)
-            _, _, hints, _, _ = await asyncio.to_thread(customer_erp.inputs,view,erp_store)
+            _, scope, hints, _, _ = await asyncio.to_thread(customer_erp.inputs,view,erp_store)
             if hints and await asyncio.to_thread(current):
-                result = await customer_erp.prepare(view,binding.settings,s=erp_store,
-                                                    check_access=lambda: bool(current()))
+                def still_current():
+                    saved = current()
+                    return bool(saved and customer_erp.inputs(saved,erp_store)[1]==scope)
+
+                saved = await asyncio.to_thread(erp_store.read,email,scope)
+                needs_projection = saved['status'] in {'ready','partial'} and saved.get('_compact_authority')!=order_authority
+                result = await customer_erp.prepare(view,binding.settings,s=erp_store,force=needs_projection,
+                                                    check_access=still_current)
                 erp_status = result.get('status','idle')
+                if erp_status in {'ready','partial'}:
+                    saved = await asyncio.to_thread(erp_store.read,email,scope)
+                    if saved.get('_compact_authority')!=order_authority:
+                        erp_status = 'loading'
+                    elif activation.get('reason') == 'no_confirmed_serial' and any(
+                            row.get('serial_number') for row in saved['_compact_orders'].values()):
+                        activation = await asyncio.to_thread(company_device_lookup.lookup,profiles,view,email,**options)
         finished = (not pending and all(result.get('status') not in {'pending','error'}
-                    for result in (activation,shipment)) and erp_status not in {'loading','failed'})
+                    for result in (activation,shipment)) and erp_status not in {'loading','failed','discarded'})
     finally:
         if finished:
             with archive.connection() as db:
-                db.execute('UPDATE mail_profile_enrichment SET attempt=? WHERE mailbox=? AND thread_id=? AND revision=?',
-                           (PROFILE_MAX_ATTEMPTS,archive.mailbox,thread,version))
+                db.execute('''UPDATE mail_profile_enrichment SET attempt=?
+                              WHERE mailbox=? AND thread_id=? AND revision=? AND due=?''',
+                           (PROFILE_MAX_ATTEMPTS,archive.mailbox,thread,version,next_due))
 
 
 async def loop():
