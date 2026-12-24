@@ -608,6 +608,12 @@ function cancelSkip(){
 }
 $('cancel-skip').onclick=cancelSkip;
 const needsVerification=()=>!!(selected?.verifying||selected?.localReply&&selected.savedSnapshot&&!savedAlternative);
+function storedDraftVerification(){
+  const target=pendingOriginal;
+  if(!target?.verifyStoredDraft||!currentOriginal(target)||target.conflict||!selected?.verifying||selected.stale||
+      (target.message_id&&latestMessageId(selected)!==target.message_id))return null;
+  return target;
+}
 const editorLocked=()=>busy||needsVerification()||uploading||removing||!!savePromise||!!dispositionBusy||deliveryLocked()||!!selected?.stale;
 function originalReady(target){
   return currentOriginal(target)&&!!target.detail&&!target.conflict&&
@@ -621,16 +627,20 @@ updateSend=()=>{
     try{patchRecord(replyRecord.key,{paused:true,retryAt:0})}catch{recordFailure('reply')}
   }
   if(mailboxDirectory&&(automation.health?.ai_paused||automation.last_status==='failed'||automation.last_failed>0||automation.enabled&&!automation.ready))renderOperational();
-  $('verify-draft').classList.toggle('hidden',!selected?.verificationError);
+  const deferred=storedDraftVerification();
+  $('verify-draft').classList.toggle('hidden',!deferred&&!selected?.verificationError);
   $('verify-draft').disabled=busy||!!selected?.verificationBusy;
+  $('verify-draft').textContent=deferred?'核对云端版本':'重新核验';
   for(const k of copyFields)$(k).disabled=!selected||selected.localReply&&!latestMessageId(selected)||!!selected.stale||busy||!!selected.verifying||!!savePromise||deliveryLocked()||!!dispositionBusy;
-  const waiting=fileTransactions||!currentBox()||personalMode&&!signatureReady()||needsVerification()||uploading||removing||composerLoading||dispositionBusy||deliveryLocked()||composerFailed||!!selected?.stale;
+  const otherWait=fileTransactions||!currentBox()||personalMode&&!signatureReady()||uploading||removing||composerLoading||dispositionBusy||deliveryLocked()||composerFailed||!!selected?.stale;
+  const waiting=otherWait||needsVerification();
   if(!demo)$('save').classList.add('hidden');
   const editableDraft=editable()&&selected?.revision&&!selected.preparing;
   const hasBody=hasReplyContent($('editor').value);
   const local=!!selected?.localReply&&hasBody;
   $('save').disabled=busy||bindingDraft||!!savePromise||waiting||(!local&&!dirty())||!hasBody;
-  $('send').disabled=!!routeBlock(selected)||busy||bindingDraft||!!savePromise||waiting||(!editableDraft&&!local)||!hasReplyContent($('editor').value)||selected?.stale||(!demo&&!status.send_enabled);
+  const sendWaiting=otherWait||(needsVerification()&&(!deferred||selected.verificationBusy));
+  $('send').disabled=!!routeBlock(selected)||busy||bindingDraft||!!savePromise||sendWaiting||(!editableDraft&&!local)||!hasBody||(!demo&&!status.send_enabled);
   $('send').disabled||=!!(replyRecord?.paused||replyRecord?.terminal||composerState?.uploads.some(f=>f.local));
   $('send').title='预览当前正文和附件，确认后发送';
   $('rewrite').disabled=busy||waiting||rewritePending||!!savePromise||selected?.stale||!editableDraft;
@@ -786,6 +796,8 @@ function markChanged(){
   else $('save-state').textContent=dirty()?'待同步':'已保存';
 }
 showDraft=function(view){
+  const verifiedComposer=view.verifiedComposer;
+  delete view.verifiedComposer;
   composerFailed=false;$('staged-files').innerHTML='';$('staged-files').classList.add('hidden');$('upload-status').textContent='';
   composerState=null;composerServerState=null;composerBaseline='';replyRecord=null;bindCopies(view);originalShowDraft(view);restoreReply(view);
   $('compose-title').textContent=view.manual_supplement?'补充回复':'回复草稿';
@@ -797,7 +809,8 @@ showDraft=function(view){
   }
   if(demo)return;
   const id=view.id;composerLoading=true;updateSend();
-  composerTask=api('/review/drafts/'+encodeURIComponent(id)+'/composer').then(value=>{
+  const composerRead=verifiedComposer?Promise.resolve(verifiedComposer):api('/review/drafts/'+encodeURIComponent(id)+'/composer');
+  composerTask=composerRead.then(value=>{
     if(selected!==view)return;
     const saved={ids:value.uploads.map(r=>r.id),tracking:!!value.tracking};
     composerServerState={uploads:value.uploads.map(u=>({...u})),tracking:!!value.tracking};
@@ -845,6 +858,17 @@ prepareSend=async function(){
 async function prepareReplyPreview(){
   if(replyRecord?.terminal||replyRecord?.paused||composerState?.uploads.some(f=>f.local))return notify('本机草稿或附件尚未核实，请先核对同步状态。');
   if(replyRecord&&activeSync.has(replyRecord.key)){const previous=replyRecord.key;await activeSync.get(previous);if(previous!==resourceKey(journalOwner(),replyResource()))return}
+  const deferred=storedDraftVerification();
+  if(deferred){
+    if($('send').disabled||$('confirmation').open)return;
+    const body=$('editor').value;
+    const verified=await deferred.verifyStoredDraft();
+    if(!verified||!currentOriginal(deferred)||selected!==verified.view)return;
+    await composerTask;
+    if(!currentOriginal(deferred)||selected!==verified.view)return;
+    if(!verified.sameDraft||$('editor').value!==body)
+      return notify('云端草稿已更新，请核对后再次审核。');
+  }
   if(routeBlock(selected)||personalMode&&!signatureReady()||editorLocked()||composerFailed||$('confirmation').open)return;
   if(selected?.localReply)return bindLocalReply('preview');
   if(!selected?.revision||busy||uploading||composerLoading||savePromise||!hasReplyContent($('editor').value))return;
@@ -3149,7 +3173,7 @@ openRow=async function(id,rowHint=null,afterMissing=false){
       active.language===replyLanguageChoice(selected)&&(active.preparing||active.retryAt>Date.now())){
     $('board').classList.add('mobile-open');return;
   }
-  if(selected?.thread_id===id&&sameTurn&&selected.verifying){if(selected.verificationError)return $('verify-draft').click();return}
+  if(selected?.thread_id===id&&sameTurn&&selected.verifying){if(!active?.verifyStoredDraft&&selected.verificationError)return $('verify-draft').click();return}
   if(selected?.thread_id===id&&sameTurn&&!afterMissing&&!active?.error&&!active?.conflict&&(selected.revision&&!selected.stale&&replyRecord||protectEditor()||customerEditing||sameTurn&&rewritePending)){
     $('board').classList.add('mobile-open');return;
   }

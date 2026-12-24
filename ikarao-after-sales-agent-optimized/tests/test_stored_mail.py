@@ -164,6 +164,29 @@ class StoredMail(unittest.TestCase):
             self.assertIsNone(wait['job_id'])
             self.assertEqual(wait['reason'],'waiting_for_saved_draft')
 
+    def test_explicit_verification_reuses_the_live_draft_for_composer_data(self):
+        client=login()
+        with patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true'):
+            turn=message('m1','When is delivery?')
+            view=seed(mail_sync.store(),'t1',[turn])
+            body='This is my existing reply.'
+            review_routes.archive().event('t1','saved-draft','edited',{'parent_message_id':'m1','reply_body':body})
+            live={**view,'id':'saved-draft','revision':'live-revision','thread_revision':'live-thread',
+                  'parent_rfc_id':view['latest_rfc_id'],'stale':False,'body':body,
+                  'composer_saved':True,'tracking_enabled':False,'managed_upload_ids':[]}
+            with patch.object(review_routes,'gmail',AsyncMock(return_value=live)) as gmail:
+                endpoint='/review/threads/t1/verified-draft?message_id=m1'
+                opening=client.get(endpoint+'&opening=true')
+                self.assertEqual(opening.json(),{'status':'unverified'})
+                gmail.assert_not_awaited()
+                verified=client.get(endpoint)
+                self.assertEqual(verified.status_code,200,verified.text)
+                result=verified.json()
+                self.assertEqual(result['draft']['revision'],'live-revision')
+                self.assertFalse(result['composer']['tracking'])
+                self.assertEqual(result['composer']['uploads'],[])
+                gmail.assert_awaited_once_with('read_review_draft','saved-draft')
+
     def test_archive_model_budget_persists_and_does_not_delay_new_mail(self):
         with patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',MAIL_CHINESE_READING_ENABLED='true'):
             mirror=mail_sync.store()

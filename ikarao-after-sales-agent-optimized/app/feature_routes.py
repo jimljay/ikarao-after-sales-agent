@@ -326,16 +326,20 @@ def delete_private_file(s,row):
     return bool(deleted)
 
 
+def draft_composer(draft_id,view,uid):
+    s=store();prefs=personal_store().settings(uid)
+    saved_ids=set(view.get('managed_upload_ids',[]))
+    # Merely opening a draft never restores abandoned, unsaved uploads.
+    rows=[r for r in s.uploads(draft_id,uid) if r['id'] in saved_ids]
+    return {'uploads':rows,'staged_uploads':staged(s,draft_id,uid),
+            'tracking':view.get('tracking_enabled',False) if view.get('composer_saved') else prefs.get('tracking_default',s.settings('*').get('tracking_default',True)),
+            'tracking_status':s.tracking_status(draft_id)}
+
+
 @router.get('/drafts/{draft_id}/composer')
 async def composer(draft_id:str,request:Request):
     view=await review.gmail('read_review_draft',draft_id)
-    s=store();prefs=personal_store().settings(actor(request))
-    saved_ids=set(view.get('managed_upload_ids',[]))
-    # Merely opening a draft never restores abandoned, unsaved uploads.
-    rows=[r for r in s.uploads(draft_id,actor(request)) if r['id'] in saved_ids]
-    return {'uploads':rows,'staged_uploads':await asyncio.to_thread(staged,s,draft_id,actor(request)),
-            'tracking':view.get('tracking_enabled',False) if view.get('composer_saved') else prefs.get('tracking_default',s.settings('*').get('tracking_default',True)),
-            'tracking_status':s.tracking_status(draft_id)}
+    return await asyncio.to_thread(draft_composer,draft_id,view,actor(request))
 
 
 async def sweep_staged(s=None,limit=100):

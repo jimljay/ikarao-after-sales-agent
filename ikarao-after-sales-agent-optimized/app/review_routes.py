@@ -1483,7 +1483,7 @@ async def verify_current_snapshot(thread_id,message_id,opening=False):
 
 
 @api.get('/threads/{thread_id}/verified-draft')
-async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_length=256),opening:bool=False):
+async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_length=256),opening:bool=False,*,request:Request=None):
     from app import mailboxes, stored_mail
     if opening and stored_mail.enabled():
         return {'status':'unverified'}
@@ -1496,6 +1496,11 @@ async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_len
         hint=result['hint']
         if hint:await asyncio.to_thread(archive().forget_hint,thread_id,message_id,hint['draft_id'])
         return {'status':'missing'}
+    if stored_mail.enabled() and request is not None:
+        from app.feature_routes import draft_composer
+        composer=await asyncio.to_thread(draft_composer,saved['id'],result['raw'],request.state.actor['id'])
+        await asyncio.to_thread(mailboxes.recheck)
+        return {'status':'ready','draft':saved,'composer':composer}
     return {'status':'ready','draft':saved}
 
 

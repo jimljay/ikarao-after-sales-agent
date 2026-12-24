@@ -1406,7 +1406,9 @@ async function openRow(id,rowHint=null,afterMissing=false){
         if(result.status!=='ready'||!live?.revision||!live.id||live.thread_id!==id||live.stale!==false||
             tail?.id!==mid||tail.is_support||tail.role==='support'||latestMessageId(live)!==mid)
           throw Error('云端草稿与当前来信不一致');
+        if(result.composer)live.verifiedComposer=result.composer;
         showStoredReply(live);
+        if(selected===live)return {view:live,sameDraft:live.id===prepared.provisional.draft_id};
       }catch(e){
         if(!isCurrent()||selected!==current)return;
         target.replyFailed=true;
@@ -1453,7 +1455,11 @@ async function openRow(id,rowHint=null,afterMissing=false){
       detailCache.set('saved-snapshot:'+id,snapshot);
       $('drafting-indicator').classList.add('hidden');
       $('verify-draft').onclick=verifySnapshot;
-      if(!prepared.stored_only)await verifySnapshot(true);return;
+      if(prepared.stored_only){
+        target.verifyStoredDraft=verifySnapshot;
+        updateSend();
+      }else await verifySnapshot(true);
+      return;
     }
     const provisional=matchingSaved&&prepared.provisional?.source!=='last_saved'
       ? {...prepared.provisional,body:draftText(cached),source:'last_saved',reply_language:cached.reply_language,language_mismatch:cached.language_mismatch===true} : prepared.provisional;
