@@ -77,6 +77,22 @@ class ActivationRecovery(unittest.TestCase):
         self.assertEqual(response.status_code,200,response.text)
         return response.json()['activation']
 
+    def test_cohort_owns_the_exact_activation_scope_until_and_after_exhaustion(self):
+        profiles=feature_routes.store()
+        key='cohort-key'
+        with profiles.db() as db:
+            db.execute('CREATE TABLE company_activation_cohort_guard (key TEXT PRIMARY KEY,batch TEXT,disposition TEXT)')
+            db.execute('INSERT INTO company_activation_cohort_guard VALUES (?,?,?)',(key,'fixture','managed'))
+        for recovery in (False,True):
+            owner,pending=devices.claim(profiles,key,save_activation=True,recovery=recovery)
+            self.assertEqual((owner,pending.get('reason')),('','batch_in_progress'))
+        with profiles.db() as db:
+            devices.save_activation_snapshot(db,key,'batch',json.dumps(devices.result('not_found')))
+            db.execute("UPDATE company_activation_cohort_guard SET disposition='skipped_exhausted' WHERE key=?",(key,))
+        owner,miss=devices.claim(profiles,key,save_activation=True,recovery=True)
+        self.assertEqual((owner,miss['status']),('','not_found'))
+        self.assertTrue(devices.claim(profiles,'new-confirmed-binding',save_activation=True)[0])
+
     def test_terminal_and_missing_jobs_recover_only_confirmed_sn_and_keep_results(self):
         client=login()
         seen=[]

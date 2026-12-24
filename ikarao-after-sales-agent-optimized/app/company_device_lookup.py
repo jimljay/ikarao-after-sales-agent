@@ -279,12 +279,21 @@ def save_activation_attempt(db,key,writer,value):
     db.execute('INSERT OR REPLACE INTO company_activation_attempt VALUES (?,?,?,?)',(key,writer,time.time(),error))
 
 
+def activation_cohort_managed(db,key):
+    table=db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='company_activation_cohort_guard'").fetchone()
+    return bool(table and db.execute('SELECT 1 FROM company_activation_cohort_guard WHERE key=?',(key,)).fetchone())
+
+
 def claim(store, key, *, save_activation=False, recovery=False, refresh_negative=True):
     """Atomic, bounded claim shared by workbench processes; crashed owners expire."""
     now=time.time()
     with store.db() as db:
         db.execute('CREATE TABLE IF NOT EXISTS company_serial_cache (key TEXT PRIMARY KEY, token TEXT, until REAL, payload TEXT)')
         db.execute('BEGIN IMMEDIATE')
+        if save_activation and activation_cohort_managed(db,key):
+            saved=activation_snapshot(db,key)
+            _,failure=activation_attempt(db,key)
+            return '', saved or failure or result('unavailable','batch_in_progress')
         if recovery:
             snapshot=activation_snapshot(db,key)
             checked_at,failure=activation_attempt(db,key)
@@ -377,7 +386,8 @@ def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_r
                 checked_at,failure=activation_attempt(db,key) if save_activation else (0,None)
                 if recovery:
                     return {**(saved or failure or status_result('pending','not_saved')),
-                            'recheck_due':activation_recheck_due(saved,checked_at,failure,time.time(),True)}
+                            'recheck_due':not activation_cohort_managed(db,key)
+                            and activation_recheck_due(saved,checked_at,failure,time.time(),True)}
                 short_cache=db.execute(
                     "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='company_serial_cache'").fetchone()
                 row=None
