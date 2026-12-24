@@ -254,6 +254,8 @@ class LingxingMCPService:
             if not res.get("ok"):
                 failed = True
                 failure_code=res.get('error_code') or upstream_error(res.get('error'))
+                if failure_code in {'rate_limited','permission_denied'}:
+                    raise ERPQueryError(failure_code)
                 continue
             payload = res.get("payload") or {}
             if not isinstance(payload,dict) or not isinstance(payload.get('data'),list):raise RuntimeError('Lingxing response shape mismatch')
@@ -293,6 +295,8 @@ class LingxingMCPService:
             if not res.get("ok"):
                 failed = True
                 failure_code=res.get('error_code') or upstream_error(res.get('error'))
+                if failure_code in {'rate_limited','permission_denied'}:
+                    raise ERPQueryError(failure_code)
                 continue
             payload = res.get("payload") or {}
             if not isinstance(payload,dict) or not isinstance(payload.get('list'),list):raise RuntimeError('Lingxing response shape mismatch')
@@ -342,6 +346,7 @@ class LingxingMCPService:
         if not orders:
             return {
                 "status": "not_found",
+                "coverage_complete": self._coverage_complete,
                 "message": "No matching result within the queried scope; this does not establish that the customer did not purchase. Amazon buyer-email lookup is not supported by this adapter.",
             }
 

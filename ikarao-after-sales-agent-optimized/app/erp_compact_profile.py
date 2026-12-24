@@ -38,7 +38,7 @@ def verified_orders(rows, hints, email, decisions, kb):
             continue
         platform, store_id = next(iter(identities))
         channel = categories(platform)
-        if not channel or not store_id:
+        if not re.fullmatch(r'[\w -]{1,64}',platform) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}',store_id):
             continue
         order_ids = {safe_order(row)['id'] for row in matches}
         if len(order_ids) != 1:
@@ -52,11 +52,23 @@ def verified_orders(rows, hints, email, decisions, kb):
 
         by_row = [order_items(row, key) for row in matches]
         items = [item for group in by_row for item in group] if all(by_row) else []
-        models = {line_model(line, kb) for line in items}
+        lines = archive_items(items,kb)
+        models = {line['model'] for line in lines}
         model = next(iter(models)) if len(models) == 1 else ''
-        verified[key] = {'channel': channel, 'model': model, 'link_id': identifier}
+        known_groups = [
+            [order_key(value) for value in group]
+            for row in matches for group in row.get('_profile_order_groups', [])
+            if key in {order_key(value) for value in group}
+        ]
+        aliases=set.intersection(*(set(group) for group in known_groups)) if known_groups else {key}
+        canonical=max(aliases,key=lambda name:(name.isdecimal(),len(name),name)) if aliases else key
+        related_links={safe_order({**row,'platform_order_no':alias})['id'] for row in matches for alias in aliases}
+        verified[key] = {'channel':channel,'model':model,'link_id':identifier,'link_ids':sorted(related_links),'platform':platform,
+                         'store_id':store_id,'canonical':canonical,'aliases':sorted(aliases),
+                         'items':lines}
         serial = fulfilled_serial(matches, items, key, store_id)
         if serial:
+            verified[key]['ship_serial'] = serial
             verified[key]['serial_number'] = serial
     return verified
 
@@ -98,6 +110,18 @@ def line_model(line, kb):
     return next(iter(labels)) if len(labels) == 1 and len(names) == 1 else ''
 
 
+def archive_items(items, kb):
+    result=[]
+    for item in items:
+        sku=str(item.get('_profile_local_sku') or item.get('sku') or item.get('seller_sku') or '')
+        quantity=str(item.get('quantity') or '')
+        value={'sku':sku if re.fullmatch(r'[A-Za-z0-9_.-]{1,80}',sku) else '',
+               'quantity':int(quantity) if re.fullmatch(r'[0-9]{1,6}',quantity) else None,
+               'model':line_model(item,kb)}
+        result.append(value)
+    return sorted(result,key=lambda item:(item['sku'],item['model'],item['quantity'] or 0))
+
+
 def fulfilled_serial(rows, items, key, store_id):
     """An order-level SN is insufficient. Require one dispatched unit and the same order line."""
     from app.company_device_lookup import queryable_serial
@@ -126,7 +150,8 @@ def fulfilled_serial(rows, items, key, store_id):
 
 def applied(store, view, email, inquiry, profile, summary, ambiguous, sources):
     """Use only the current consultation's saved order, and fill gaps without persisting profile edits."""
-    from app.customer_erp import inputs, store as erp_store
+    from app.customer_erp import store as erp_store
+    from app.erp_order_archive import OrderArchive
     from app.customer_inquiry import _has_device_swap, clean, presales_inquiry
     from app.customer_profiles import scoped_view
     from app import main, sn_device
@@ -149,16 +174,16 @@ def applied(store, view, email, inquiry, profile, summary, ambiguous, sources):
     if not authority:
         return
     cache = erp_store(settings)
-    owner, scope, _, _, _ = inputs(view, cache)
-    if owner != email or cache.mailbox != store.mailbox:
+    if cache.mailbox != store.mailbox:
         return
-    snapshot = cache.read(email, scope)
-    if snapshot.get('_compact_authority') != authority:
+    saved = OrderArchive(cache,email).read(order)
+    if not saved:
         return
-    saved = snapshot.get('_compact_orders', {}).get(order)
-    if not saved or saved.get('link_id') in profile.get('deleted_erp_links', []):
+    deleted=store.customer(email).get('deleted_erp_links', [])
+    if set(saved['link_ids']) & set(deleted):
         return
-    if cache.decisions(email).get(saved.get('link_id'), {}).get('decision') == 'reject':
+    decisions=cache.decisions(email)
+    if any(decisions.get(link,{}).get('decision')=='reject' for link in saved['link_ids']):
         return
     if summary.get('channel') and saved.get('channel') not in categories(summary['channel']).split('、'):
         return
@@ -167,8 +192,8 @@ def applied(store, view, email, inquiry, profile, summary, ambiguous, sources):
     model, serial = '', ''
     if existing_model or DEVICE_REFERENCE.search(clean(turns[-1].get('body',''))):
         model = saved.get('model')
-        serial = saved.get('serial_number')
-    source = {'method':'lingxing_readonly','thread_id':thread,'message_id':mid}
+        serial = saved.get('ship_serial')
+    source = {'method':'lingxing_readonly','thread_id':thread,'message_id':mid,'date':saved['saved_at']}
     if existing_model and model and not sn_device.compatible(existing_model, model):
         return
     if serial and existing_model:

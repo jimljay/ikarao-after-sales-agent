@@ -6,6 +6,7 @@ import asyncio
 import json
 import unittest
 import copy
+from dataclasses import replace
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,7 +205,12 @@ class ERPRoutes(ERPContextMixin, unittest.TestCase):
         self.assertIn('IKA4321',orders)
 
     def test_refresh_and_candidate_confirmation_close_the_loop(self):
+        from app import main
         self.context()
+        settings=replace(self.settings,lingxing_mcp_url='https://example.test/mcp',lingxing_mcp_key='fixture')
+        settings_patch=patch.object(main,'_settings',settings)
+        settings_patch.start()
+        self.addCleanup(settings_patch.stop)
         svc = service(matching=False)
         with patch('app.customer_erp.backend', return_value=svc):
             refresh = self.client.post('/review/threads/t1/customer-profile/erp-refresh', headers=test_api.HEADERS, json={'email': 'alex@example.com'})

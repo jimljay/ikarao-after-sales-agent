@@ -588,9 +588,8 @@ async def customer(thread_id:str):
     for turn in scoped.get('turns',[]):
         candidates.extend(attachment_facts(scoped,turn.get('id'),include_uncertain=True))
     unique={(c['message_id'],c['field'],c['value'],c.get('purchase_order','')):c for c in candidates}
-    from app.customer_erp import current
+    from app.customer_erp import current,project_customer
     from app.erp_compact_profile import applied
-    erp=await current(view,stored_only=True) if stored_only else await current(view)
     from app.customer_inquiry import product_summary, read
     from app.inquiry_resolution import resolve
     if stored_only:
@@ -631,14 +630,17 @@ async def customer(thread_id:str):
         view=updated
         from app.document_reading import ENGINE
         view={**view,'attachment_readings':mail_store().message_readings(thread_id,ENGINE)}
-    fresh_profile=store().customer(email)
-    if lookup_changed or fresh_profile['revision']!=profile['revision']:
+    erp=await current(view,stored_only=True) if stored_only else await current(view)
+    fresh_profile,redacted=project_customer(store().customer(email),erp)
+    if lookup_changed or redacted or fresh_profile['revision']!=profile['revision']:
         if not stored_only:
             from app.customer_inquiry import ensure
             inquiry=ensure(store(),view,email)
         profile=fresh_profile
         profile['product_summary'],profile['ambiguous_fields'],profile['product_summary_sources']=product_summary(view,email,inquiry,profile,store().mailbox,True)
         profile['summary_scope']='current_inquiry'
+    else:
+        profile={**fresh_profile,**{key:profile[key] for key in ('product_summary','ambiguous_fields','product_summary_sources','summary_scope')}}
     if shipment.get('serial_number') and (shipment['serial_number']!=profile['product_summary'].get('serial_number')
             or shipment.get('message_id')!=inquiry.get('latest_message_id')):
         shipment=shipment_channel.result('unavailable','changed')
@@ -711,8 +713,16 @@ async def put_customer(thread_id:str,payload:CustomerEdit,request:Request):
     if any(len(v)>2000 for v in payload.fields.values()) or any(set(p)-{'id','channel','order_number','serial_number','product','address'} or any(len(v)>500 for v in p.values()) for p in payload.purchases):
         raise HTTPException(422,detail='资料字段过长或无效。')
     from app import purchase_channels
+    from app.customer_erp import current as current_erp,project_customer
+    erp=await current_erp(view)
+    s=store()
+    current,protected=project_customer(s.customer(email),erp)
+    visible={row['id'] for row in current['purchases']}
+    submitted={row.get('id') for row in payload.purchases}
+    if (submitted & protected)-visible:
+        raise HTTPException(409,detail='订单资料权限已变化，请重新打开资料。')
+    purchases=payload.purchases+[{'id':row_id} for row_id in sorted(protected-submitted)]
     if 'channel' in payload.fields or any('channel' in row for row in payload.purchases):
-        current = store().customer(email)
         prior_rows = {r['id']:r for r in current.get('purchases',[])}
         edits = [(payload.fields,current.get('fields',{})),
                  *((row,prior_rows.get(row.get('id'),{})) for row in payload.purchases)]
@@ -722,7 +732,7 @@ async def put_customer(thread_id:str,payload:CustomerEdit,request:Request):
                     raise HTTPException(422,detail='购买渠道可选择 Amazon、Shopify、Walmart、线下，或留空。')
                 row['channel'] = purchase_channels.categories(row['channel'])
     from app.customer_profiles import manual_save
-    s=store();result=conflict(manual_save,s,email,payload.fields,payload.purchases,payload.revision,request.state.actor['name'],thread_id,payload.inquiry.model_dump() if payload.inquiry else None,payload.inquiry_revision);s.audit(actor(request),'customer_confirmed',email)
+    result=conflict(manual_save,s,email,payload.fields,purchases,payload.revision,request.state.actor['name'],thread_id,payload.inquiry.model_dump() if payload.inquiry else None,payload.inquiry_revision);s.audit(actor(request),'customer_confirmed',email)
     if payload.fields.get('order_number'):
         from app import stored_mail
         from app.mail_sync import store as mail_store
@@ -733,6 +743,7 @@ async def put_customer(thread_id:str,payload:CustomerEdit,request:Request):
     from app import shipment_channel
     activation,shipment=await asyncio.gather(asyncio.to_thread(lookup,s,view,email),
         asyncio.to_thread(shipment_channel.lookup,s,view,email))
+    result,_=project_customer(result,await current_erp(view))
     return {**result,'activation':activation,'shipment_channel':shipment}
 
 
@@ -750,7 +761,9 @@ async def extract_customer(thread_id:str):
     derived={**view,'turns':[{**next(t for t in view['turns'] if t['id']==r['message_id']),
               'body':r.get('text',''),'profile_file':r['filename']} for r in context.get('attachment_readings',[]) if any(t['id']==r['message_id'] for t in view['turns'])]}
     candidates=extract_candidates(view)+extract_candidates(derived)
-    return {'candidates':candidates,'readings':context.get('attachment_readings',[]),'profile':store().customer(email)}
+    from app.customer_erp import current,project_customer
+    profile,_=project_customer(store().customer(email),await current(view))
+    return {'candidates':candidates,'readings':context.get('attachment_readings',[]),'profile':profile}
 
 
 class FollowupEdit(BaseModel):

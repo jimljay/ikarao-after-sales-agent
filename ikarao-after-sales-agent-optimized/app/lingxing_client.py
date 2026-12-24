@@ -193,7 +193,8 @@ class LingxingClient:
         if not orders and include_profile_evidence and not coverage:
             return {'status':'query_failed','message':'OpenAPI did not confirm complete order coverage.'}
         if not orders:
-            return {"status": "not_found", "message": "No matching order found in Lingxing ERP."}
+            return {"status":"not_found","message":"No matching order found in Lingxing ERP.",
+                    "coverage_complete":coverage}
         simplified=[]
         for row in orders:
             if not isinstance(row,dict):

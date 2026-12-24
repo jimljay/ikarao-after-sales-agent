@@ -247,6 +247,7 @@ async def enrich_profile(archive):
     from app.customer_history import identity
     from app.customer_profiles import scoped_view
     from app.erp_compact_profile import authorization_scope
+    from app.erp_order_archive import OrderArchive
     from app.feature_routes import store
 
     binding = mailboxes.current.get()
@@ -265,6 +266,12 @@ async def enrich_profile(archive):
             return view
 
     finished = False
+    def defer_order(retry_at, *, attempted):
+        with archive.connection() as db:
+            db.execute('''UPDATE mail_profile_enrichment SET due=max(due,?),attempt=attempt-?
+                WHERE mailbox=? AND thread_id=? AND revision=? AND due=?''',
+                (retry_at,int(not attempted),archive.mailbox,thread,version,next_due))
+
     try:
         view = await asyncio.to_thread(current)
         email = identity(view,archive.mailbox) if view else ''
@@ -289,6 +296,12 @@ async def enrich_profile(archive):
             erp_store = customer_erp.store(binding.settings)
             _, scope, hints, _, _ = await asyncio.to_thread(customer_erp.inputs,view,erp_store)
             if hints and await asyncio.to_thread(current):
+                durable=OrderArchive(erp_store,email)
+                retry_at=await asyncio.to_thread(durable.retry_at)
+                if retry_at>time.time():
+                    await asyncio.to_thread(defer_order,retry_at,attempted=False)
+                    return
+
                 def still_current():
                     saved = current()
                     return bool(saved and customer_erp.inputs(saved,erp_store)[1]==scope)
@@ -298,13 +311,18 @@ async def enrich_profile(archive):
                 result = await customer_erp.prepare(view,binding.settings,s=erp_store,force=needs_projection,
                                                     check_access=still_current)
                 erp_status = result.get('status','idle')
+                if result.get('error_code') in {'rate_limited','permission_denied'}:
+                    await asyncio.to_thread(defer_order,await asyncio.to_thread(durable.retry_at),attempted=True)
+                    return
                 if erp_status in {'ready','partial'}:
                     saved = await asyncio.to_thread(erp_store.read,email,scope)
                     if saved.get('_compact_authority')!=order_authority:
                         erp_status = 'loading'
-                    elif activation.get('reason') == 'no_confirmed_serial' and any(
-                            row.get('serial_number') for row in saved['_compact_orders'].values()):
-                        activation = await asyncio.to_thread(company_device_lookup.lookup,profiles,view,email,**options)
+                    elif activation.get('reason') == 'no_confirmed_serial':
+                        def has_serial():
+                            return any((durable.read(order) or {}).get('ship_serial') for order in hints)
+                        if await asyncio.to_thread(has_serial):
+                            activation = await asyncio.to_thread(company_device_lookup.lookup,profiles,view,email,**options)
         finished = (not pending and all(result.get('status') not in {'pending','error'}
                     for result in (activation,shipment)) and erp_status not in {'loading','failed','discarded'})
     finally:
