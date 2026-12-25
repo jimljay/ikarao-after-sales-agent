@@ -233,23 +233,30 @@ async def manual_draft(thread_id:str,payload:OpenManual):
 class AttachmentRetry(review.AutoDraftConsent):
     message_id:str|None=Field(default=None,min_length=1)
     index:int|None=Field(default=None,ge=0)
+    cache_only:bool=False
 
 
 @router.post('/threads/{thread_id}/retry-attachments')
 async def retry_attachments(thread_id:str,payload:AttachmentRetry):
-    from app.document_reading import enrich
+    from app.document_reading import enrich, repair_cached_photo
     from app.customer_profiles import scoped_view
     if payload.index is not None and payload.message_id is None:
         raise HTTPException(422,detail='指定附件序号时需要提供邮件标识。')
-    view,email=await customer_view(thread_id,include_readings=False)
+    if payload.cache_only and (payload.index is None or payload.message_id is None):
+        raise HTTPException(422,detail='仅用已存原图时需要指定邮件及附件序号。')
+    view,email=await customer_view(thread_id,include_readings=False,stored_only=payload.cache_only)
     turns=scoped_view(view,email,store().mailbox)['turns']
     files=[{**a,'message_id':t['id'],'index':i}
            for t in turns if payload.message_id is None or t['id']==payload.message_id
            for i,a in enumerate(t.get('attachments',[])) if payload.index is None or i==payload.index]
     if payload.message_id is not None and not files:
         raise HTTPException(404,detail='未找到该客户来信中的附件。')
-    value=await enrich({**view,'turns':turns,'attachments':files,'refresh_image_readings':True})
-    return {'attachment_readings':[{k:v for k,v in r.items() if k!='text'} for r in value['attachment_readings']]}
+    if payload.cache_only:
+        readings=await asyncio.to_thread(repair_cached_photo,view,turns,files[0])
+    else:
+        value=await enrich({**view,'turns':turns,'attachments':files,'refresh_image_readings':True})
+        readings=value['attachment_readings']
+    return {'attachment_readings':[{k:v for k,v in row.items() if k!='text'} for row in readings]}
 
 
 @router.put('/settings')
@@ -590,7 +597,7 @@ async def customer(thread_id:str):
     unique={(c['message_id'],c['field'],c['value'],c.get('purchase_order','')):c for c in candidates}
     from app.customer_erp import current,project_customer
     from app.erp_compact_profile import applied
-    from app.customer_inquiry import product_summary, read
+    from app.customer_inquiry import product_summary, read, visible_photo_model
     from app.inquiry_resolution import resolve
     if stored_only:
         inquiry=await asyncio.to_thread(read,store(),thread_id,email,stored_only=True)
@@ -599,6 +606,8 @@ async def customer(thread_id:str):
         if inquiry.get('latest_message_id')!=mid:
             inquiry={**inquiry,'models':[],'status':'unknown','resolution_status':'pending',
                      'latest_message_id':mid,'topic_start_message_id':mid,'relevant_facts':[],'source':{}}
+        if turns:
+            inquiry=visible_photo_model(view,turns[-1],inquiry)
     else:
         inquiry=await resolve(store(),view,email,review.services().get_settings())
     profile=store().customer(email)
@@ -648,10 +657,19 @@ async def customer(thread_id:str):
     if stored_only:
         await asyncio.to_thread(applied,store(),view,email,inquiry,profile,profile['product_summary'],
                                 profile['ambiguous_fields'],profile['product_summary_sources'])
+    if (stored_only and activation.get('restored_subject_snapshot') and not lookup_changed
+            and not profile['product_summary'].get('serial_number')
+            and 'serial_number' not in profile['ambiguous_fields']
+            and not inquiry.get('sn_manual')
+            and activation.get('message_id')==inquiry.get('latest_message_id')):
+        profile['product_summary']['serial_number']=activation['serial_number']
+        profile['product_summary_sources']['serial_number']={
+            'method':'stored_activation_binding','message_id':activation['message_id'],
+            'thread_id':thread_id,'value':activation['serial_number']}
     if activation.get('serial_number') and (activation['serial_number']!=profile['product_summary'].get('serial_number')
             or activation.get('message_id')!=inquiry.get('latest_message_id')):
         activation=lookup_status('unavailable','changed')
-    response={'image_evidence':images,'shipment_channel':shipment,'activation':activation,'activation_queue':activation_pending.enabled(),'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
+    response={'image_evidence':images,'shipment_channel':shipment,'activation':activation,'activation_queue':activation_pending.enabled(),'activation_open':stored_only,'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
     # scoped_view has already verified each turn belongs to this customer.
     from app.email_parser import is_website_support_form
     latest = scoped['turns'][-1] if scoped['turns'] else {}
@@ -669,10 +687,23 @@ async def pending_activation(thread_id:str,request:Request):
     from app import activation_pending, company_device_lookup, stored_mail
     from app.mail_sync import store as mail_store
 
-    if not stored_mail.enabled() or not activation_pending.enabled():
+    if not stored_mail.enabled():
+        raise HTTPException(404,'激活时间后台查询暂未启用。')
+    profiles,archive=store(),mail_store()
+    try:
+        payload=await request.json() if request.method=='POST' else request.query_params
+    except ValueError:
+        raise HTTPException(422,'打开来信的标识无效。') from None
+    if hasattr(payload,'get') and ('open_id' in payload or 'message_id' in payload):
+        from app import activation_foreground
+        message,opened=payload.get('message_id'),payload.get('open_id')
+        if (not isinstance(message,str) or not 1<=len(message)<=128 or
+                not isinstance(opened,str) or not re.fullmatch(r'[a-f0-9-]{32,36}',opened)):
+            raise HTTPException(422,'无法确认打开的客户来信。')
+        return await activation_foreground.status(archive,profiles,thread_id,message,opened,start=request.method=='POST')
+    if not activation_pending.enabled():
         raise HTTPException(404,'激活时间后台查询暂未启用。')
     view,email=await customer_view(thread_id,include_readings=False,stored_only=True)
-    profiles,archive=store(),mail_store()
     if request.method=='POST':
         queued=await asyncio.to_thread(activation_pending.schedule,archive,profiles,view,email,focus=True)
     else:

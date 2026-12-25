@@ -15,11 +15,11 @@ _SHIPPED_SERIAL = re.compile(
     r'(?:(?:BKX1b|BKX2[abd]|BKS[12]a|BKS3[ab]|GDS[12]a|BES2a|BKX1aUSA)[0-9]{11}'
     r'|BKX01[0-9]{13})', re.I | re.ASCII)
 _SERIAL_LABEL = re.compile(r'(?:\bserial(?:[ \t]*(?:number|no\.?))?|\bs[ \t]*/?[ \t]*n|序列[号號])'
-                           r'[ \t:：#=-]*(?:is\s+)?(?:\n[ \t]*)?$',re.I)
+                           r'[ \t:：#/=-]*(?:is\s+)?(?:\n[ \t]*)?$',re.I)
 
 
 # Only isolated, explicitly labelled image readings can use the positional rule.
-_IMAGE_LABEL = re.compile(r'^[ \t]*(?:serial[ \t]+(?:number|no\.?)|s[ \t]*/?[ \t]*n|序列[号號])[ \t]*[:：#]?[ \t]*(?:\n[ \t]*)?'
+_IMAGE_LABEL = re.compile(r'^[ \t]*(?:serial[ \t]+(?:number|no\.?)|s[ \t]*/?[ \t]*n|序列[号號])[ \t]*[:：#/]?[ \t]*(?:\n[ \t]*)?'
                           r'((?:(?:BK|GD|SL)[XS]|BES)[a-z0-9-]{4,47})[ \t]*$', re.I | re.M | re.ASCII)
 
 
@@ -33,9 +33,9 @@ def image_serial_readings(text):
 
 
 _OTHER_ID = re.compile(
-    r'(?:\b(?:sku|asin|order|tracking|invoice|receipt|ticket|reference|shipment|part|activation|redemption|coupon|promo|licen[cs]e|voucher|verification|confirmation|parcel|waybill|model|mac(?: address)?|version|firmware)'
+    r'(?:\b(?:fnsku|sku|asin|upc|ean|order|tracking|invoice|receipt|ticket|reference|shipment|part|activation|redemption|coupon|promo|licen[cs]e|voucher|verification|confirmation|parcel|waybill|model|mac(?: address)?|version|firmware)'
     r'(?:\s*(?:number|id|no\.?|code|key|reference))?|\b(?:commande|suivi|bestellnummer|sendungsnummer|pedido|seguimiento|trackingnummer)|激活码|兑换码|验证码|快递号|版本|物理地址|订单(?:号|编号)?|物流单号|运单号|快递单号|商品编码|订单号码)'
-    r'[\s:：#=-]*(?:is\s+)?$', re.I)
+    r'[\s:：#/=-]*(?:is\s+)?$', re.I)
 _LINK = re.compile(r'(?:https?://|www\.|[^\s<>@]{1,254}@|[^\s<>/]{1,254}\.[a-z]{2,}/)[^\s<>]*',re.I)
 
 
@@ -57,10 +57,11 @@ def matches(text, *, complete=False, conflict_check=False):
             continue
         if _OTHER_ID.search(text[max(0,match.start()-80):match.start()]):
             continue
-        if text[max(0,match.start()-1):match.start()] in ('/','@'):
+        prefix = text[max(0,match.start()-80):match.start()]
+        separator = text[max(0,match.start()-1):match.start()]
+        if separator=='@' or separator=='/' and not _SERIAL_LABEL.search(prefix):
             continue
         token = match[0]
-        prefix = text[max(0,match.start()-80):match.start()]
         suffix = text[match.end():match.end()+24]
         if re.match(r'[/@]|\.[A-Za-z0-9]+',suffix):
             continue
@@ -94,7 +95,7 @@ def hints(text, mid, method, *, serial_field=False):
 
 def normalize_label(line):
     """Join spaced digit groups only on an isolated serial label. Never substitute characters."""
-    match=re.fullmatch(r'(\s*(?:(?:S\s*/?\s*N|Serial (?:number|no\.?)|序列号)\s*[:：#]?\s*)?)'
+    match=re.fullmatch(r'(\s*(?:(?:S\s*/?\s*N|Serial (?:number|no\.?)|序列号)\s*[:：#/]?\s*)?)'
                        r'('+PREFIX+r'[A-Z]?\d*(?:[ \t]+\d+){1,6})\s*',line,re.I)
     if match and len(re.sub(r'\s','',match[2]))>=12:
         return match[1]+re.sub(r'\s','',match[2])

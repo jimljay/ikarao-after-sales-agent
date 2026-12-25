@@ -51,6 +51,32 @@ class StoredMail(unittest.TestCase):
     tearDown=test_workbench.TestWorkbench.tearDown
     ready=test_workbench.TestWorkbench.ready
 
+    def test_cached_package_model_is_visible_even_if_its_serial_needs_review(self):
+        from app import customer_profiles, feature_routes, image_evidence
+
+        client=login()
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true'))
+            offline(stack)
+            mirror=mail_sync.store()
+            photo=dict(filename='label.jpg',mime_type='image/jpeg')
+            turn={**message('current','Here are the requested pictures.'),'attachments':[photo]}
+            seed(mirror,'package',[message('previous','Thank you.'),turn])
+            stored_mail.prepare_profile(mirror,'package')
+            reading=image_evidence.local(dict(kind='image',status='read',engine='tesseract',
+                text='Model: Shell S2',confidence=.93,barcode_conflict=True))
+            mirror.save_message_reading('package',document_reading.ENGINE,
+                {**reading,**photo,'index':0,'message_id':'current'})
+            path='/review/threads/package/customer-profile'
+            first=client.get(path).json()
+            self.assertEqual(first['inquiry']['models'],['Shell S2'])
+            self.assertEqual(first['profile']['product_summary']['product'],'Shell S2')
+            self.assertNotIn('serial_number',first['profile']['product_summary'])
+            s=feature_routes.store()
+            customer_profiles.manual_save(s,first['email'],{},[],first['profile']['revision'],'agent',
+                'package',dict(models=[],revision=first['inquiry']['revision']))
+            self.assertEqual(client.get(path).json()['inquiry']['models'],[])
+
     def test_legacy_cursor_keeps_claimed_work_across_restart(self):
         with patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='false'):
             mirror=mail_sync.store()

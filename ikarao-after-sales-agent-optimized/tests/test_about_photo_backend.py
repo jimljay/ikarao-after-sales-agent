@@ -58,7 +58,7 @@ class AboutPhoto(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), {'attachment_readings': [reading]})
-        customer_view.assert_awaited_once_with('t1', include_readings=False)
+        customer_view.assert_awaited_once_with('t1', include_readings=False, stored_only=False)
         profile_readings.assert_not_called()
         enrich.assert_awaited_once()
         self.assertEqual(enrich.await_args.args[0]['attachments'], [requested])

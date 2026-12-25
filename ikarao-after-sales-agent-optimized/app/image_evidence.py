@@ -258,7 +258,7 @@ def local(row):
             scores[str(len(lines))] = score
         elif fact not in item['facts'] or field not in LABELS:continue
         lines.append(('CODE ' if field=='error_code' else LABELS[field]+': ')+value)
-    clean={k:v for k,v in row.items() if k not in ('text','sn_scores','barcode_line','verified_code128','unverified_code128','line_scores','non_serial_values')}
+    clean={k:v for k,v in row.items() if k not in ('text','sn_scores','barcode_line','verified_code128','unverified_code128','line_scores','non_serial_values','_barcode_short_read_pending')}
     if barcode_line is not None:clean.update(barcode_line=barcode_line,verified_code128=row['verified_code128'])
     clean.update(text='\n'.join(lines),sn_scores=scores,image_evidence=item,
                  vision_blocked=blocked or row.get('status')!='read',limitations=item['limitations'])
@@ -296,6 +296,25 @@ def preserve_vision(previous, local_row):
 
 def is_image(row):
     return bool(re.search(r'(?i)\.(?:jpe?g|png|webp|bmp|gif|tiff?|heic)$',row.get('filename') or '')) or (row.get('mime_type') or '').startswith('image/') or row.get('kind')=='image' or bool(row.get('image_evidence'))
+
+
+def bound_images(view, turn):
+    """Read evidence only for actual attachments on the identified customer message."""
+    mid = turn.get('id')
+    files = turn.get('attachments') or []
+    for row in view.get('attachment_readings') or ():
+        index = row.get('index')
+        if (not mid or row.get('thread_id',view['thread_id']) != view['thread_id']
+                or row.get('message_id') != mid or row.get('status') != 'read'
+                or type(index) is not int or not 0 <= index < len(files)):
+            continue
+        file = files[index]
+        if not isinstance(file,dict) or not is_image(file) or not file.get('filename') or file['filename'] != row.get('filename'):
+            continue
+        evidence = row.get('image_evidence') or {}
+        if (evidence.get('message_id',mid) == mid and evidence.get('index',index) == index
+                and evidence.get('filename',file['filename']) == file['filename']):
+            yield row, evidence
 
 
 def aggregate(rows,allowed=None,tid=None):
