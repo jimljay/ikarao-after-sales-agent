@@ -52,8 +52,9 @@ def identifiers(rows):
     # their values came from the next text box. Scores are diagnostic only.
     for hit in sn_device.matches(body,complete=True):
         output[('serial_number',hit[0])] = scores[body.count('\n',0,hit.start())] or 0
-    labels = r'(?:\bserial\s*(?:number|no\.?)|\bs\s*/?\s*n|序列[号號])\s*[:：#]?\s*'
-    for field, pattern in [('serial_number', labels + r'([A-Z0-9-]+)(?![\w-])'),
+    serial_line = (r'(?m:^[ \t]*(?:serial[ \t]*(?:number|no\.?)|s[ \t]*/?[ \t]*n|序列[号號])'
+                   r'[ \t]*[:：#/]?[ \t]*(?:\n[ \t]*)?([A-Z0-9-]+)[ \t]*$)')
+    for field, pattern in [('serial_number', serial_line),
                            *((k,PATTERNS[k]) for k in ('order_number','product','version','error_code','screen_text'))]:
         for hit in re.finditer(pattern, body, re.I):
             value = hit[1]
@@ -70,7 +71,7 @@ def identifiers(rows):
     return output, blocked
 
 
-_SERIAL_CELL = re.compile(r'(?:serial\s*(?:number|no\.?)|s\s*/?\s*n|序列[号號])\s*[:：#]?', re.I)
+_SERIAL_CELL = re.compile(r'(?:serial\s*(?:number|no\.?)|s\s*/?\s*n|序列[号號])\s*[:：#/]?', re.I)
 
 
 def _cell(poly):
@@ -127,6 +128,7 @@ def combine(data, reading):
     from app import image_evidence
     passes = {}
     original_tokens = []
+    text_labelled = set()
     printed_models = {}
     catalog_label = re.compile(r'(?:model(?: name)?\s*[:：]\s*)?(' + image_evidence.MODEL + ')', re.I)
     statuses = {}
@@ -169,9 +171,15 @@ def combine(data, reading):
                     for raw, value in sn_device.image_serial_readings(sn_device.normalize_label(line.strip())):
                         if value:
                             passes[branch][('serial_number', value)] = score or 0
+                        if branch == 'text' and raw == value:
+                            text_labelled.add(value)
                         if raw != value:
                             original_tokens.append(raw)
             if branch == 'text':
+                if spatial is None:
+                    text_labelled.update(value for raw,value in sn_device.image_serial_readings(
+                        '\n'.join(sn_device.normalize_label(line.strip()) for line in serial_input.splitlines()))
+                        if raw == value)
                 previous_label = ''
                 for label, grade in rows:
                     # A single catalog label printed on a package can stand on its own.
@@ -197,12 +205,26 @@ def combine(data, reading):
         # a known order/tracking field into the current device's serial.
         reading['non_serial_values'] = sorted(excluded)
     native = {m[0] for m in sn_device.matches(text, complete=True)} - excluded
+    fields = set(passes['text']) | set(passes['layout'])
+    repaired_barcode = None
+    if pending := reading.pop('_barcode_short_read_pending', None):
+        short, code = pending
+        observed = native | {value for field,value in fields if field=='serial_number' and value not in excluded}
+        if (code in text_labelled and code not in excluded and not reading.get('serial_conflict')
+                and not observed-{short,code} and text.count(short)==1):
+            # The checksum and the independent explicit print label agree. The
+            # native shortened read was already bound to that barcode's same line.
+            text = text.replace(short,code,1)
+            native = {code}
+            fields.discard(('serial_number',short))
+            reading.pop('barcode_conflict',None)
+            reading.update(barcode_short_read=short,unverified_code128=code)
+            repaired_barcode = code
     sn_scores = dict(reading.get('sn_scores', {}))
     line_scores = dict(reading.get('line_scores', {}))
     barcode=reading.get('unverified_code128')
     serials = set(native)
     if barcode:serials.add(barcode)
-    fields = set(passes['text']) | set(passes['layout'])
     model_names = {value.casefold() for field, value in fields if field == 'product'}
     for field, value in sorted(fields):
         score = passes['text'].get((field,value), 0)
@@ -214,7 +236,7 @@ def combine(data, reading):
         if field == 'serial_number':
             if value in excluded:continue
             serials.add(value)
-            if barcode==value and .90<=score<=1 and not reading.get('barcode_conflict'):
+            if barcode==value and (value==repaired_barcode or .90<=score<=1) and not reading.get('barcode_conflict'):
                 agreed=True
         elif field not in ('order_number', 'product') and not agreed:
             continue

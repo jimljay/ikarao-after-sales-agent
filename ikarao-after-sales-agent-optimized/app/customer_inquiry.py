@@ -222,6 +222,32 @@ def _has_device_swap(text):
     return sn_device.multiple_devices(text) or bool(_DEVICE_SWAP.search(text))
 
 
+def current_photo_model(view, turn):
+    from app.image_evidence import bound_images
+    if _has_device_swap(clean(turn.get('body',''))) or presales_inquiry(turn):
+        return None
+    seen = {}
+    for row, evidence in bound_images(view,turn):
+        for fact in evidence.get('facts', ()):
+            if (fact.get('field')!='product' or fact.get('method')!='ocr'
+                    or fact.get('message_id',turn['id'])!=turn['id'] or fact.get('index',row['index'])!=row['index']):
+                continue
+            model = catalog_model(fact.get('value',''))
+            if model:
+                seen.setdefault(model, {'method':'customer_attachment_context','value':model,
+                                        'message_id':turn['id'],'index':row['index'],'attachment':row['filename'],
+                                        'thread_id':view['thread_id']})
+    return next(iter(seen.values())) if len(seen)==1 else None
+
+
+def visible_photo_model(view, turn, inquiry):
+    if inquiry.get('manual') or inquiry.get('models') or inquiry.get('latest_message_id')!=turn.get('id'):
+        return inquiry
+    if photo := current_photo_model(view,turn):
+        return {**inquiry,'models':[photo['value']],'status':'identified','source':photo}
+    return inquiry
+
+
 def ensure(s,view,email):
     initialize(s);tid=view['thread_id']
     turns=[t for t in scoped_view(view,email,s.mailbox).get('turns',[]) if not t.get('profile_file')]
@@ -233,6 +259,9 @@ def ensure(s,view,email):
     serial_hints=sn_device.serial_context(view,latest,profile,latest_body,subject)
     selected=last_models;origin=latest
     reset=_has_device_swap(latest_body)
+    photo=current_photo_model(view,latest) if not selected and not reset else None
+    if photo:
+        selected=[photo['value']];origin={**latest,'attachment':photo['attachment']}
     if not selected and not reset and not serial_hints:
         for turn in reversed(turns[:-1]):
             selected=models_in(turn.get('body',''))
@@ -244,7 +273,7 @@ def ensure(s,view,email):
             prior_models=models_in(prior.get('body',''))
             if prior_models and {m.casefold() for m in prior_models}!={m.casefold() for m in selected}:break
             if prior_models:topic_start=prior.get('id','')
-    attachment_context=[]
+    attachment_context=[photo] if photo else []
     if not selected and not reset:
         ids={t.get('id') for t in turns}
         for record in profile.get('purchases',[])+profile.get('product_clues',[]):
@@ -330,6 +359,37 @@ def manual_value(current,models,actor):
 
 def presales_inquiry(turn):
     return bool(re.search(r'(?i)\b(?:compar\w*|vs\.?|versus|consider\w*|looking to buy|interested in|which (?:one|model) (?:should|would) (?:I|we) buy|before (?:I )?buy)\b|售前|想买|对比|比较|考虑买',clean(turn.get('body',''))))
+
+
+def owned_support_turn(turn):
+    """A purchase in the past plus a concrete problem with the customer's unit."""
+    body=clean(turn.get('body',''))
+    ownership=re.search(r"(?i)\b(?:I|we) (?:already )?(?:bought|purchased|own)\b|"
+                        r"\bmy (?:own )?(?:speaker|unit|device|machine|karaoke system)\b|"
+                        r"我(?:已)?购买|我买的|我这台|我的(?:设备|机器)",body)
+    failure=re.search(r"(?i)\bstopped (?:working|playing|charging)|\b(?:failed to|won.t|will not|cannot|can't)"
+                      r"\s+(?:charge|power|turn|start|connect|play|boot|work)\b|"
+                      r"\b(?:defective|broken|under warranty)\b|不开机|无法(?:启动|开机|充电|连接)|坏了",body)
+    return bool(ownership and failure and not sn_device.multiple_devices(body))
+
+
+def external_serial_example(turn, value):
+    lines=clean(turn.get('body','')).splitlines()
+    token=value.casefold()
+    external=r"\b(?:example|sample|product listing|another (?:unit|device)|" \
+             r"(?:friend|seller|neighbor)[’']s|their (?:unit|device|serial)|" \
+             r"your (?:unit|device|serial))\b|\be\.g\.|示例|样例|别人的|另一台"
+    label=r"^[\s>*_\-]*(?:(?:serial(?:\s+(?:number|no\.?))?|s\s*/?\s*n|序列[号號])[\s:*_#：]*)?$"
+    occurrences=[(index,line) for index,line in enumerate(lines) if token in line.casefold()]
+    for index,line in occurrences:
+        before=line[:line.casefold().index(token)]
+        if re.search(external,before,re.I):
+            continue
+        heading=next((item.strip() for item in reversed(lines[max(0,index-2):index]) if item.strip()),'')
+        if re.fullmatch(label,before,re.I) and heading.endswith((':','：')) and re.search(external,heading,re.I):
+            continue
+        return False
+    return bool(occurrences)
 
 
 def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
@@ -438,15 +498,23 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     ambiguous=['product'] if len(models)>1 else []
     presales=bool(span and presales_inquiry(span[-1]))
     prior_manual_sn=None
+    owned_support=bool(turns and owned_support_turn(turns[-1]))
+    serial_blocked=presales and not owned_support
+    turn_by_id={turn.get('id'):turn for turn in turns}
     for key in ('serial_number','channel','order_number','phone'):
-        vals=list(dict.fromkeys(c['value'] for c in candidates if c['field']==key)) if key=='phone' or not presales and len(models)<2 else []
+        evidence=[c for c in candidates if c['field']==key]
+        if key=='serial_number':
+            evidence=[c for c in evidence if (not presales or c.get('message_id')==turns[-1].get('id'))
+                      and not external_serial_example(turn_by_id.get(c.get('message_id'),{}),c['value'])]
+        blocked=serial_blocked if key=='serial_number' else presales
+        vals=list(dict.fromkeys(c['value'] for c in evidence)) if key=='phone' or not blocked and len(models)<2 else []
         if key=='phone':
             # Comparisons ignore punctuation; keep the original number for display.
             vals=list({re.sub(r'\D','',v):v for v in vals}.values())
         if key=='serial_number':
             # Current confirmed correction wins. Otherwise different complete
             # identifiers must be reviewed even when they share a model prefix.
-            direct_sn=[c for c in candidates if c['field']==key and turns and c.get('message_id')==turns[-1].get('id')]
+            direct_sn=[c for c in evidence if turns and c.get('message_id')==turns[-1].get('id')]
             if vals and any(c.get('device_relation')=='correction' for c in direct_sn):
                 vals=[c['value'] for c in direct_sn]
             vals=list(dict.fromkeys(v for v in vals if not sn_device.prefix_only(v)))
@@ -456,7 +524,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
                 vals=[]
                 ambiguous.append(key)
         summary[key]=vals[0] if len(vals)==1 else ''
-        if len(vals)==1:sources[key]=next(c for c in reversed(candidates) if c['field']==key and c['value']==vals[0])
+        if len(vals)==1:sources[key]=next(c for c in reversed(evidence) if c['value']==vals[0])
         if len(vals)>1:ambiguous.append(key)
         source=profile.get('sources',{}).get(key,{})
         if source.get('method')!='manual' or source.get('thread_id')!=view['thread_id']:
@@ -487,6 +555,7 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
     if not presales:
         from app.image_evidence import supplement
         supplement(view,inquiry,profile,summary,ambiguous,sources)
+    if not serial_blocked:
         if 'serial_number' not in ambiguous:
             from app.attachment_sn_verification import observation
             photo, conflict = observation(view,inquiry,profile,turns)
@@ -504,6 +573,11 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
             elif photo and not prior:
                 summary['serial_number'] = photo['value']
                 sources['serial_number'] = photo
+    if 'serial_number' not in summary and 'serial_number' not in ambiguous and not serial_blocked:
+        from app.serial_continuity import corroborated
+        if carried:=corroborated(view,turns,inquiry,profile,mailbox):
+            summary['serial_number']=carried['value']
+            sources['serial_number']=carried
     from app import purchase_channels
     purchase_channels.project(summary,sources,ambiguous,[] if presales else candidates,inquiry,view)
     return (summary,ambiguous,{k:v for k,v in sources.items() if k in summary}) if with_sources else (summary,ambiguous)

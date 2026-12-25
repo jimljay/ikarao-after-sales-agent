@@ -139,6 +139,21 @@ def fetch(cfg, serial, *, transport=None, deadline=None):
     return fetch_authorized(cfg,serial,secret,transport,deadline=deadline)
 
 
+def retry_after_delay(header):
+    from email.utils import parsedate_to_datetime
+    from datetime import timezone
+
+    if not header:
+        return 0
+    try:
+        if header.isascii() and header.isdecimal() and len(header)<=12:
+            return int(header)
+        at=parsedate_to_datetime(header)
+        return max(0,at.replace(tzinfo=at.tzinfo or timezone.utc).timestamp()-time.time())
+    except (TypeError,ValueError,OverflowError,AttributeError):
+        return 0
+
+
 def fetch_authorized(cfg,serial,secret,transport,*,detect_expiry=False,deadline=None):
     if deadline is None:
         deadline=time.monotonic()+3.0
@@ -157,7 +172,8 @@ def fetch_authorized(cfg,serial,secret,transport,*,detect_expiry=False,deadline=
                 if time.monotonic()>deadline:return result('error','timeout')
                 if detect_expiry and response.status_code==401:return result('error','session_expired')
                 if response.status_code in (401,403):return result('error','permission_denied')
-                if response.status_code==429:return result('error','rate_limited')
+                if response.status_code==429:
+                    return result('error','rate_limited',retry_after_seconds=retry_after_delay(response.headers.get('Retry-After')))
                 if response.status_code!=200:return result('error','upstream_error')
                 if response.headers.get('content-encoding','identity').lower()!='identity':
                     return result('error','unexpected_response')
@@ -230,7 +246,7 @@ def confirmed(store, view, email, *, require_archived=False, stored_only=False, 
     if 'serial_number' in ambiguous or (inquiry.get('sn_conflict') and not manual):return mid,'','serial_conflict'
     if not queryable_serial(serial):
         return mid,'','no_confirmed_serial'
-    if origin.get('method') not in {'manual','customer_subject','customer_mail','attachment_ocr','forwarded_receipt','attachment_format','lingxing_readonly'}:
+    if origin.get('method') not in {'manual','customer_subject','customer_mail','attachment_ocr','forwarded_receipt','attachment_format','lingxing_readonly','corroborated_prior_serial'}:
         return mid,'','no_confirmed_serial'
     if origin['method']=='attachment_ocr' and origin.get('reading_reliability') not in {'text','high_confidence_ocr'}:
         return mid,'','no_confirmed_serial'
@@ -284,16 +300,20 @@ def activation_cohort_managed(db,key):
     return bool(table and db.execute('SELECT 1 FROM company_activation_cohort_guard WHERE key=?',(key,)).fetchone())
 
 
-def claim(store, key, *, save_activation=False, recovery=False, refresh_negative=True):
+def claim(store, key, *, save_activation=False, recovery=False, refresh_negative=True, manual=False):
     """Atomic, bounded claim shared by workbench processes; crashed owners expire."""
     now=time.time()
     with store.db() as db:
         db.execute('CREATE TABLE IF NOT EXISTS company_serial_cache (key TEXT PRIMARY KEY, token TEXT, until REAL, payload TEXT)')
         db.execute('BEGIN IMMEDIATE')
-        if save_activation and activation_cohort_managed(db,key):
+        if save_activation and not manual and activation_cohort_managed(db,key):
             saved=activation_snapshot(db,key)
             _,failure=activation_attempt(db,key)
             return '', saved or failure or result('unavailable','batch_in_progress')
+        if manual:
+            saved=activation_snapshot(db,key)
+            if saved and saved.get('status')=='found' and valid_time(saved.get('first_activated_at')):
+                return '',saved
         if recovery:
             snapshot=activation_snapshot(db,key)
             checked_at,failure=activation_attempt(db,key)
@@ -314,7 +334,12 @@ def claim(store, key, *, save_activation=False, recovery=False, refresh_negative
                 save_activation_snapshot(db,key,writer,old[1])
                 save_activation_attempt(db,key,writer,previous)
                 return '',previous
-        if old and old[0]>now:
+        if manual and old and old[1]:
+            previous=json.loads(old[1])
+            if previous.get('status')=='found' and valid_time(previous.get('first_activated_at')):
+                save_activation_snapshot(db,key,uuid.uuid4().hex,old[1])
+                return '',previous
+        if old and old[0]>now and (not manual or not old[1]):
             value=json.loads(old[1]) if old[1] else result('pending')
             if save_activation and definitive_activation(value) and not activation_snapshot(db,key):
                 writer=uuid.uuid4().hex
@@ -360,13 +385,90 @@ def lookup(store,view,email,require_archived=None, *, stored_only=False, archive
         if archived_worker:
             return result('unavailable','batch_in_progress')
         stored_only=True
+    value=scoped_lookup(store,view,email,cfg,authorization,'activation-only-scoped-v4',provider,result,
+                        require_archived=require_archived,stored_only=stored_only,archived_worker=archived_worker,
+                        save_activation=stored_only or archived_worker or stored_mail.enabled(),recovery=recovery)
+    if (stored_only and not recovery and not archived_worker and value.get('reason')=='no_confirmed_serial'):
+        restored=read_displaced_subject_snapshot(store,view,email,cfg,authorization)
+        if restored:
+            return restored
+    return value
+
+
+def binding_key(namespace, credential_scope, cfg, mailbox_id, mailbox, thread, email, mid, serial):
+    data=[namespace,credential_scope,cfg,mailbox_id,mailbox,thread,email,mid,serial]
+    return hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
+
+
+def read_displaced_subject_snapshot(store,view,email,cfg,authorization):
+    # Read only a positive snapshot previously created for this exact inquiry.
+    from app.customer_history import identity
+    from app.customer_inquiry import read
+    from app.customer_profiles import scoped_view
+    from app.document_reading import ENGINE
+    from app.mail_sync import store as mail_store
+    from app.serial_continuity import subject_values
+    from app.stored_mail import revision
+
+    binding=mailboxes.current.get()
+    if not binding or not binding.actor_id or binding.box['id'] not in cfg['mailbox_ids']:
+        return None
+    archive=mail_store()
+    if archive.mailbox!=store.mailbox or binding.box['email'].casefold()!=store.mailbox:
+        return None
+    thread=view['thread_id']
+    credential_scope=hashlib.sha256(authorization.encode()).hexdigest()
+
+    def state():
+        mailboxes.recheck()
+        mirror=archive.get(thread,include_state=True)
+        if not mirror or identity(mirror,store.mailbox)!=email or revision(mirror)!=revision(view):
+            return None
+        mid=mirror.get('latest_customer_message_id')
+        inquiry=read(store,thread,email,stored_only=True)
+        if not mid or inquiry.get('latest_message_id')!=mid:
+            return None
+        profile=store.customer(email)
+        scoped=scoped_view(mirror,email,store.mailbox)['turns']
+        if not scoped or scoped[-1].get('id')!=mid:
+            return None
+        mirror={**mirror,'attachment_readings':archive.message_readings(thread,ENGINE)}
+        values=subject_values(mirror,scoped,inquiry,profile,store.mailbox,email)
+        return (mid,mirror.get('reply_state'),inquiry['revision'],profile['revision'],values) if values else None
+
+    try:
+        before=state()
+        if not before:
+            return None
+        mid,_,_,_,values=before
+        with store.db() as db:
+            for serial in values:
+                key=binding_key('activation-only-scoped-v4',credential_scope,cfg,binding.box['id'],store.mailbox,
+                                thread,email,mid,serial)
+                loaded=activation_snapshot(db,key)
+                if loaded and loaded.get('status')=='found' and valid_time(loaded.get('first_activated_at')):
+                    break
+            else:
+                return None
+        if state()!=before:
+            return None
+        return result('found',first_activated_at=loaded['first_activated_at'],message_id=mid,
+                      serial_number=serial,environment=cfg['environment'],restored_subject_snapshot=True)
+    except sqlite3.Error:
+        return None
+
+
+def opening_lookup(store,view,email, *, claim_provider):
+    access=activation_access()
+    if isinstance(access,dict):
+        return access
+    cfg,provider,authorization=access
     return scoped_lookup(store,view,email,cfg,authorization,'activation-only-scoped-v4',provider,result,
-                         require_archived=require_archived,stored_only=stored_only,archived_worker=archived_worker,
-                         save_activation=stored_only or archived_worker or stored_mail.enabled(),recovery=recovery)
+                         require_archived=True,save_activation=True,manual=True,claim_provider=claim_provider)
 
 
 def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_result,require_archived=None, *,
-                  project_result=None,stored_only=False,archived_worker=False,save_activation=False,recovery=False):
+                  project_result=None,stored_only=False,archived_worker=False,save_activation=False,recovery=False,manual=False,claim_provider=None):
     """Cache a narrow projection only for the current authorized device and message."""
     from app.mail_sync import store as mail_store
     bound=mailboxes.current.get()
@@ -378,14 +480,16 @@ def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_r
         if require_archived is None:
             require_archived=stored_only or mail_store().get(view['thread_id']) is not None
         confirmation_options={'require_archived':require_archived}
-        if stored_only or recovery:
+        if stored_only or recovery or manual:
             confirmation_options['stored_only']=True
-        if recovery:
+        if manual:
+            confirmation_options['expected_state']='pending'
+        elif recovery:
             confirmation_options['expected_state']=view.get('reply_state') or 'pending'
         mid,serial,reason=confirmed(store,view,email,**confirmation_options)
         if reason:return status_result('conflict' if reason=='serial_conflict' else 'unavailable',reason)
         credential_scope=hashlib.sha256(authorization.encode()).hexdigest()
-        key=hashlib.sha256(json.dumps([namespace,credential_scope,cfg,bound.box['id'],store.mailbox,view['thread_id'],email,mid,serial],sort_keys=True).encode()).hexdigest()
+        key=binding_key(namespace,credential_scope,cfg,bound.box['id'],store.mailbox,view['thread_id'],email,mid,serial)
         if stored_only:
             with store.db() as db:
                 saved=activation_snapshot(db,key) if save_activation else None
@@ -405,21 +509,33 @@ def scoped_lookup(store,view,email,cfg,authorization,namespace,provider,status_r
             owner=''
         else:
             persist_scope=save_activation and require_archived
-            owner,value=claim(store,key,save_activation=True,recovery=recovery) if persist_scope else claim(store,key)
+            owner,value=claim(store,key,save_activation=True,recovery=recovery,manual=manual) if persist_scope else claim(store,key)
         if not owner and value.get('status')=='pending':
             return status_result('pending',value.get('reason',''))
         if owner:
-            mailboxes.recheck()
-            value=provider(cfg,serial)
             try:
                 mailboxes.recheck()
+                if manual:
+                    def query():
+                        mailboxes.recheck()
+                        if confirmed(store,view,email,**confirmation_options)!=(mid,serial,''):
+                            return status_result('unavailable','changed')
+                        return provider(cfg,serial)
+                    value=claim_provider(query)
+                else:
+                    value=provider(cfg,serial)
+                mailboxes.recheck()
                 unchanged=confirmed(store,view,email,**confirmation_options)==(mid,serial,'')
-            except HTTPException:
+            except (HTTPException, sqlite3.Error):
                 with store.db() as db:db.execute('DELETE FROM company_serial_cache WHERE key=? AND token=?',(key,owner))
                 raise
             if not unchanged:
                 with store.db() as db:db.execute('DELETE FROM company_serial_cache WHERE key=? AND token=?',(key,owner))
                 return status_result('unavailable','changed')
+            if manual and value.get('status')=='pending':
+                with store.db() as db:
+                    db.execute('DELETE FROM company_serial_cache WHERE key=? AND token=?',(key,owner))
+                return status_result('pending',value.get('reason',''))
             ttl={'found':900,'not_found':120,'conflict':120}.get(value['status'],30)
             expires=time.time()+ttl
             # A definitive result belongs to the archived inquiry. The shared
