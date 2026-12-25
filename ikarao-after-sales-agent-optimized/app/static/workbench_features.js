@@ -2279,7 +2279,7 @@ const customerKeys=['product','serial_number','channel','order_number','phone'];
 const purchaseKeys=['product','serial_number','channel','order_number','address'];
 let customerRequest=0,customerSaving=false,productEditBase=null,customerTurnKey='',customerReading=false;
 let customerMessage='',customerStaleMessage='';
-let activationWatch=null;
+let activationWatch=null,activationOpening=null;
 const customerCurrent=(request,thread)=>request===customerRequest&&customerThread===thread&&selected?.thread_id===thread;
 const textField=value=>typeof value==='string'?value:'';
 const factText=value=>value===undefined||value===null||String(value).trim()===''?'<span class="customer-empty">—</span>':esc(String(value));
@@ -2306,7 +2306,7 @@ function resetCustomer(){
 function sourceText(source={}){
   const stamp=typeof source.date==='number'?date(source.date):source.date||'';
   const snOrigin={customer_mail:'客户来信',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',manual:'人工修改',selected_fact:'相关会话资料'}[source.evidence_method];
-  const methods={sn_prefix:snOrigin||'本次会话资料',llm_inquiry:'AI 识别本次咨询',customer_attachment_context:'客户提供的附件',manual_inquiry:'客服更正',current_customer_message:'本次客户来信',same_conversation_customer_context:'本次会话较早来信',manual:'人工修改',attachment_format:'客户附件 · 完整 SN 读数',lingxing_readonly:'领星核对',metabase_shipment:source.retained?'出货报表 · 上次精确匹配':'出货报表 · SN 精确匹配',customer_mail:'客户自述',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',forwarded_receipt:'客户提供的转发凭证'};
+  const methods={sn_prefix:snOrigin||'本次会话资料',llm_inquiry:'AI 识别本次咨询',customer_attachment_context:'客户提供的附件',manual_inquiry:'客服更正',current_customer_message:'本次客户来信',same_conversation_customer_context:'本次会话较早来信',manual:'人工修改',attachment_format:'客户附件 · 完整 SN 读数',corroborated_prior_serial:'同案正文和照片一致',stored_activation_binding:'同一来信已保存的激活记录',lingxing_readonly:'领星核对',metabase_shipment:source.retained?'出货报表 · 上次精确匹配':'出货报表 · SN 精确匹配',customer_mail:'客户自述',customer_subject:'客户来信标题',attachment_ocr:'客户凭证 / OCR',forwarded_receipt:'客户提供的转发凭证'};
   return [methods[source.method]||(source.attachment?'客户凭证 / OCR':'邮件线索'),['manual','manual_inquiry'].includes(source.method)?source.actor||'':'',stamp,source.message_id&&source.method!=='lingxing_readonly'?'邮件 '+source.message_id:'',source.attachment||''].filter(Boolean).join(' · ');
 }
 function fieldSourceBadge(source){return source?'<small class="customer-origin">'+esc(sourceText(source))+'</small>':''}
@@ -2388,6 +2388,11 @@ function conversationValues(includeShipment=true){
     if(key==='serial_number'&&source.method!=='manual'&&(serialState().conflict||uncertainSerial(source)))continue;
     if((['serial_number','order_number'].includes(key)&&source.method==='customer_subject'&&source.message_id&&source.message_id===latestMessageId(selected))||
        ['customer_mail','forwarded_receipt','manual'].includes(source.method)||
+       (key==='serial_number'&&source.method==='corroborated_prior_serial'&&source.value===value&&
+        source.current_message_id===latestMessageId(selected))||
+       (key==='serial_number'&&source.method==='stored_activation_binding'&&source.value===value&&
+        source.message_id===latestMessageId(selected)&&customerData.activation?.serial_number===value&&
+        customerData.activation?.message_id===source.message_id&&customerData.activation.first_activated_at)||
        (source.method==='lingxing_readonly'&&source.message_id===latestMessageId(selected))||
        (source.method==='attachment_ocr'&&source.reading_status==='read'&&['text','high_confidence_ocr'].includes(source.reading_reliability)))values[key]=value;
   }
@@ -2438,14 +2443,16 @@ function syncActivation(serial){
   const lookup=customerData?.activation,mid=latestMessageId(selected);
   if(!lookup||!customerTurnKey||inquiryViewKey(selected)!==customerTurnKey)return clearActivation();
   let state=lookup.status;
-  const boundSerial=!!serial&&serial===lookup.serial_number;
+  const settledSerial=serial||(!customerData?.inquiry?.sn_manual&&activationWatch?.epoch===opening&&
+    lookup.message_id===mid?lookup.serial_number:'');
+  const boundSerial=!!settledSerial&&settledSerial===lookup.serial_number;
   if((lookup.message_id&&lookup.message_id!==mid)||(lookup.serial_number&&!boundSerial)||
      (['found','not_found'].includes(state)&&(lookup.message_id!==mid||!boundSerial)))state='changed';
   else if(['found','not_found'].includes(state)&&!Object.hasOwn(activationEnvironments,lookup.environment))state='changed';
   else if(lookup.reason==='changed')state='changed';
   else if(lookup.reason==='serial_conflict')state='serial_conflict';
   else if(lookup.reason==='mailbox_not_enabled')state='disabled';
-  else if(!serial||lookup.reason==='no_confirmed_serial')state='no_sn';
+  else if(!settledSerial||lookup.reason==='no_confirmed_serial')state='no_sn';
   else if(lookup.reason==='missing_service_authorization')state='missing_auth';
   else if(lookup.reason==='demo_offline_only')state='demo_offline';
   else if(lookup.reason==='permission_denied')state='forbidden';
@@ -2459,34 +2466,58 @@ function syncActivation(serial){
   if(state==='error'||state==='changed')$('customer-retry').classList.remove('hidden');
 }
 function watchPendingActivation(){
-  if(demo||!customerData?.activation_queue||customerStaleMessage||!customerTurnKey||tab!=='drafts')return;
-  const serial=conversationValues().serial_number;
-  if(!serial||customerData.activation?.serial_number===serial&&customerData.activation.first_activated_at)return;
-  const request=customerRequest,thread=customerThread,key=customerTurnKey;
-  if(activationWatch?.request===request&&activationWatch.key===key&&activationWatch.serial===serial)return;
+  if(demo||!customerData?.activation_open||customerStaleMessage||!customerTurnKey||tab!=='drafts')return;
+  const serial=conversationValues().serial_number,message=latestMessageId(selected),epoch=opening;
+  if(!message||selected?.stale||customerData.activation?.serial_number===serial&&customerData.activation.first_activated_at)return;
+  const request=customerRequest,thread=customerThread,key=customerTurnKey,box=inbox;
+  if(activationWatch?.request===request&&activationWatch.key===key&&activationWatch.epoch===epoch&&activationWatch.serial===serial)return;
   clearTimeout(activationWatch?.timer);
-  const watch=activationWatch={request,key,serial,timer:null};
+  if(activationOpening?.epoch!==epoch||activationOpening.key!==key)
+    activationOpening={epoch,key,openId:requestUUID(),posted:new Set()};
+  const {openId,posted}=activationOpening;
+  const watch=activationWatch={request,key,epoch,serial,openId,timer:null,posted,checks:0};
   const path='/review/threads/'+encodeURIComponent(thread)+'/activation-status';
-  const current=()=>activationWatch===watch&&customerCurrent(request,thread)&&customerTurnKey===key&&
-        conversationValues().serial_number===serial&&!customerStaleMessage&&tab==='drafts';
+  const ids={open_id:openId,message_id:message};
+  const current=()=>activationWatch===watch&&opening===epoch&&customerCurrent(request,thread)&&customerTurnKey===key&&
+        latestMessageId(selected)===message&&!selected?.stale&&!customerStaleMessage&&tab==='drafts';
   const next=(focus,ms)=>{watch.timer=setTimeout(()=>check(focus),ms)};
   async function check(focus){
-    if(!current())return;
-    if(document.hidden){next(focus,8000);return}
+    if(!current()||++watch.checks>25)return;
+    if(document.hidden){watch.checks--;next(focus,6000);return}
+    if(customerEditing||customerSaving){next(focus,3000);return}
+    const sentFor=focus&&(conversationValues().serial_number||watch.nextSerial);
+    if(sentFor)watch.posted.add(sentFor);
     try{
-      const value=focus?await api(path,'POST',{}):await api(path);
+      const value=focus?await api(path,'POST',ids,box):await api(path+'?'+new URLSearchParams(ids),'GET',undefined,box);
       if(!current())return;
-      const result=value.activation;
-      if(result?.message_id&&result.message_id!==latestMessageId(selected)||result?.serial_number&&result.serial_number!==serial)return;
-      if(result){
-        customerData.activation=value.waiting&&!result.first_activated_at?{...result,status:'pending',reason:'not_saved'}:result;
-        syncActivation(serial);
+      if(focus&&sentFor&&value.waiting_for_sn)watch.posted.delete(sentFor);
+      if(customerEditing||customerSaving){next(false,3000);return}
+      const result=value.activation,shown=conversationValues().serial_number;
+      if((result?.message_id&&result.message_id!==message)||(shown&&result?.serial_number&&result.serial_number!==shown)){
+        next(false,4000);return;
       }
-      if(value.waiting)next(false,6000);
-    }catch(e){if(current()&&e.status!==403&&e.status!==404)next(focus,8000)}
+      const bound=result?.serial_number;
+      if(focus&&bound)watch.posted.add(bound);
+      if(result){
+        customerData.activation=value.waiting&&!result.first_activated_at?{...result,status:'pending',reason:'in_flight'}:result;
+        syncActivation(shown||bound);
+      }
+      if(value.requestable&&bound&&!watch.posted.has(bound)){
+        watch.nextSerial=bound;next(true,0);return;
+      }
+      const mayHaveLateSerial=customerData?.inquiry?.sn_reading_pending||
+        customerData?.inquiry?.resolution_status==='pending'||photoWatch?.indices?.length;
+      if(value.waiting||value.waiting_for_sn&&mayHaveLateSerial)next(false,4000);
+    }catch(e){
+      // A dropped POST is followed only by a read. The same opening never
+      // starts another provider request because a client response was lost.
+      if(current()&&e.status!==403&&e.status!==404)next(false,5000);
+    }
   }
-  next(true,0);
+  const start=!!serial&&!watch.posted.has(serial);
+  next(start,0);
 }
+
 function customerEditMode(enabled){
   $('consultation-models').classList.toggle('hidden',enabled);
   customerEditing=enabled;$('customer-profile-panel').classList.toggle('editing',enabled);
@@ -2824,7 +2855,7 @@ async function reconcileErpProfile(request,thread,readVersion=erpReadVersion){
   const changed=value.profile&&(value.profile.revision>customerData.profile.revision||value.inquiry?.revision>(customerData.inquiry?.revision??-1)||
     value.inquiry?.resolution_status!==customerData.inquiry?.resolution_status||deviceSnapshot(value)!==deviceSnapshot(customerData));
   if(!customerEditing&&!customerSaving){
-    if(!customerData.activation_queue||!activationWatch||value.activation?.first_activated_at)
+    if(!customerData.activation_open||!activationWatch||value.activation?.first_activated_at)
       customerData.activation=value.activation;
     customerData.shipment_channel=value.shipment_channel;
   }
@@ -2842,7 +2873,7 @@ function scheduleProfilePoll(request,thread,attempt=0){
   if(!customerCurrent(request,thread)||customerStaleMessage)return;
   clearTimeout(customerPollTimer);
   const readingPhoto=customerData?.inquiry?.sn_reading_pending===true||imageRows(customerData?.image_evidence?.images).some(r=>r.status==='pending'&&customerImage(r));
-  const pendingActivation=!customerData?.activation_queue&&customerData?.activation?.status==='pending'&&attempt<6&&!customerEditing&&!customerSaving;
+  const pendingActivation=!customerData?.activation_open&&!customerData?.activation_queue&&customerData?.activation?.status==='pending'&&attempt<6&&!customerEditing&&!customerSaving;
   const pendingInquiry=readingPhoto||customerData?.inquiry?.resolution_status==='pending';
   const watch=photoWatch;
   // A draft's old pending snapshot must not keep polling a finished profile.
@@ -2853,7 +2884,7 @@ function scheduleProfilePoll(request,thread,attempt=0){
   const missingSerial=!customerData.inquiry?.sn_manual&&!conversationValues().serial_number&&!serialState().conflict&&!serialState().uncertain;
   const pendingPhoto=watch&&!watch.deferred&&(watch.refresh||(awaitingLabel&&(missingSerial||
     (customerData.image_evidence?.version===1&&watch.attempt<2))));
-  if(!customerData?.activation_queue&&customerData?.activation?.status==='pending'&&customerData.activation.reason!=='not_saved'&&attempt>=6&&!customerEditing&&!customerSaving){
+  if(!customerData?.activation_open&&!customerData?.activation_queue&&customerData?.activation?.status==='pending'&&customerData.activation.reason!=='not_saved'&&attempt>=6&&!customerEditing&&!customerSaving){
     customerData.activation={status:'error',reason:'timeout'};syncActivation(conversationValues().serial_number);
   }
   if((watch?.deferred||!pendingInquiry&&!pendingPhoto&&!pendingActivation)&&customerData?.erp?.status!=='loading')return;
