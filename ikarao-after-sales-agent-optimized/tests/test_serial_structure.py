@@ -49,6 +49,47 @@ class Structure(unittest.TestCase):
                 self.assertEqual(fields(text),[serial])
                 self.assertEqual(paddle_serials(text),[serial])
 
+    def test_packaging_slash_label_is_not_a_product_or_logistics_code(self):
+        serial='BKS2a00000002136'
+        for line in ('SN/'+serial,'SN/ '+serial,'S/N / '+serial):
+            with self.subTest(line=line):
+                self.assertEqual([value for _,value in sn_device.image_serial_readings(line)],[serial])
+                self.assertEqual(fields(line),[serial])
+                self.assertEqual(paddle_serials(line),[serial])
+        for line in ('MAC/'+serial,'UPC/'+serial,'FNSKU/'+serial,'EAN/'+serial,'https://example.test/SN/'+serial):
+            with self.subTest(line=line):
+                self.assertEqual(fields(line),[])
+                self.assertEqual(paddle_serials(line),[])
+
+    def test_checksum_and_independent_print_recover_bound_short_read_only(self):
+        full='BKS2a00000002136'
+        short=full[:-4]
+        another='BKS2a00000002137'
+        def decode(_image,decoded):
+            decoded.add(full)
+        for located,printed,expected in (
+            (True, 'SN/'+full, [full]),
+            (False, 'SN/'+full, []),
+            (True, 'FNSKU/'+full, []),
+            (True, 'SN/'+full+'\nSN/'+another, []),
+            (True, 'SN/'+another, []),
+        ):
+            with (
+                self.subTest(located=located,printed=printed),
+                patch.object(document_reading,'_barcode_label',side_effect=decode),
+                patch.object(document_reading,'_same_printed_line',return_value=located),
+                patch.dict('os.environ',PADDLE_LOCAL_PAIR='1'),
+                patch.object(paddle_evidence,'infer',return_value={
+                    'text':[(line,.99) for line in printed.splitlines()], 'layout':[('Model: Shell S2',.95)]})
+            ):
+                result=document_reading._with_barcode(None,dict(text='SN/ '+short,kind='image',
+                                                               status='read',engine='tesseract',confidence=0))
+                self.assertTrue(result['barcode_conflict'])
+                result=image_evidence.local(paddle_evidence.combine(b'synthetic',result))
+                self.assertEqual([f['value'] for f in result['image_evidence']['facts'] if f['field']=='serial_number'],expected)
+                self.assertEqual(bool(result.get('barcode_conflict')),not bool(expected))
+                self.assertNotIn('_barcode_short_read_pending',result)
+
     def test_wrong_type_wrong_length_and_embedded_tokens(self):
         serial='BKS3b00000000098'
         for text in ('Order #: '+serial,'Tracking number:\n'+serial,'激活码：'+serial,
