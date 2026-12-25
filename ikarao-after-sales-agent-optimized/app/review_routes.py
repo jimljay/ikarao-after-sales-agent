@@ -23,6 +23,8 @@ from app.review_attachments import AttachmentError, IMAGE_TYPES
 from app.reply_quality import review_quality, draft_readiness_error
 from app.mail_display import with_display_fields, split_quoted_content
 from app.workbench_users import UserStore, AccountError
+from app.workbench_online_chat_routes import agent_online_chat_enabled, online_chat_summary
+from app.workbench_page import render_workbench_html
 
 logger = logging.getLogger('ikarao.review')
 router = APIRouter()
@@ -35,6 +37,56 @@ _identity_reads = {}
 _read_cache = {}
 
 _selected_jobs = set()
+
+
+async def _notify_chat_revocation(payload: dict) -> None:
+    """Best-effort revocation notification to the standalone chat service.
+
+    Deployment-off (the default) performs zero network work. Any failure or
+    timeout is swallowed so existing workbench account operations never block.
+    """
+    if os.getenv('AGENT_ONLINE_CHAT_ENABLED', '').strip().lower() not in ('1', 'true', 'yes', 'on'):
+        return
+    base = (os.getenv('CHAT_API_INTERNAL_URL') or '').strip().rstrip('/')
+    secret = (os.getenv('CHAT_SERVICE_SECRET') or '').strip()
+    if not base or not secret:
+        return
+    user_id = payload.get('user_id')
+    raw_sessions = [str(sid) for sid in (payload.get('session_ids') or []) if sid]
+    if not raw_sessions and not user_id:
+        return
+    batches = [
+        raw_sessions[i:i + 200] for i in range(0, len(raw_sessions), 200)
+    ] or [[]]
+    base_fields = {
+        key: value
+        for key, value in payload.items()
+        if key not in ('session_ids',)
+    }
+    try:
+        import httpx
+
+        async def send():
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(1.5, connect=0.5), trust_env=False
+            ) as client:
+                for batch in batches:
+                    body = {**base_fields, 'session_ids': batch}
+                    response = await client.post(
+                        base + '/internal/chat/revocations',
+                        headers={'X-Chat-Service-Secret': secret},
+                        json=body,
+                    )
+                    status_code = getattr(response, 'status_code', None)
+                    if status_code != 200:
+                        logger.warning(
+                            'chat revocation notification returned HTTP %s (best-effort)',
+                            status_code,
+                        )
+
+        await asyncio.wait_for(send(), timeout=1.5)
+    except Exception:
+        logger.warning('chat revocation notification failed (best-effort)', exc_info=False)
 
 def start_selected_job(job_id):
     key=(asyncio.get_running_loop(),services().get_settings().support_email,job_id)
@@ -359,9 +411,16 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
 @router.get('/workbench', include_in_schema=False)
 async def page():
     nonce = uuid.uuid4().hex
-    text = (Path(__file__).parent / 'static' / 'workbench.html').read_text()
-    feature_script=(Path(__file__).parent/'static'/'workbench_features.js').read_text()
-    return HTMLResponse(text.replace('/*__FEATURES__*/',feature_script).replace('__NONCE__', nonce), headers={
+    summary = await online_chat_summary()
+    effective_deploy_enabled = bool(
+        agent_online_chat_enabled()
+        and summary.get('deployment_enabled') is True
+    )
+    text = render_workbench_html(
+        online_chat_enabled=effective_deploy_enabled,
+        nonce=nonce,
+    )
+    return HTMLResponse(text, headers={
         'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"})
 
@@ -433,7 +492,16 @@ async def setup(payload: AccountCreate, request: Request, response: Response):
 @router.post('/review/disconnect', include_in_schema=False)
 async def disconnect(request: Request, response: Response):
     same_origin(request, required=True)
-    await asyncio.to_thread(users().logout, request.cookies.get(COOKIE, ''))
+    raw_token = request.cookies.get(COOKIE, '')
+    result = await asyncio.to_thread(users().logout_with_revocation, raw_token)
+    if result.get('session_ids') or result.get('user_id'):
+        await _notify_chat_revocation({
+            'user_id': result.get('user_id'),
+            'session_ids': result.get('session_ids') or [],
+            'revoked_at': result.get('revoked_at'),
+            'revoke_user': bool(result.get('revoke_user')),
+            'reason': 'logout',
+        })
     response.delete_cookie(COOKIE)
     response.headers['Cache-Control'] = 'no-store'
     return {'connected': False}
@@ -487,12 +555,14 @@ async def start_link():
 @api.get('/status')
 async def status(request: Request):
     s = services().get_settings()
+    online_chat = await online_chat_summary()
     # Account administration remains available before Gmail is configured or
     # while its API is unavailable. Never equate account login with Gmail auth.
     if getattr(request.state,'no_mailbox',False):
         return {'mailbox':None,'send_enabled':False,'model_provider':s.llm_provider,
                 'model_host':urlsplit(s.llm_base_url).hostname,'archive_total':0,
-                'user':request.state.actor,'mailbox_connected':False}
+                'user':request.state.actor,'mailbox_connected':False,
+                'online_chat':online_chat}
     connected = False
     if s.gmail_client_id and s.gmail_client_secret and s.gmail_refresh_token:
         try:
@@ -503,7 +573,8 @@ async def status(request: Request):
     return {'mailbox': s.support_email, 'send_enabled': os.getenv('HUMAN_SEND_ENABLED', '').lower() == 'true',
             'model_provider': s.llm_provider, 'model_host': urlsplit(s.llm_base_url).hostname,
             'archive_total': (await asyncio.to_thread(archive().search))['total'],
-            'user': request.state.actor, 'mailbox_connected': connected}
+            'user': request.state.actor, 'mailbox_connected': connected,
+            'online_chat': online_chat}
 
 
 def administrator(request: Request):
@@ -514,6 +585,7 @@ def administrator(request: Request):
 @api.get('/profile')
 async def profile(request: Request):
     actor=request.state.actor
+    online_chat = await online_chat_summary()
     staff={'view_mail':True,'view_customer_history':True,'preview_attachments':True,
            'edit_drafts':True,'send_after_confirmation':os.getenv('HUMAN_SEND_ENABLED','').lower()=='true',
            'manage_accounts':False,'manage_automation':False,'manage_archive':False,
@@ -522,7 +594,8 @@ async def profile(request: Request):
     staff.update(use_product_knowledge=True,manage_product_knowledge=actor['role']=='admin')
     if actor['role']=='admin':
         staff.update(manage_accounts=True,manage_automation=True,manage_archive=True,manage_company_signature=False)
-    return {'user':actor,'permissions':staff,'mailbox':None if getattr(request.state,'no_mailbox',False) else services().get_settings().support_email}
+    return {'user':actor,'permissions':staff,'mailbox':None if getattr(request.state,'no_mailbox',False) else services().get_settings().support_email,
+            'online_chat':online_chat}
 
 
 @api.get('/sync-status')
@@ -557,10 +630,26 @@ class AccountUpdate(BaseModel):
 @api.put('/users/{user_id}', dependencies=[Depends(administrator)])
 async def account_update(user_id: str, payload: AccountUpdate, request: Request):
     try:
-        await asyncio.to_thread(users().update, request.state.actor, user_id,
-                                payload.name, payload.role, payload.active, payload.password,payload.username,payload.revision)
+        result = await asyncio.to_thread(
+            users().update_with_revocation,
+            request.state.actor,
+            user_id,
+            payload.name,
+            payload.role,
+            payload.active,
+            payload.password,
+            payload.username,
+            payload.revision,
+        )
     except AccountError as exc:
         raise HTTPException(409, detail=str(exc)) from None
+    await _notify_chat_revocation({
+        'user_id': user_id,
+        'session_ids': result.get('session_ids') or [],
+        'revoked_at': result.get('revoked_at'),
+        'revoke_user': bool(result.get('revoke_user', True)),
+        'reason': 'account_updated',
+    })
     return {'updated': True, 'reauthenticate': user_id == request.state.actor['id']}
 
 
@@ -574,8 +663,23 @@ class OwnAccountEdit(BaseModel):
 @api.put('/account')
 async def own_account_edit(payload:OwnAccountEdit,request:Request,response:Response):
     try:
-        token,user=await asyncio.to_thread(users().edit_profile,request.state.actor,payload.revision,payload.username,payload.name,request.cookies.get(COOKIE,''))
+        result=await asyncio.to_thread(
+            users().edit_profile_with_revocation,
+            request.state.actor,
+            payload.revision,
+            payload.username,
+            payload.name,
+            request.cookies.get(COOKIE,''),
+        )
     except AccountError as exc:raise HTTPException(409,detail=str(exc)) from None
+    token,user=result['token'],result['user']
+    await _notify_chat_revocation({
+        'user_id': request.state.actor['id'],
+        'session_ids': result.get('session_ids') or [],
+        'revoked_at': result.get('revoked_at'),
+        'revoke_user': False,
+        'reason': 'profile_updated',
+    })
     response.set_cookie(COOKIE,token,httponly=True,samesite='strict',secure=request.url.scheme=='https',max_age=12*3600)
     response.headers['Cache-Control']='no-store'
     return {'updated':True,'user':user,'reauthenticate':False}
@@ -589,9 +693,21 @@ class PasswordChange(BaseModel):
 @api.post('/password')
 async def password_change(payload: PasswordChange, request: Request, response: Response):
     try:
-        await asyncio.to_thread(users().change_password, request.state.actor, payload.current, payload.password)
+        result = await asyncio.to_thread(
+            users().change_password_with_revocation,
+            request.state.actor,
+            payload.current,
+            payload.password,
+        )
     except AccountError as exc:
         raise HTTPException(409, detail=str(exc)) from None
+    await _notify_chat_revocation({
+        'user_id': request.state.actor['id'],
+        'session_ids': result.get('session_ids') or [],
+        'revoked_at': result.get('revoked_at'),
+        'revoke_user': True,
+        'reason': 'password_changed',
+    })
     response.delete_cookie(COOKIE)
     return {'changed': True, 'login_required': True}
 

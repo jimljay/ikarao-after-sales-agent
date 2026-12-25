@@ -1272,13 +1272,15 @@ mailboxStart=async()=>{
       // not silently open the next account in the directory.
       const url=new URL(location.href);
       if(!isUnified()&&!url.searchParams.has('inbox')){url.searchParams.set('inbox',id);history.replaceState(null,'',url.href)}
+      syncOnlineChat(state.online_chat,state.user);
       return state;
     }
     inbox=null;
   }
   if(isUnified()&&id)explicitMailboxPick=true;
   const profile=await api('/review/profile','GET',undefined,null);
-  return {user:profile.user,mailbox:'',send_enabled:false,mailbox_connected:false};
+  syncOnlineChat(profile.online_chat,profile.user);
+  return {user:profile.user,mailbox:'',send_enabled:false,mailbox_connected:false,online_chat:profile.online_chat};
 };
 mailboxChooser=()=>{
   const available=boxList().filter(boxValid),select=$('inbox-selector'),ready=currentBox();
@@ -3171,7 +3173,7 @@ const handleBodyInput=$('editor').oninput;
 $('editor').oninput=event=>{handleBodyInput(event);captureRecord('reply','body')};
 const originalChangeTab=changeTab;
 changeTab=async function(value){
-  if((value==='calls'||socialTab(value))&&(storageFailures.size||fileTransactions||bindingDraft||customerSaving||editingProfile()||rewritePending||write?.busy)){
+  if((value==='calls'||socialTab(value)||chatTab(value))&&(storageFailures.size||fileTransactions||bindingDraft||customerSaving||editingProfile()||rewritePending||write?.busy)){
     return notify('当前有尚未落盘的修改或进行中的操作，请处理后再切换栏目。');
   }
   if(busy||navigating||uploading||removing||savePromise||dispositionBusy)return;

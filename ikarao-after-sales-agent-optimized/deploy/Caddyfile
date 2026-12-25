@@ -1,0 +1,140 @@
+# IKARAO Online Chat gateway draft (Milestone 1).
+# Two hostnames share one Caddy instance. Chat API is only reachable inside
+# the Docker internal network and enforces its own exact proxy trust list.
+#
+# Phase 2 private R2 attachments: browser file traffic goes directly from the
+# visitor/agent browser to the configured private Cloudflare R2 bucket using
+# short-lived presigned PUT/GET URLs. Caddy must not proxy or buffer file bytes
+# and must never add R2_*/CLOUDFLARE_* secrets. When CHAT_ATTACHMENTS_ENABLED
+# is true, keep the chat-api network egress restricted to the R2 S3 endpoint
+# (see deploy/docker-compose.chat.yml); when false, keep it internal-only.
+
+chat.ikarao.com {
+	# Never trust identity or service headers from the public Internet.
+	request_header -X-Internal-Proxy-Secret
+	request_header -X-Chat-Service-Secret
+	request_header -X-Cron-Secret
+	request_header -X-Workbench-User-Id
+	request_header -X-Workbench-Username
+	request_header -X-Workbench-Role
+	request_header -X-Workbench-Session-Id
+	request_header -X-Workbench-Session-Issued-At
+	request_header -X-Workbench-Session-Expires
+	request_header -X-Workbench-Display-Name
+	request_header -X-Workbench-Actor
+	request_header -X-Mailbox-Id
+	request_header -X-Mailbox-Revision
+	# Visitor gateway forwards only the isolated chat session cookie.
+	@has_chat_cookie header_regexp chat_cookie Cookie (?:^|;\s*)(__Host-ikarao_chat_session=[^;]+)
+	@no_chat_cookie not {
+		header_regexp chat_cookie Cookie (?:^|;\s*)(__Host-ikarao_chat_session=[^;]+)
+	}
+
+	route {
+		@blocked path /api/chat/agent* /api/chat/agent/* /api/chat/admin/* /internal/* /review/* /healthz /ready
+		respond @blocked 404
+
+		route /api/chat/visitor/* {
+			request_header @has_chat_cookie Cookie "{re.chat_cookie.1}"
+			request_header @no_chat_cookie -Cookie
+			reverse_proxy /api/chat/visitor/* chat-api:8090 {
+				header_up -Authorization
+				header_up -X-Cron-Secret
+				header_up -X-Chat-Service-Secret
+				header_up -X-Internal-Proxy-Secret
+				header_up -X-Workbench-User-Id
+				header_up -X-Workbench-Username
+				header_up -X-Workbench-Role
+				header_up -X-Workbench-Session-Id
+				header_up -X-Workbench-Session-Issued-At
+				header_up -X-Workbench-Session-Expires
+				header_up -X-Workbench-Display-Name
+				header_up -X-Workbench-Actor
+				header_up -X-Mailbox-Id
+				header_up -X-Mailbox-Revision
+				# Visitor SSE uses text/event-stream. Verify streaming flush and
+				# client-disconnect cancellation in the M1 integration run. If a
+				# path-specific override is ever needed, scope it only to /events;
+				# do not disable buffering globally for every proxied route.
+			}
+		}
+
+		reverse_proxy /widget/* chat-api:8090 {
+			header_up -Cookie
+			header_up -Authorization
+			header_up -X-Cron-Secret
+			header_up -X-Chat-Service-Secret
+			header_up -X-Internal-Proxy-Secret
+			header_up -X-Workbench-User-Id
+			header_up -X-Workbench-Username
+			header_up -X-Workbench-Role
+			header_up -X-Workbench-Session-Id
+			header_up -X-Workbench-Session-Issued-At
+			header_up -X-Workbench-Session-Expires
+			header_up -X-Workbench-Display-Name
+			header_up -X-Workbench-Actor
+			header_up -X-Mailbox-Id
+			header_up -X-Mailbox-Revision
+		}
+		respond 404
+	}
+}
+
+workbench.ikarao.com {
+	# Strip all gateway-injected identity headers at the public edge. Keep
+	# X-Workbench-Actor for forward_auth write validation, and never expose
+	# internal service/proxy secrets.
+	request_header -X-Internal-Proxy-Secret
+	request_header -X-Chat-Service-Secret
+	request_header -X-Workbench-User-Id
+	request_header -X-Workbench-Username
+	request_header -X-Workbench-Role
+	request_header -X-Workbench-Session-Id
+	request_header -X-Workbench-Session-Issued-At
+	request_header -X-Workbench-Session-Expires
+	request_header -X-Workbench-Display-Name
+
+	route {
+		# Preserve the existing public operator protection: never accept the
+		# cron/operator header from the public workbench hostname.
+		request_header -X-Cron-Secret
+
+		@internal path /internal/* /healthz /ready
+		respond @internal 404
+
+		forward_auth /api/chat/agent/* ikarao-agent:8080 {
+			uri /internal/auth/workbench-forward
+			# Strip X-Forwarded-For only on the forward_auth subrequest so the
+			# Agent sees Caddy's exact TCP peer and Uvicorn cannot rewrite it.
+			header_up -X-Forwarded-For
+			header_up X-Original-Method {method}
+			header_up X-Internal-Proxy-Secret {$WORKBENCH_FORWARD_AUTH_SECRET}
+			copy_headers X-Workbench-User-Id X-Workbench-Username X-Workbench-Role X-Workbench-Session-Id X-Workbench-Session-Issued-At X-Workbench-Session-Expires X-Workbench-Display-Name
+		}
+
+		reverse_proxy /api/chat/agent/* chat-api:8090 {
+			header_up -Cookie
+			header_up -Authorization
+			header_up -X-Cron-Secret
+			header_up -X-Chat-Service-Secret
+			header_up -X-Workbench-Actor
+			header_up -X-Mailbox-Id
+			header_up -X-Mailbox-Revision
+			header_up X-Internal-Proxy-Secret {$CHAT_INTERNAL_PROXY_SECRET}
+			header_down -X-Workbench-User-Id
+			header_down -X-Workbench-Username
+			header_down -X-Workbench-Role
+			header_down -X-Workbench-Session-Id
+			header_down -X-Workbench-Session-Issued-At
+			header_down -X-Workbench-Session-Expires
+			header_down -X-Workbench-Display-Name
+		}
+
+		# Existing workbench routes keep their established entry/header rules.
+		# The original XFF/HTTPS headers remain on normal /review/* requests.
+		reverse_proxy /workbench ikarao-agent:8080
+		reverse_proxy /review/* ikarao-agent:8080
+
+		respond 404
+	}
+}

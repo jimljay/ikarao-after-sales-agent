@@ -8,18 +8,22 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-BLOCKED = {'.git', '.data', '.qa', '__pycache__', '.pytest_cache', 'node_modules', 'venv'}
+BLOCKED = {'.git', '.data', '.data-chat', '.qa', '__pycache__', '.pytest_cache', 'node_modules', 'venv'}
 PRIVATE_DOCUMENTS = {'emotion_factor_calibration_audit_v2.md', 'emotion_factor_supplement_v2.csv', 'emotion_factor_analysis_1000_v3.md',
                      'emotion_factor_dataset_1000_v3.csv', 'emotion_factor_solutions_scoring_1000_v3.csv'}
-SUFFIXES = {'.py', '.md', '.json', '.txt', '.sh', '.command', '.html', '.css', '.js', '.cjs', '.csv', '.yml', '.yaml', '.swift', '.service', '.timer'}
-NAMED = {'Dockerfile', '.gitignore', '.dockerignore', '.gcloudignore', '.env.example'}
+SUFFIXES = {'.py', '.md', '.json', '.txt', '.sh', '.command', '.html', '.css', '.js', '.cjs', '.csv', '.yml', '.yaml', '.swift', '.service', '.timer', '.liquid'}
+NAMED = {'Dockerfile', 'Dockerfile.chat', 'Caddyfile', 'requirements-chat.txt', '.gitignore', '.dockerignore', '.gcloudignore', '.env.example'}
 
 
 def included(path: Path):
     name = path.name
     if path.is_symlink() or not path.is_file():
         return False
+    if any(part in BLOCKED or part.startswith('.venv') for part in path.parts):
+        return False
     if name.startswith('.env') and name != '.env.example':
+        return False
+    if name.endswith('.env'):
         return False
     if name.lower().startswith(('client_secret', 'token', 'credentials', 'service-account', 'service_account')):
         return False

@@ -1469,3 +1469,7 @@ from app.instagram_connection import router as instagram_connection_router
 app.include_router(instagram_connection_router)
 from app.social_inbox import router as social_inbox_router
 app.include_router(social_inbox_router)
+from app.workbench_forward_auth import router as workbench_forward_auth_router
+app.include_router(workbench_forward_auth_router, include_in_schema=False)
+from app.workbench_online_chat_routes import router as workbench_online_chat_router
+app.include_router(workbench_online_chat_router, include_in_schema=False)

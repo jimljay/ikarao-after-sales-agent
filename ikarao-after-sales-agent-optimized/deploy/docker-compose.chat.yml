@@ -1,0 +1,66 @@
+# Incremental Online Chat API deployment draft.
+# This file only adds the isolated chat-api service/volume/network; the
+# existing ikarao-agent container, its data volume and outbound network are
+# intentionally unchanged. Provide secrets in deploy/chat.env (never commit).
+#
+# Phase 2 attachments network note:
+# - CHAT_ATTACHMENTS_ENABLED=false (default): keep the network below
+#   `internal: true`; chat-api has no outbound Internet path at all.
+# - CHAT_ATTACHMENTS_ENABLED=true: grant ONLY chat-api controlled outbound
+#   HTTPS (destination port 443) to the configured private R2 S3 endpoint
+#   https://<CHAT_R2_ACCOUNT_ID>.r2.cloudflarestorage.com (or the explicitly
+#   configured CHAT_R2_ENDPOINT), and only for server-side HEAD, GET Range
+#   bytes=0-31 and DELETE verification/cleanup. Visitor/agent browsers upload
+#   and download directly to/from the private R2 bucket via short-lived
+#   presigned URLs; file bytes never transit chat-api or ikarao-agent.
+#   Do not expose R2_*/CLOUDFLARE_* credentials or the bucket publicly, do not
+#   enable anonymous list/read on the bucket, and do not attach ikarao-agent.
+#   Prefer a dedicated egress firewall/proxy allowlist over a broad public
+#   network when enabling the attachments feature.
+
+services:
+  ikarao-chat-api:
+    image: ${IKARAO_CHAT_IMAGE:-ikarao-chat-api:latest}
+    build: { context: .., dockerfile: deploy/Dockerfile.chat }
+    container_name: ikarao-chat-api
+    restart: unless-stopped
+    # The entrypoint validates/strips the container environment and then
+    # execs uvicorn with the isolated runtime configuration.
+    command: ["python3", "scripts/start_chat_container.py"]
+    env_file:
+      - ./chat.env
+    environment:
+      PORT: "8090"
+      CHAT_STRICT_ENV_ALLOWLIST: "true"
+    volumes:
+      - ikarao-chat-data:/app/.data
+    expose:
+      - "8090"
+    networks:
+      ikarao-chat-internal:
+        ipv4_address: 172.30.10.20
+        aliases:
+          - chat-api
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=32m
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  ikarao-chat-internal:
+    name: ikarao-chat-internal
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+
+volumes:
+  ikarao-chat-data:
+    name: ikarao-chat-data

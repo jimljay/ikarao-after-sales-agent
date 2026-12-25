@@ -7,7 +7,7 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-BLOCKED_DIRS = {".git", ".data", ".qa", "__pycache__", ".pytest_cache", "node_modules"}
+BLOCKED_DIRS = {".git", ".data", ".data-chat", ".qa", "__pycache__", ".pytest_cache", "node_modules"}
 PRIVATE_DOCUMENTS = {'emotion_factor_calibration_audit_v2.md', 'emotion_factor_supplement_v2.csv', 'emotion_factor_analysis_1000_v3.md',
                      'emotion_factor_dataset_1000_v3.csv', 'emotion_factor_solutions_scoring_1000_v3.csv'}
 
@@ -25,11 +25,23 @@ def included(path: Path) -> bool:
         return False
     if name.startswith(".env") and name != ".env.example":
         return False
+    if name.endswith(".env"):
+        return False
     if name == ".env.example":
         return True
     if name in ("Dockerfile", ".gitignore", ".dockerignore", ".gcloudignore"):
         return True
-    return path.suffix in {".py", ".md", ".json", ".txt", ".sh", ".command", ".html", ".css", ".js", ".cjs", ".csv", ".yml", ".yaml", ".swift", ".service", ".timer"}
+    if relative.as_posix() in (
+        "deploy/Caddyfile",
+        "deploy/Dockerfile.chat",
+        "requirements-chat.txt",
+        "scripts/chat_db_backup.py",
+        "scripts/start_chat_container.py",
+    ):
+        return True
+    if relative.parts[:1] == ("deploy",) and path.suffix in {".yml", ".yaml"}:
+        return True
+    return path.suffix in {".py", ".md", ".json", ".txt", ".sh", ".command", ".html", ".css", ".js", ".cjs", ".csv", ".yml", ".yaml", ".swift", ".service", ".timer", ".liquid"}
 
 
 def build(output: Path | None = None) -> Path:
