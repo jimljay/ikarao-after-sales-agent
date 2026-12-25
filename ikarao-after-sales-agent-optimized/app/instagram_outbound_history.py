@@ -216,6 +216,7 @@ def reconcile(store,thread,plans, *, force=False):
                         withdrawn.add(echo)
             current = rows[thread_key]
             if redact_receipts(rows, writes, thread['id'], current, withdrawn) and current:
+                current.pop('reading', None)
                 writes[thread_key] = dict(current, message_version=current.get('message_version', 0) + 1)
             return writes, verified
 
@@ -299,7 +300,7 @@ def _masked_receipts(rows, paired, proofs=None):
     return {mid for sha, count in counts.items() for mid in receipts[sha][:max(0, count)]}
 
 
-def display_page(store,thread,limit,offset,background):
+def display_page(store,thread,limit,offset):
     from app.social_inbox import digest,is_withdrawn,query_rows,redacted_message
     kinds = ['social-messages:'+thread['id']]
     prefix = query_rows(store,kinds,'history',PREFIX+1,0)
@@ -319,11 +320,6 @@ def display_page(store,thread,limit,offset,background):
                 group = minute_rows(store,kinds[0],minute,PREFIX+1)
                 plans.update(candidates(group,now*1000))
                 all_rows.extend(group)
-    if (background is not None and any(verified.get(m)!=p['fingerprint'] or
-            any(pairs['echo'].get(e) != mids for e, mids in p['matches'].items()) for m,p in plans.items())
-            and proofs.get('retry_at',0)<=now):
-        background.add_task(reconcile,store,thread,plans)
-
     def redact_page(items):
         # Markers have no history kind and a linked echo can be on another page.
         withdrawn = {r['id']: is_withdrawn(r) for r in all_rows}

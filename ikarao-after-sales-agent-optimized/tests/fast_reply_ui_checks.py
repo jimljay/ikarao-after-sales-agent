@@ -38,7 +38,7 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     editor.press_sequentially('Edited before opening finished')
     assert editor.input_value()=='Edited before opening finished\n\nBest regards,\nIkarao Team'
     assert editor.evaluate('e=>e.selectionStart')==len('Edited before opening finished')
-    assert '未保存' in page.locator('#save-state').inner_text();release('/review/threads/case01/prepare-reply')
+    assert '已保存到本机' in page.locator('#save-state').inner_text();release('/review/threads/case01/prepare-reply')
     page.wait_for_function("selected.latest_customer_message_id==='message01'&&!selected.fromList")
     assert editor.input_value()=='Edited before opening finished\n\nBest regards,\nIkarao Team'
     checks.append('Default selection and edited text survive delayed provisional result')
@@ -69,8 +69,8 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     editor.fill('Reply for the older selected mail.')
     page.locator('#send').click();page.wait_for_selector('#confirmation[open]')
     assert page.locator('#confirm-body').inner_text()=='Reply for the older selected mail.\n\nBest regards,\nIkarao Team'
-    assert count('/manual-draft')==1 and count('/prepare-send')==1
-    assert not page.evaluate("fixture.calls.some(c=>c.method==='PUT'&&c.path.startsWith('/review/drafts/'))")
+    assert count('/case17/manual-draft')==1 and count('/d-case17/prepare-send')==1
+    assert not page.evaluate("fixture.calls.some(c=>c.method==='PUT'&&c.path==='/review/drafts/d-case17')")
     page.locator('#cancel').click()
     assert not count('/send')
     checks.append('Archive search uses clicked identity; failed opener still allows manual typing and direct human preview without Save')
@@ -79,7 +79,7 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     click('case20');ready('case20');editor.fill('Current local choice for case20.')
     release('/review/threads/case20/prepare-reply');page.locator('#compare-existing').wait_for()
     assert editor.input_value()=='Current local choice for case20.\n\nBest regards,\nIkarao Team'
-    page.locator('#save').click();page.wait_for_selector('#opening-conflict[open]')
+    page.locator('#compare-existing').click();page.wait_for_selector('#opening-conflict[open]')
     assert 'Previously saved reply for case20' in page.locator('#opening-saved').inner_text()
     page.locator('#opening-use-edited').click()
     page.wait_for_function("fixture.inbox[19].body==='Current local choice for case20.\\n\\nBest regards,\\nIkarao Team'")
@@ -97,7 +97,7 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     ready('case04');assert 'case04' in page.locator('#recipient').inner_text()
     checks.append('The last click also wins when two row events run in the same task')
     page.evaluate("fixture.emptyReady='case05'");click('case05');ready('case05')
-    editor.fill('Explicit saved text for case05.');page.locator('#save').click()
+    editor.fill('Explicit saved text for case05.')
     page.wait_for_function("fixture.inbox[4].body==='Explicit saved text for case05.\\n\\nBest regards,\\nIkarao Team'")
     click('case04');ready('case04');click('case05');ready('case05')
     assert editor.input_value()=='Explicit saved text for case05.\n\nBest regards,\nIkarao Team'
@@ -106,12 +106,11 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
         page.locator('#send').click();page.wait_for_selector('#confirmation[open]')
         assert page.locator('#confirm-body').inner_text()==edited
         page.locator('#cancel').click()
-        page.locator('#save').click()
         page.wait_for_function('value=>fixture.inbox[4].body===value',arg=edited)
         click('case04');ready('case04');click('case05');ready('case05')
         assert editor.input_value()==edited
-    checks.append('Manual signature replacement and deletion survive preview, explicit save and reopening')
-    checks.append('An empty stored draft opens with a writable empty editor and can be explicitly saved')
+    checks.append('Manual signature replacement and deletion survive preview, autosave and reopening')
+    checks.append('An empty stored draft opens with a writable empty editor and autosaves after typing')
     # Return to the same thread after two other messages while its previous visit's model job is pending.
     hold('/review/jobs/job-case08','GET');page.evaluate("fixture.jobThread='case08'")
     for index,tid in enumerate(['case08','case09','case10','case08']):
@@ -165,7 +164,7 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     release('/review/threads/case16/customer-profile','GET')
     page.wait_for_function("selected?.thread_id==='case16' && document.querySelectorAll('.consultation-chip').length===2")
     assert page.locator('.consultation-chip').all_text_contents()==['Break X2','Shell S3']
-    assert page.locator('#customer-profile-view dd').all_text_contents()==['—']*4
+    assert page.locator('#customer-profile-view dd').all_text_contents()==['—']*5
     release('/review/threads/case16/prepare-reply');page.wait_for_function("selected.fromList===false")
     assert page.locator('.consultation-chip').all_text_contents()==['Break X2','Shell S3']
     page.screenshot(path=str(out/'subject-only-models.png'))
@@ -177,20 +176,21 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     assert page.locator('.consultation-chip').count()==1
     checks.append('A new explicit device replaces the old subject comparison; switching mail clears the former chips')
     # Finish a selected worker job while the editor is empty; do not expose any provisional greeting.
-    page.evaluate("""()=>{const v=fixture.inbox[7];v.thread.subject='Re: Echo Tab';v.thread.turns[0].body='Photos of the S/N attached. Can Echo be used in Mic mode?';
-      v.thread.turns[0].attachments=[{filename:'serial-label.jpg'}];v.provisional={body:'Thanks for sending the serial-number photo.',language:'en',message_id:'message08'};v.inquiry={models:['Break X1'],latest_message_id:'message08'};fixture.jobThread='case08';return load()}""")
-    hold('/review/jobs/job-case08','GET');click('case08');ready('case08')
-    page.wait_for_function("fixture.waiters.has('GET /review/jobs/job-case08')")
+    page.evaluate("""()=>{const v=fixture.inbox[5];v.thread.subject='Re: Echo Tab';v.thread.turns[0].body='Photos of the S/N attached. Can Echo be used in Mic mode?';
+      v.thread.turns[0].attachments=[{filename:'serial-label.jpg'}];v.provisional={body:'Thanks for sending the serial-number photo.',language:'en',message_id:'message06'};v.inquiry={models:['Break X1'],latest_message_id:'message06'};fixture.jobThread='case06';return load()}""")
+    hold('/review/jobs/job-case06','GET');click('case06');ready('case06')
+    page.wait_for_function("fixture.waiters.has('GET /review/jobs/job-case06')")
     assert editor.input_value()=='' and page.locator('#drafting-indicator').is_visible() and page.locator('#send').is_disabled()
     page.screenshot(path=str(out/'waiting-spinner.png'))
-    release('/review/jobs/job-case08','GET');page.wait_for_function("selected?.id==='d-case08'")
+    release('/review/jobs/job-case06','GET');page.wait_for_function("selected?.id==='d-case06'")
     assert editor.input_value()=='Old job reply\n\nBest regards,\nIkarao Team' and not page.locator('#drafting-indicator').is_visible()
     checks.append('The selected worker completion replaces an empty editor with its real body and stops the spinner')
-    # The server may return a generated local replacement for a legacy machine greeting, still awaiting explicit Save.
+    # Opening a generated local replacement does not commit it as a saved draft.
     page.evaluate("()=>{const v=fixture.inbox[18];v.body='Proposed reply based on the actual customer question.';v.flags={legacy_machine_placeholder:true,saved:false}}")
-    click('case19');ready('case19');page.wait_for_function("selected?.saved===false && !document.getElementById('save').disabled")
-    assert '未保存' in page.locator('#save-state').inner_text()
-    checks.append('A local replacement of a legacy machine greeting remains explicitly unsaved and can be saved')
+    click('case19');ready('case19');page.wait_for_function("selected?.saved===false")
+    assert editor.is_editable() and 'Proposed reply based on the actual customer question.' in editor.input_value()
+    assert not page.evaluate("fixture.calls.some(c=>c.method==='PUT' && c.path==='/review/drafts/d-case19')")
+    checks.append('Opening a replacement for a legacy machine greeting leaves it editable without a draft write')
     # Late classification from an old pending list, then direct archive entry.
     page.evaluate("fixture.notice='case18'")
     click('case18');page.wait_for_function("selected?.reply_state==='notice'")
@@ -292,7 +292,6 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     assert score.text_content()=='本轮情绪 E1 · 优先级 2/5'
     assert editor.input_value()=='Here is an updated reply for the current question.'
     editor.fill('A manually updated reply for the current question.')
-    page.locator('#save').click()
     page.wait_for_function("selected.body.startsWith('A manually updated reply') && !savePromise")
     assert score.text_content()=='本轮情绪 E1 · 优先级 2/5'
     writes=page.evaluate("fixture.calls.slice(fixture.scoreStart).filter(c=>c.path==='/review/drafts/d-case05'&&c.method==='PUT')")
@@ -303,13 +302,14 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     open_reply_options(page)
     page.locator('#rewrite').click();page.locator('#rewrite-apply').click()
     assert score.count()==0 and page.evaluate("!selected.support_plan")
+    page.wait_for_function("fixture.inbox[4].body==='A different reply without a score.'")
     click('case07');ready('case07')
     opener='/review/threads/case05/prepare-reply'
     hold(opener);click('case05');ready('case05')
     page.wait_for_function("selected.savedSnapshot===true")
-    assert score.count()==0 and 'updated reply' in editor.input_value()
-    release(opener);score.wait_for(state='attached')
-    assert score.text_content()=='本轮情绪 E1 · 优先级 2/5'
+    assert score.count()==0 and editor.input_value()=='A different reply without a score.'
+    release(opener);page.wait_for_function("selected?.thread_id==='case05' && !selected.fromList")
+    assert score.count()==0 and not page.evaluate("!!selected.support_plan")
     # Leave details open while a slow read-only history record is loading.
     page.locator('#show-details').click()
     archive='/review/threads/case06'
@@ -320,7 +320,7 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     assert score.count()==0
     page.locator('#close-details').click()
     checks.append('Scoreless rewrite, unverified cached draft and slow read-only history never borrow the previous score')
-    click('case05');ready('case05');score.wait_for(state='attached')
+    click('case05');ready('case05');page.wait_for_function("selected?.revision && !selected.fromList")
     job='/review/rewrite-jobs/synthetic'
     page.evaluate("fixture.inbox[4].rewrite={body:'Outdated preview.',support_plan:{current_emotion:'E2',priority:1}}")
     hold(job,'GET')
@@ -338,7 +338,8 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     assert editor.input_value()=='Reply to a different question.' and not page.locator('#rewrite-preview').is_visible()
     assert count('/send')==0
     checks.append('Same thread and draft ID with a new customer turn rejects the old rewrite result and cached score')
-    # A saved reply and today's image evidence have separate lifecycles.
+    # Isolate the attachment scenario from edits saved by the earlier cases.
+    page.evaluate("localStorage.clear()")
     page.goto('http://fixture.test/workbench');ready('case01')
     page.evaluate("""()=>{
       const v=fixture.inbox[2],mid=v.thread.latest_customer_message_id;
@@ -356,8 +357,8 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
       return load()
     }""")
     click('case03');ready('case03')
-    page.wait_for_function("document.querySelector('.consultation-chip')?.textContent==='Break X1'")
-    assert page.locator('.inbound-reading').inner_text()=='已读取 · 起草时未使用'
+    page.wait_for_function("selected?.id==='d-case03' && document.querySelector('.consultation-chip')?.textContent==='Break X1'")
+    assert page.locator('.inbound-reading').inner_text()=='已读取 · 起草时未使用', page.evaluate("({text:document.querySelector('.inbound-reading')?.textContent,readings:selected.attachment_readings,latest:selected.latest_customer_message_id})")
     assert editor.input_value()=='Please send the serial number.'
     serial=page.locator('#customer-profile-view .serial-field dd')
     assert serial.inner_text()=='—'
@@ -367,11 +368,12 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     editor.fill('My unsaved response.');page.wait_for_function("document.querySelector('.serial-field dd')?.textContent==='BKX1d90123456'",timeout=4000)
     assert serial.inner_text()=='BKX1d90123456' and editor.input_value()=='My unsaved response.'
     assert page.locator('.inbound-reading').inner_text()=='已读取 · 起草时未使用，SN 已补入资料，请勿重复索取'
-    assert page.evaluate("fixture.calls.slice(fixture.startLabel).every(c=>c.method==='GET')") and count(profile)==reads+1
+    assert page.evaluate("fixture.calls.slice(fixture.startLabel).filter(c=>c.path.includes('/customer-profile')).every(c=>c.method==='GET')") and count(profile)==reads+1
     page.locator('#customer-edit').click()
     assert page.locator('#customer-serial_number').input_value()=='BKX1d90123456'
-    assert page.locator('#customer-edit-form input').count()==5
+    assert page.locator('#customer-edit-form input:not([type=checkbox])').count()==5
     page.locator('#customer-edit-cancel').click()
+    page.wait_for_function("fixture.inbox[2].body==='My unsaved response.'")
     page.screenshot(path=str(out/'late-about-label.png'))
     checks.append('Read-but-unused photo resolves after an empty first GET on a saved draft, preserving serial case and unsaved reply without regeneration')
     click('case04');ready('case04')
@@ -384,7 +386,7 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     assert page.locator('#customer-serial_number').input_value()=='My correction'
     page.locator('#customer-edit-cancel').click()
     page.wait_for_function("document.querySelector('.serial-field dd')?.textContent==='BKX1v90123457'")
-    assert editor.input_value()=='Please send the serial number.'
+    assert editor.input_value()=='My unsaved response.'
     assert '请勿重复索取' in page.locator('.inbound-reading').inner_text()
     page.screenshot(path=str(out/'stored-about-label.png'))
     checks.append('Reopening a saved draft while editing a cached label defers the new same-revision serial until cancel and leaves the original draft alone')
@@ -396,6 +398,8 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     page.wait_for_function("document.querySelector('.serial-field dd')?.textContent==='—'&&document.querySelector('.inbound-reading')?.textContent==='已读取'")
     reads=count(profile)
     editor.fill('Keep my draft during preview.')
+    page.wait_for_function("fixture.inbox[2].body==='Keep my draft during preview.'")
+    page.evaluate('fixture.previewStart=fixture.calls.length')
     page.evaluate("fixture.setLabel('BKX1z90123458')")
     page.locator('.inbound-file [data-file]').click()
     page.locator('#attachment-close').click()
@@ -403,10 +407,11 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
     assert serial.inner_text()=='BKX1z90123458' and count(profile)==reads+1
     assert page.locator('.inbound-reading').inner_text()=='已读取'
     assert editor.input_value()=='Keep my draft during preview.' and count('/send')==0
-    assert not page.evaluate("fixture.calls.some(c=>c.path.includes('/rewrite')||c.method==='PUT'||c.path.includes('/retry-attachments'))")
+    assert not page.evaluate("fixture.calls.slice(fixture.previewStart).some(c=>c.path.includes('/rewrite')||c.method==='PUT'||c.path.includes('/retry-attachments'))")
     checks.append('A selected image preview revalidates only the current profile, without rewriting, overwriting, or retrying the attachment')
     # Two different customers, same model and filename. Old-format labels
     # have a padded model code, and the final digit must fit without scrolling.
+    page.evaluate('fixture.switchStart=fixture.calls.length')
     long_serial='BKX01'+'9876543000007'
     page.evaluate("""serial=>{
       const v=fixture.inbox[3],mid=v.thread.latest_customer_message_id;
@@ -433,10 +438,10 @@ with synthetic_page(out, viewport={'width':1440,'height':900}, locale='zh-CN') a
             page.locator('#customer-edit').click()
             field=page.locator('#customer-serial_number')
             assert field.input_value()==expected and field.evaluate('e=>e.scrollWidth<=e.clientWidth+1'),(width,tid)
-            assert page.locator('#customer-edit-form input').count()==5
+            assert page.locator('#customer-edit-form input:not([type=checkbox])').count()==5
             if tid=='case04' and width==1280:page.screenshot(path=str(out/'long-label-edit.png'))
             page.locator('#customer-edit-cancel').click()
-    assert not page.evaluate("fixture.calls.some(c=>c.method==='PUT'||c.path.endsWith('/send')||c.path.includes('/rewrite'))")
+    assert not page.evaluate("fixture.calls.slice(fixture.switchStart).some(c=>c.method==='PUT'||c.path.endsWith('/send')||c.path.includes('/rewrite'))")
     checks.append('Padded 18-character label and mixed-case About serial stay distinct and fully visible in view/edit at 1440, 1280, 900 and 390')
     assert not errors,errors
     # Keep the artifact useful on opening without a hash.

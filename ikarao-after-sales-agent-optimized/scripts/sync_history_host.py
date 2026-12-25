@@ -16,8 +16,14 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHand
 
 DIR = Path('/opt/ikarao-zoom-802/user-history-private')
 SCOPE = 'phone:read:list_call_logs'
+ALLOWED_SCOPES = {SCOPE, 'phone:read:call_recording', 'phone:read:recording_transcript'}
 OAUTH_MAX_BYTES = 64 * 1024
 OAUTH_DEADLINE = 20.0
+
+
+def valid_scopes(scopes):
+    values = set(scopes.split()) if isinstance(scopes, str) else set()
+    return SCOPE in values and values <= ALLOWED_SCOPES
 
 
 def _read_limited_json(response, maximum=OAUTH_MAX_BYTES, deadline_seconds=OAUTH_DEADLINE, *,
@@ -165,17 +171,17 @@ def save(grant):
     os.replace(f.name, DIR / 'grant.json')
 
 
-def sync(owner, access):
+def sync(owner, access, scope='', expires=0):
     proc = subprocess.run(
         ['docker','exec','-i','-w','/app','ikarao-agent','timeout','-k','5s','65s',
          'python','-B','scripts/sync_zoom_user_history.py','--once-stdin'],
-        input=json.dumps({'owner':owner,'access':access}).encode(), timeout=75)
+        input=json.dumps({'owner':owner,'access':access,'scope':scope,'expires':expires}).encode(), timeout=75)
     return proc.returncode
 
 
 def run():
     grant = json.loads((DIR / 'grant.json').read_text())
-    if grant['scope'] != SCOPE or not grant['confidential']:
+    if not valid_scopes(grant['scope']) or not grant['confidential']:
         raise ValueError('unexpected grant')
     if not grant.get('access_token') or time.time()+90 >= grant['expires']:
         credentials = grant['client_id']+':'+(DIR/'oauth-client-secret').read_text().strip()
@@ -195,13 +201,15 @@ def run():
             raise
         part = updated['access_token'].split('.')[1]
         claims = json.loads(base64.urlsafe_b64decode(part+'='*(-len(part)%4)))
-        if not hmac.compare_digest(claims.get('uid',''),grant['owner']) or set(updated['scope'].split()) != {SCOPE}:
+        scopes = updated.get('scope', '')
+        if (not hmac.compare_digest(claims.get('uid',''),grant['owner']) or not valid_scopes(scopes)
+                or not set(scopes.split()) <= set(grant['scope'].split())):
             sync(grant['owner'],'')
             raise ValueError('unexpected renewed member grant')
-        grant.update(access_token=updated['access_token'],refresh_token=updated['refresh_token'],
+        grant.update(scope=scopes,access_token=updated['access_token'],refresh_token=updated['refresh_token'],
                      expires=time.time()+int(updated['expires_in']))
         save(grant)
-    result = sync(grant['owner'],grant['access_token'])
+    result = sync(grant['owner'],grant['access_token'],grant['scope'],grant['expires'])
     if result == 77:
         grant.pop('access_token',None)
         save(grant)

@@ -267,7 +267,7 @@ class TestToolsAndRiskRules(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True):
             settings = Settings.from_env()
         from app.agent_runner import _order_facts
-        from app.customer_erp import safe_order
+        from app.customer_erp import ERPStore, safe_order
         order = safe_order({"platform": "Shopify", "platform_order_no": "IKA-TEST",
                             "tracking_numbers": ["TRACK1", "TRACK2"]})
         fact = _order_facts([order])[0]
@@ -275,9 +275,12 @@ class TestToolsAndRiskRules(unittest.TestCase):
         self.assertEqual(fact["platform_order_no"], "IKA-TEST")
         self.assertEqual(fact["tracking_number"], "TRACK1")
         self.assertEqual(fact["tracking_numbers"], ["TRACK1", "TRACK2"])
-        cache = MagicMock()
-        cache.read.return_value = {"status": "ready", "updated_at": 1, "expires_at": time.time()+60,
-                                   "orders": [{**order, "match_status": "confirmed"}]}
+        sandbox=tempfile.TemporaryDirectory()
+        self.addCleanup(sandbox.cleanup)
+        cache=ERPStore(Path(sandbox.name)/'erp.db','support@ikarao.com',issuer='fixture',authority='fixture')
+        token=cache.claim('buyer@example.com','thread-test')
+        cache.finish('buyer@example.com','thread-test',token,{'status':'ready',
+                     'orders':[{**order,'match_status':'confirmed'}]})
         seen = {}
         class Provider:
             provider_name = "fake"
@@ -290,7 +293,6 @@ class TestToolsAndRiskRules(unittest.TestCase):
               patch("app.customer_erp.inputs", return_value=("buyer@example.com", "thread-test", ["IKA-TEST"], set(), False)),
               patch("app.customer_erp.prepare", AsyncMock()) as live):
             result = asyncio.run(runner.process_ticket({"turns": [{"role": "customer", "body": "Shipping?"}], "sender_email": "buyer@example.com"}))
-        cache.read.assert_called_once_with("buyer@example.com", "thread-test")
         live.assert_not_called()
         cached = next(row for row in result["evidence"] if row["source"] == "cached_identity_bound_erp")
         self.assertEqual(cached["order_facts"][0]["order_id"], "IKA-TEST")

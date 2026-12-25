@@ -118,18 +118,18 @@ class ReviewArchive:
                        "DO UPDATE SET event_id='' WHERE draft_id=excluded.draft_id",
                        (self.mailbox,thread_id,message_id,draft_id,''))
 
-    def draft_hint(self,thread_id,message_id):
+    def draft_hint(self,thread_id,message_id,*,stored_metadata=False):
         """A local pointer is never authorization to save, send or overwrite."""
         if not self.mailbox or not message_id:return None
         with self.connection() as db:
-            row=db.execute("""SELECT e.draft_id,e.action,e.data FROM draft_parents p
+            row=db.execute("""SELECT e.id,e.draft_id,e.action,e.data FROM draft_parents p
                 LEFT JOIN review_events e ON e.id=p.event_id
                 WHERE p.mailbox=? AND p.thread_id=? AND p.parent=?""",
                 (self.mailbox,thread_id,message_id)).fetchone()
             if row and not row['data']:return None
             if not row:
                 # Legacy events without mailbox evidence are never first paint.
-                row=db.execute("""SELECT draft_id,action,data FROM review_events
+                row=db.execute("""SELECT id,draft_id,action,data FROM review_events
                     WHERE thread_id=? AND action IN ('edited','sent','generated')
                     ORDER BY created_at DESC,rowid DESC LIMIT 1""",(thread_id,)).fetchone()
                 if not row or row['action']!='generated':return None
@@ -145,8 +145,12 @@ class ReviewArchive:
         from app.quick_reply import is_generic_reply
         from app.support_plan import internal_leak
         if not body or internal_leak(body) or is_generic_reply(body):return None
-        return dict(draft_id=row['draft_id'],body=body,message_id=message_id,
-                    source='last_saved' if row['action']=='edited' else 'generated')
+        hint=dict(draft_id=row['draft_id'],body=body,message_id=message_id,
+                  source='last_saved' if row['action']=='edited' else 'generated')
+        if stored_metadata:
+            hint.update(snapshot_id=row['id'],gmail_revision=data.get('gmail_revision'),
+                        saved_envelope={key:data[key] for key in ('to','cc','bcc','subject') if isinstance(data.get(key),str)})
+        return hint
 
     def saved_reply(self,thread_id,message_id):
         """Local first paint only, Gmail revision checks still govern save and send."""

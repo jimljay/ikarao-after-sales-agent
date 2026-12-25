@@ -1,6 +1,6 @@
 """Start an isolated loopback emulator, run the suite, then stop that process.
 
-Requires an existing Java 21 binary and official Firestore emulator JAR. This
+Requires an existing Java 25 binary and an official Firestore emulator JAR. This
 script never downloads software, starts production services or reads .env.
 """
 from __future__ import annotations
@@ -17,13 +17,16 @@ import time
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--java", required=True, help="Path to Java 21 executable")
-    parser.add_argument("--emulator-jar", required=True, help="Official Firestore emulator JAR")
+    parser.add_argument("--java", required=True, help="Path to Java executable")
+    emulator = parser.add_mutually_exclusive_group(required=True)
+    emulator.add_argument("--emulator-jar", help="Executable Firestore emulator JAR")
+    emulator.add_argument("--sdk-emulator-jar", help="Firestore emulator JAR installed by the Google Cloud SDK")
     parser.add_argument("--only-firestore", action="store_true")
     args = parser.parse_args()
-    java, jar = Path(args.java).resolve(), Path(args.emulator_jar).resolve()
+    java, jar = Path(args.java).resolve(), Path(args.emulator_jar or args.sdk_emulator_jar).resolve()
     if not java.is_file() or not jar.is_file():
         parser.error("Java executable or emulator JAR is missing")
+    launcher = ["-cp", str(jar), "com.google.cloud.datastore.emulator.firestore.CloudFirestore"] if args.sdk_emulator_jar else ["-jar", str(jar)]
     root = Path(__file__).resolve().parent.parent
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
@@ -32,11 +35,12 @@ def main() -> int:
     env["FIRESTORE_EMULATOR_HOST"] = f"127.0.0.1:{port}"
     env["GOOGLE_CLOUD_PROJECT"] = "demo-ikarao-local-validation"
     env.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
+    env["PYTHON_DOTENV_DISABLED"] = "1"
     with tempfile.TemporaryDirectory(prefix="ikarao-firestore-test-") as directory:
         log_path = Path(directory) / "emulator.log"
         with log_path.open("w+") as log:
             process = subprocess.Popen([
-                str(java), "-XX:+IgnoreUnrecognizedVMOptions", "-XX:UseAVX=2", "-jar", str(jar),
+                str(java), "-XX:+IgnoreUnrecognizedVMOptions", "-XX:UseAVX=2", *launcher,
                 "--host", "127.0.0.1", "--port", str(port),
                 "--project_id", "demo-ikarao-local-validation", "--single_project_mode", "false",
             ], cwd=directory, env=env, stdout=log, stderr=subprocess.STDOUT)

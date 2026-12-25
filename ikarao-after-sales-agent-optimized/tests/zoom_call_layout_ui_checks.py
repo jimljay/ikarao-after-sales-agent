@@ -3,6 +3,8 @@ import argparse
 import io
 import json
 import os
+import tempfile
+import time
 import wave
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
@@ -32,7 +34,14 @@ with wave.open(stream,'wb') as wav:
     wav.setparams((1,2,8000,0,'NONE',''))
     wav.writeframes(bytes(32000))
 transcript = 'My Break X2. SN: BKX2A2401000123\ncall.fixture@example.com\nSupport: support@ikarao.com\n' + '\n'.join(f'第 {i+1} 段：合成通话文字稿，用于验证滚动和原样展示。' for i in range(70))
-def media(record, kind, byte_range=None):
+decisions={}
+def media(record, kind, byte_range=None, *, member_token=None):
+    if member_token is not None:
+        assert member_token=='fixture-personal'
+        assert record[kind+'_file']=='personal-r1' or record[kind+'_file'].startswith('sample-')
+    if record[kind+'_file']=='personal-r1' and decisions.get(kind)==403:
+        from fastapi import HTTPException
+        raise HTTPException(403,('录音' if kind=='audio' else '文字稿')+'本人访问受限。')
     return {'text':transcript} if kind=='transcript' else Response(stream.getvalue(),media_type='audio/wav')
 
 with ExitStack() as stack:
@@ -53,12 +62,26 @@ with ExitStack() as stack:
     stack.callback(zoom.doCleanups)
     stack.enter_context(patch.dict(os.environ,ZOOM_PHONE_REVIEWER_IDS=uid))
     stack.enter_context(patch('app.zoom_phone_media.get_media',side_effect=media))
+    from app import zoom_personal_media as pm, zoom_user_history as uh
+    from app.zoom_phone import channel_target
+    tmp=Path(stack.enter_context(tempfile.TemporaryDirectory()))
+    stack.enter_context(patch.object(pm,'GRANT',tmp/'short-lived-session'))
+    target=channel_target()
+    now=time.time()
+    pm.set_session(target,'fixture-personal',' '.join((pm.HISTORY,pm.AUDIO,pm.TEXT)),now+3600,now)
+    history_rows=[]
     for n in range(28):
         row=dict(id='sample-'+str(n),call_id='call-'+str(n),duration=2,
                  caller_number=f'+1 (415) 555-01{n:02}',date_time=f'2026-12-15T01:{n:02}:00Z')
+        row.update(owner=dict(type='user',id=target[2],extension_number=802),recording_type='Automatic',
+                   call_element_id='leg-'+row['id'],download_url='https://zoom.us/recording/download/'+row['id'])
+        history_rows.append(dict(key='zoom_history_'+row['id'],recording_id=row['id'],call_id=row['call_id'],
+                                 call_element_id=row['call_element_id'],metadata_only=True,result='已接',
+                                 caller_number=row['caller_number'],date_time=row['date_time']))
         assert zoom.notification(**row).status_code==204
         assert zoom.notification('phone.recording_transcript_completed',
                                  transcript_download_url='https://zoom.us/v2/phone/recording_transcript/download/fixture-'+str(n),**row).status_code==204
+    zoom.store._atomic(uh.key(target),lambda _:(dict(rows=history_rows,synced_at=now),None))
     assert f.staff.get('/review/phone-sync').status_code==403
     boot = "status.user="+json.dumps({'id':uid,'role':'admin','name':'测试客服'})+";mailboxDirectory="+json.dumps(directory)+";showAccountIdentity(status.user);changeTab('calls');"
     html=html.replace('\ninit();','\n'+boot)
@@ -185,8 +208,63 @@ with ExitStack() as stack:
         ('录音受限','工作台未取得这通来电的文字稿访问许可。'),
         ('录音尚未就绪','已收到录音编号，暂未取得对应的录音或文字稿。'),
     ]:
-        page.evaluate('state=>showPhoneRecord({...phoneListSnapshot[0],media_state:state})',state)
+        page.evaluate('state=>showPhoneRecord({...phoneListSnapshot[0],media_state:state,transcript_state:null})',state)
         expect(loc('#phone-transcript')).to_have_text(expected)
         expect(loc('#phone-audio')).to_be_hidden()
     assert not any('zoom_history_' in path for _,path,_ in traffic[before:])
     print('PASS: metadata-only call automatically joins existing list; selection and follow-up retained, zero media requests.')
+
+    # A previously restricted call is opened through user-level content reads.
+    pm.set_session(target,'fixture-personal',' '.join((pm.HISTORY,pm.AUDIO,pm.TEXT)),now+300,now)
+    answered={**missed,'call_element_id':'e-personal','call_id':'c-personal','result':'answered',
+              'recording_id':'personal-r1','callee_user_id':target[2],'recording_type':'Automatic','start_time':uh.utc(uh.datetime.fromtimestamp(now-15,uh.timezone.utc))}
+    again=time.time()
+    assert uh.reconcile(lambda *_:{'call_elements':[missed,answered]},zoom.store,target,again)==1
+    def detail(client,access,row,owner,rid):
+        assert access=='fixture-personal' and rid=='personal-r1' and owner==target
+        return dict(state='check_on_open',audio=rid,transcript=rid)
+    stack.enter_context(patch.object(pm,'check_detail',side_effect=detail))
+    pm.review_details(None,zoom.store,target,pm.session(target,again),again)
+    page.evaluate('readPhoneStatus(true)')
+    expect(rows).to_have_count(30)
+    rows.first.click()
+    expect(loc('#phone-transcript')).to_have_text(transcript)
+    page.evaluate("document.getElementById('phone-audio').play()")
+    page.wait_for_function("document.getElementById('phone-audio').currentTime>0")
+    expect(loc('#phone-case')).to_be_hidden()
+    assert any('zoom_history_' in p and p.endswith('/transcript') and status==200 for _,p,status in traffic)
+    assert any('zoom_history_' in p and p.endswith('/audio') and status==200 for _,p,status in traffic)
+    assert not errors,errors
+    print('PASS: real staff page reads synthetic personal transcript and plays member audio without opening other features.')
+
+    # Re-open the same selected row under independent synthetic Zoom decisions.
+    decisions.update(transcript=403)
+    rows.first.click()
+    expect(loc('#phone-transcript')).to_contain_text('受限')
+    page.evaluate("document.getElementById('phone-audio').play()")
+    page.wait_for_function("document.getElementById('phone-audio').currentTime>0")
+    print('PASS: audio plays when the transcript is denied.')
+
+    def reset_fixture_review():
+        zoom.store._atomic(uh.key(target)+':media',lambda _:(dict(rows={}),None))
+        pm.review_details(None,zoom.store,target,pm.session(target,time.time()),time.time())
+    decisions.clear()
+    decisions.update(audio=403)
+    reset_fixture_review()
+    page.evaluate('readPhoneStatus(true)')
+    rows.first.click()
+    expect(loc('#phone-transcript')).to_have_text(transcript)
+    page.evaluate("document.getElementById('phone-audio').play().catch(()=>{})")
+    expect(loc('#phone-recording-state')).to_contain_text('受限')
+    expect(loc('#phone-transcript')).to_have_text(transcript)
+    print('PASS: denied playback leaves the independent transcript readable.')
+
+    pm.set_session(target,'fixture-personal',pm.HISTORY+' '+pm.TEXT,time.time()+300,time.time())
+    reset_fixture_review()
+    before=len(traffic)
+    page.evaluate('readPhoneStatus(true)')
+    rows.first.click()
+    expect(loc('#phone-audio')).to_be_hidden()
+    expect(loc('#phone-transcript')).to_have_text(transcript)
+    assert not any(path.endswith('/audio') for _,path,_ in traffic[before:])
+    print('PASS: transcript-only grant reads text with no player or audio request.')

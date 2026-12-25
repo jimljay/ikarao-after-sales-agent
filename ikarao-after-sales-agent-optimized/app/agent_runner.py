@@ -113,17 +113,20 @@ def _order_facts(orders):
 def _cached_order_evidence(context, settings):
     """No network, refresh task or order search. Status and decisions require staff verification."""
     import time
-    from app.customer_erp import inputs, store, public
+    from app.customer_erp import display_result, inputs, store
     pending = {'status':'manual_verification','orders':[], 'message':'订单、物流和退款进度需人工核实，不能推断未购买。'}
     try:
         cache = store(settings)
-        email, scope, *_ = inputs(context, cache)
+        if not cache.authority:
+            return pending
+        email, scope, hints, platforms, _ = inputs(context, cache)
         if not email:
             return pending
         snapshot = cache.read(email, scope)
         if snapshot.get('status') == 'loading' or snapshot.get('expires_at',0) <= time.time():
             return pending
-        orders = [order for order in public(snapshot)['orders'] if order.get('match_status') in {'confirmed', 'manual_confirmed'}]
+        visible = display_result(cache, email, hints, platforms, snapshot)
+        orders = [order for order in visible['orders'] if order.get('match_status') in {'confirmed', 'manual_confirmed'}]
         return {**pending, 'orders':[{k:o[k] for k in ('id','order_number','platform','items','serial_numbers','sn_status')
                                       if k in o} for o in orders]}
     except Exception as exc:
@@ -677,7 +680,8 @@ class AfterSalesAgentRunner:
             email=identity(thread_ctx,self.settings.support_email)
             if email:
                 profile=await asyncio.to_thread(profile_store().customer,email)
-                from app.customer_erp import inputs as erp_inputs,store as erp_store
+                from app.customer_erp import inputs as erp_inputs,project_customer,store as erp_store
+                profile,_=project_customer(profile,erp)
                 _,_,order_hints,_,_=await asyncio.to_thread(erp_inputs,thread_ctx,erp_store(self.settings))
                 relevant=[p for p in profile.get('purchases',[]) if p.get('source_thread')==thread_ctx.get('thread_id') or p.get('order_number','').lstrip('#').upper() in order_hints or any(p.get('erp_link_id')==o['id'] for o in erp.get('orders',[]))]
                 # Keep all products when no order identifies which purchase is

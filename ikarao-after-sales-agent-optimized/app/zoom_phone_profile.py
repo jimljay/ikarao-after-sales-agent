@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app import zoom_phone_fields as recognition
 from app import company_device_lookup as devices
-from app import zoom_phone, zoom_phone_media
+from app import zoom_call_summary, zoom_phone, zoom_personal_media
 
 ENGINE = 'channel-fields-v2'
 
@@ -82,7 +82,7 @@ def box_scope(request,cfg):
     return None
 
 
-def activation(store, key, serial, request):
+def activation(store, key, serial, request, *, cached_only=False):
     if not recognition.usable_serial(serial):
         return devices.result('unavailable','no_confirmed_serial')
     try:
@@ -97,6 +97,10 @@ def activation(store, key, serial, request):
     identity=devices.lookup_service_auth.cache_identity(os.getenv(devices.credential_name('production')),'COMPANY_SN_PRODUCTION')
     marker=hashlib.sha256(json.dumps([cfg,scope,identity,serial],sort_keys=True).encode()).hexdigest()
     cache_key='channel-activation:'+key
+    if cached_only:
+        cache = (store.get(cache_key) or {}).get('recognition_cache', {})
+        rows = cache.get('facts') if cache.get('marker') == marker and cache.get('until', 0) > time.time() else None
+        return rows[0] if rows else devices.result('unavailable', 'no_saved_activation')
     store._atomic(cache_key,lambda old:(None if old else {'kind':'channel-activation'},None))
     def fetch():
         row=devices.fetch(cfg,serial)
@@ -107,7 +111,7 @@ def activation(store, key, serial, request):
     return rows[0] if rows else devices.result('pending')
 
 
-def profile(store,key,facts,status,edit,request,check,refresh):
+def profile(store,key,facts,status,edit,request,check,refresh,*,cached_only=False):
     check()
     apply_edit(store,key,edit)
     def snapshot(facts):
@@ -116,7 +120,7 @@ def profile(store,key,facts,status,edit,request,check,refresh):
         return dict(revision=saved.get('revision',0),fields=fields,sources=sources,ambiguous_fields=ambiguous,email_candidates=recognition.email_candidates(facts))
     data=snapshot(facts)
     serial=data['fields'].get('serial_number')
-    value=activation(store,key,serial,request)
+    value=activation(store,key,serial,request,cached_only=cached_only)
     check()
     if serial:
         facts,status=refresh()
@@ -129,6 +133,7 @@ def profile(store,key,facts,status,edit,request,check,refresh):
 def call_profile(request,key,edit=None):
     from app.main import base_operations
     store=base_operations()
+    cached_only = zoom_call_summary.enabled() and zoom_call_summary.target_802() is not None
     def check():
         return zoom_phone.authorized_record(key,request.state.actor)
     def collect():
@@ -141,13 +146,21 @@ def call_profile(request,key,edit=None):
         fid=rec.get('transcript_file')
         if not fid:
             return facts,'pending'
-        def read():
-            media=zoom_phone_media.selected_transcript(rec)
-            text=media.get('recognition_text',media['text'])
-            return recognition.extract(text,'zoom_transcript',key,excluded),True
-        rows,complete=cached(store,key,[ENGINE,fid,sorted(excluded)],lambda old:not old.get('restricted') and old.get('transcript_file')==fid,read)
-        # Caller ID and an explicitly different callback remain separate.
+        # The recording key also serves manual follow-up and caller ID. Only
+        # independently authorized member text may contribute transcript facts.
+        try:
+            if cached_only:
+                media = zoom_call_summary.cached_transcript(key, request.state.actor, recording_id=rec['recording_id'])
+                if media['state'] != 'ready':
+                    return facts, 'partial'
+            else:
+                media=zoom_personal_media.read(key,request.state.actor,'transcript',None,
+                                              recording_id=rec['recording_id'])
+        except HTTPException:
+            return facts,'partial'
+        text=media.get('recognition_text') or media['text']
+        rows=recognition.extract(text,'zoom_transcript',key,excluded)
         facts.extend(r for r in rows if r['field']!='phone' or not caller)
-        return facts,'ready' if complete else 'partial'
+        return facts,'ready'
     facts,status=collect()
-    return profile(store,'call-profile:'+key,facts,status,edit,request,check,collect)
+    return profile(store,'call-profile:'+key,facts,status,edit,request,check,collect,cached_only=cached_only and edit is None)

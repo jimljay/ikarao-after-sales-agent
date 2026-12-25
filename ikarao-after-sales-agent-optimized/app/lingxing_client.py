@@ -146,8 +146,11 @@ class LingxingClient:
             "sign": sign,
         }
 
+    async def query_profile_orders(self, order_id: str) -> Dict[str, Any]:
+        return await self.query_order_by_id_or_email(order_id=order_id, include_profile_evidence=True)
+
     async def query_order_by_id_or_email(
-        self, order_id: str = "", buyer_email: str = ""
+        self, order_id: str = "", buyer_email: str = "", *, include_profile_evidence=False
     ) -> Dict[str, Any]:
         """Query multi-platform orders (Amazon + Shopify/independent store) in Lingxing ERP."""
         order_id = (order_id or "").strip()
@@ -167,6 +170,8 @@ class LingxingClient:
         body: Dict[str, Any] = {"offset": 0, "length": 10}
         if order_id:
             body["platform_order_nos"] = [order_id]
+            if include_profile_evidence and not order_id.startswith('#'):
+                body["platform_order_nos"].append('#'+order_id)
         if buyer_email:
             body["buyer_email"] = buyer_email
 
@@ -183,13 +188,29 @@ class LingxingClient:
         orders = (res_json.get("data") or {}).get("list") or []
         if res_json.get('code') not in (0,200,'0','200') or not isinstance(res_json.get('data'),dict) or not isinstance(res_json['data'].get('list'),list):
             return {'status':'query_failed','message':'OpenAPI lookup failed or returned an unrecognized response; cannot conclude not found.'}
+        from app.lingxing_mcp_service import covered_order_page,public_order,sanitize_multiplatform_order
+        coverage = covered_order_page(res_json['data'], orders, 10, require_total=include_profile_evidence)
+        if not orders and include_profile_evidence and not coverage:
+            return {'status':'query_failed','message':'OpenAPI did not confirm complete order coverage.'}
         if not orders:
-            return {"status": "not_found", "message": "No matching order found in Lingxing ERP."}
-
-        from app.lingxing_mcp_service import sanitize_multiplatform_order
-        simplified=[sanitize_multiplatform_order({**o,'reference_no':o.get('platform_order_no') or o.get('reference_no'),
-                    'status_name':o.get('order_status_name') or o.get('status_name'),'order_item':o.get('item_list') or o.get('order_item') or []}) for o in orders if isinstance(o,dict)]
-        return {"status": "found", "orders": simplified,'coverage_complete':len(orders)<10 and (res_json['data'].get('total',len(orders))<=len(orders))}
+            return {"status":"not_found","message":"No matching order found in Lingxing ERP.",
+                    "coverage_complete":coverage}
+        simplified=[]
+        for row in orders:
+            if not isinstance(row,dict):
+                continue
+            value=sanitize_multiplatform_order({**row,'reference_no':row.get('platform_order_no') or row.get('reference_no'),
+                    'status_name':row.get('order_status_name') or row.get('status_name'),
+                    'order_item':row.get('item_list') or row.get('order_item') or []})
+            if order_id:
+                from app.erp_compact_profile import order_key
+                exact=next((n for n in value['_profile_order_numbers'] if order_key(n)==order_key(order_id)),None)
+                if exact:
+                    value['platform_order_no']=exact
+            simplified.append(value if include_profile_evidence else public_order(value))
+        if include_profile_evidence and len(simplified) != len(orders):
+            coverage = False
+        return {"status": "found", "orders": simplified, 'coverage_complete': coverage}
 
     async def query_logistics_tracking(self, tracking_number: str) -> Dict[str, Any]:
         """Query parcel tracking milestones via Lingxing logistics tracking API."""

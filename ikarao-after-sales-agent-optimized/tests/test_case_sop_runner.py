@@ -114,9 +114,11 @@ class SelectedProcedure(unittest.TestCase):
             for idx,status in enumerate(('confirmed','manual_confirmed','candidate','rejected'))]}
         cache.read.return_value = snapshot
         with (patch('app.customer_erp.store',return_value=cache),
-              patch('app.customer_erp.inputs',return_value=('buyer@example.test','scope',[],set(),False))):
+              patch('app.customer_erp.inputs',return_value=('buyer@example.test','scope',[],set(),False)),
+              patch('app.customer_erp.display_result',return_value=snapshot) as display):
             value = _cached_order_evidence({},self.settings)
             self.assertEqual(value['orders'],[{'order_number':'0'},{'order_number':'1'}])
+            display.assert_called_once_with(cache,'buyer@example.test',[],set(),snapshot)
             snapshot['status'] = 'loading'
             self.assertEqual(_cached_order_evidence({},self.settings)['orders'],[])
             snapshot.update(status='ready',expires_at=1)

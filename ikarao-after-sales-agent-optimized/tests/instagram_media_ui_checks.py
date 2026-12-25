@@ -1,5 +1,7 @@
 """Ordinary media and limited attachment UI, using two generated local media fixtures."""
 import argparse
+import asyncio
+import time
 import base64
 from contextlib import ExitStack
 from pathlib import Path
@@ -10,7 +12,7 @@ from fastapi.responses import Response
 from playwright.sync_api import expect
 from browser_fixture import synthetic_page
 from test_meta_messaging import MetaConnection
-from app import social_inbox as inbox
+from app import social_inbox as inbox, social_reading
 
 root=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser()
@@ -32,6 +34,12 @@ with ExitStack() as stack:
     for index,kind in enumerate(('image','video','ephemeral')):
         inbox.save_message(fixture.db,dict(channel='instagram',asset_id='ig1',peer_id='peer',message_id=kind,
                                            direction='inbound',timestamp_ms=1000+index,attachment_types=[kind]))
+    inbox.save_message(fixture.db,dict(channel='instagram',asset_id='ig1',peer_id='peer',message_id='text',
+                                      direction='inbound',timestamp_ms=1100,text='Where is the tracking number?'))
+    key=social_reading.reading_key('instagram','ig1')
+    fixture.db._atomic(key,lambda _: ({'kind':'social-reading-source','status':'verified','epoch':'fixture',
+                                      'valid_until':time.time()+600},None))
+    asyncio.run(social_reading.prepare(fixture.db,'instagram','ig1',None))
     def attachments(thread,row,unique,refresh=False):
         assert row['id'] in ('image','video')
         return {'a'*64:(row['id'],'content','thumb')}
@@ -67,6 +75,19 @@ with ExitStack() as stack:
     expect(page.get_by_text('限时内容，请前往 Instagram 手机端查看')).to_be_visible()
     link=page.get_by_role('link',name='打开 Instagram 收件箱')
     expect(link).to_have_attribute('href','https://www.instagram.com/direct/inbox/')
+    assert not any('/media/' in path for path in calls)
+    before_summary=len(calls)
+    page.get_by_text('中文来意与摘要',exact=True).click()
+    expect(page.get_by_text('近期来信涉及物流。',exact=True)).to_be_visible()
+    assert len(calls)==before_summary
+    page.locator('.social-row').first.click()
+    expect(page.get_by_text('限时内容，请前往 Instagram 手机端查看')).to_be_visible()
+    assert not any('/media/' in path for path in calls)
+    preview_buttons=page.get_by_role('button',name='预览附件')
+    expect(preview_buttons).to_have_count(2)
+    for remaining in (1, 0):
+        preview_buttons.first.click()
+        expect(preview_buttons).to_have_count(remaining)
     expect(page.locator('.ig-media-open img')).to_have_count(1)
     expect(page.locator('.ig-media-open video')).to_have_count(1)
     page.wait_for_function("document.querySelector('.ig-media-open video')?.videoWidth===32")
@@ -80,4 +101,4 @@ with ExitStack() as stack:
     assert not page.locator('#ig-media-body video').count()
     limited=inbox.digest(inbox.digest('instagram','ig1','peer'),'ephemeral')
     assert not any(limited in path for path in calls)
-    print('PASS: image thumbnail and video first frame decoded; full image opened; video played; dialog cleaned up; limited item made zero media requests.')
+    print('PASS: reopen and summary expansion performed no external or media requests; image thumbnail and video first frame decoded; full image opened; video played; dialog cleaned up; limited item made zero media requests.')

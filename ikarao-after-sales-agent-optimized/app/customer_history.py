@@ -83,3 +83,15 @@ def search(client,thread_id,page_token=''):
     merged.update({r['thread_id']:r for r in rows})
     return {'threads':list(merged.values()),'next_page_token':token,'identity_verified':True,
             'customer_email':email,'gmail_unavailable':gmail_unavailable}
+
+
+
+def saved(archive, thread_id, offset=0):
+    view = archive.get(thread_id)
+    email = identity(view,archive.mailbox) if view else ''
+    rows, next_offset = archive.customer_page(email,offset) if email else ([],None)
+    complete = bool(archive.state().get('older_complete'))
+    return {'threads':[{**row,'current_thread':row['thread_id']==thread_id} for row in rows],
+            'next_page_token':str(next_offset) if next_offset is not None else '',
+            'identity_verified':bool(email),'customer_email':email,
+            'source':'mail_archive','archive_complete':complete}

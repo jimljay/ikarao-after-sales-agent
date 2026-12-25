@@ -966,7 +966,11 @@ async def profile_readings(archive,view,latest):
                 current=archive.get(tid) or view
                 if any(t.get('id')==latest.get('id') for t in current.get('turns',[])):
                     merged={**current,'attachment_readings':archive.message_readings(tid,ENGINE)}
-                    ingest_enriched(merged)
+                    from app import stored_mail
+                    if stored_mail.enabled():
+                        stored_mail.prepare_profile(archive,tid)
+                    else:
+                        ingest_enriched(merged)
                     if os.getenv('COMPANY_SN_LOOKUP_CONFIG') or os.getenv('METABASE_SHIPMENT_CONFIG'):
                         from app.company_device_lookup import after_reading
                         after_reading(merged)

@@ -4,10 +4,19 @@ const html=fs.readFileSync(path.join(__dirname,'../app/static/workbench.html'),'
 const features=fs.readFileSync(path.join(__dirname,'../app/static/workbench_features.js'),'utf8');
 // Read-only probes for block-scoped autosave state in the synthetic tabs.
 const observedFeatures=features.replace(/}\s*$/, `
+  globalThis.orderModelsWith=(messageId,models=[])=>{
+    customerData.profile.product_summary_sources.product.message_id=messageId;
+    customerData.inquiry.models=models;
+    return consultationModels();
+  };
   globalThis.autosaveState=()=>({
     record:replyRecord,timer:journalTimers.get(replyRecord?.key),
     scheduled:journalTimers.has(replyRecord?.key),pending:activeSync.get(replyRecord?.key)
   });
+  globalThis.finishActivationPoll=()=>{
+    scheduleProfilePoll(customerRequest,customerThread,6);
+    return customerData.activation.reason;
+  };
 }`);
 const script=html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1].replace('/*__FEATURES__*/',observedFeatures).replace(/\ninit\(\);/,'\n');
 const elements=new Map();
@@ -433,6 +442,54 @@ async function checkSendFeedback(){
     assert.equal(puts[0].body.fields.channel,channel);
   }
 
+  // The saved order projection uses the same six fields and existing edit control.
+  const scope={thread_id:'saved-order', message_id:'m1', method:'lingxing_readonly'};
+  const orderUrl='/review/threads/saved-order/customer-profile';
+  handler=async(url,method)=>url.endsWith('/composer')?{uploads:[],tracking:false}:
+    url===orderUrl&&method==='GET'?{
+      email:initial.to, inquiry:{thread_id:scope.thread_id,email:initial.to,latest_message_id:'m1',models:[],revision:2},
+      profile:{revision:2,summary_scope:'current_inquiry',
+        product_summary:{product:'Break X1',channel:'Shopify',order_number:'IKA80004'},
+        product_summary_sources:{product:scope,channel:scope,order_number:{...scope,method:'customer_mail'}}}
+    }:{};
+  await openDraft({id:'order-projection-draft',thread_id:scope.thread_id});
+  assert.match(element('consultation-models').innerHTML,/Break X1/);
+  assert.match(element('customer-profile-view.device-identifiers').innerHTML,/Shopify/);
+  assert.match(element('customer-profile-view.device-purchase').innerHTML,/IKA80004/);
+  assert.equal(element('activation-time').textContent,'—');
+  element('customer-edit').onclick();
+  assert.equal(element('customer-channel').value,'Shopify');
+  assert.equal(element('customer-order_number').value,'IKA80004');
+  assert.equal(element('customer-serial_number').value,'');
+  assert.equal(element('customer-phone').value,'');
+  assert.equal(run("orderModelsWith('earlier').length"),0);
+  assert.equal(run("orderModelsWith('m1',['Shell S3'])[0]"),'Shell S3');
+
+  const activationScope={thread_id:'activation',message_id:'m1',method:'manual'};
+  const serial='BKX2a25120190002';
+  let activation={status:'pending',reason:'not_saved'};
+  handler=async(url,method)=>url.endsWith('/composer')?{uploads:[],tracking:false}:
+    url==='/review/threads/activation/customer-profile'&&method==='GET'?{
+      email:initial.to, inquiry:{thread_id:'activation',email:initial.to,latest_message_id:'m1',revision:2},
+      profile:{revision:2,summary_scope:'current_inquiry',product_summary:{serial_number:serial},
+        product_summary_sources:{serial_number:activationScope}},
+      activation
+    }:{};
+  await openDraft({id:'activation-draft',thread_id:'activation'});
+  assert.match(element('activation-status').textContent,/尚无已保存/);
+  assert.match(element('activation-time').title,/尚无已保存/);
+  assert.equal(run('finishActivationPoll()'),'not_saved');
+  assert.equal(element('activation-time').textContent,'—');
+  activation={status:'not_found',message_id:'m1',serial_number:serial,environment:'production'};
+  await element('customer-retry').onclick();
+  assert.match(element('activation-status').textContent,/未匹配到.*激活状态未知/);
+  assert.match(element('activation-time').title,/未匹配到.*激活状态未知/);
+  assert.equal(element('activation-time').textContent,'—');
+  activation={status:'error',reason:'timeout',message_id:'m1',serial_number:serial,environment:'production'};
+  await element('customer-retry').onclick();
+  assert.match(element('activation-time').title,/后台查询超时/);
+  assert.equal(element('activation-time').textContent,'—');
+
   // P1 #1: simulate Tab A's completed sync in shared storage while B still edits rev1.
   const recordsFor=thread=>Object.values(storage).map(value=>JSON.parse(value)).filter(r=>r.resource[1]===thread);
   const editor=element('editor');
@@ -625,7 +682,7 @@ async function checkSendFeedback(){
   assert.equal(calls.slice(beforeRestore).filter(c=>c.method==='PUT').length,0);
   assert.equal(element('tabB:toast').textContent,'另一标签页已有新的本机编辑，请先核对后再恢复。');
   assert.equal(element('tabB:opening-conflict').open,true);
-  assert.equal(element('tabB:opening-edited').textContent,replacement.fields.body);
+  assert.equal(element('tabB:opening-edited').textContent,'抄送 team@example.com\n\n'+replacement.fields.body);
   element('tabB:opening-cancel').onclick();
   editorB.value+=' + Tab B';editorB.oninput();
   const afterCancel=JSON.parse(storage.getItem(primaryKey));
@@ -668,7 +725,7 @@ async function checkSendFeedback(){
   delete ccOnly.draft;
   await compareLocalReplacement(ccOnly,serverView);
   const serverBody=vm.runInContext('draftText(serverView)',tabB);
-  assert.equal(element('tabB:opening-edited').textContent,serverBody);
+  assert.equal(element('tabB:opening-edited').textContent,'抄送 onlycc@example.com\n密送 original@example.com\n\n'+serverBody);
   assert.equal(editorB.value,vm.runInContext('draftText(localView)',tabB));
   assert.equal(element('tabB:cc').value,'onlycc@example.com');
   assert.equal(element('tabB:bcc').value,'original@example.com');

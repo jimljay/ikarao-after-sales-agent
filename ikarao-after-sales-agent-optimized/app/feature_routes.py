@@ -326,16 +326,20 @@ def delete_private_file(s,row):
     return bool(deleted)
 
 
+def draft_composer(draft_id,view,uid):
+    s=store();prefs=personal_store().settings(uid)
+    saved_ids=set(view.get('managed_upload_ids',[]))
+    # Merely opening a draft never restores abandoned, unsaved uploads.
+    rows=[r for r in s.uploads(draft_id,uid) if r['id'] in saved_ids]
+    return {'uploads':rows,'staged_uploads':staged(s,draft_id,uid),
+            'tracking':view.get('tracking_enabled',False) if view.get('composer_saved') else prefs.get('tracking_default',s.settings('*').get('tracking_default',True)),
+            'tracking_status':s.tracking_status(draft_id)}
+
+
 @router.get('/drafts/{draft_id}/composer')
 async def composer(draft_id:str,request:Request):
     view=await review.gmail('read_review_draft',draft_id)
-    s=store();prefs=personal_store().settings(actor(request))
-    saved_ids=set(view.get('managed_upload_ids',[]))
-    # Merely opening a draft never restores abandoned, unsaved uploads.
-    rows=[r for r in s.uploads(draft_id,actor(request)) if r['id'] in saved_ids]
-    return {'uploads':rows,'staged_uploads':await asyncio.to_thread(staged,s,draft_id,actor(request)),
-            'tracking':view.get('tracking_enabled',False) if view.get('composer_saved') else prefs.get('tracking_default',s.settings('*').get('tracking_default',True)),
-            'tracking_status':s.tracking_status(draft_id)}
+    return await asyncio.to_thread(draft_composer,draft_id,view,actor(request))
 
 
 async def sweep_staged(s=None,limit=100):
@@ -516,11 +520,16 @@ def compose_options(payload,request,previous):
     return s,{'footer':footer,'pixel':pixel_url,'uploads':[{**r,'path':str(s.folder/r['id'])} for r in rows]}
 
 
-async def customer_view(thread_id,*,include_readings=True):
+async def customer_view(thread_id,*,include_readings=True,stored_only=False):
     from app.mail_sync import store as mail_store
     from app.customer_history import identity
     mirror=mail_store()
-    view=await asyncio.to_thread(mirror.get,thread_id) or await review.fill_mirror(mirror,thread_id)
+    view=await asyncio.to_thread(mirror.get,thread_id)
+    if view is None:
+        if stored_only:
+            raise HTTPException(404,detail='工作台尚未同步这封来信。')
+        view=await review.fill_mirror(mirror,thread_id)
+
     from app.email_parser import thread_notice
     if thread_notice(view):
         raise HTTPException(409,detail='该邮件是平台自动通知，无客户咨询资料。')
@@ -529,11 +538,15 @@ async def customer_view(thread_id,*,include_readings=True):
     if not include_readings:
         return view,email
     # Repair the selected sender's image readings, using a bound part ID only on a local miss.
-    from app.document_reading import profile_readings
+    from app.document_reading import ENGINE, profile_readings
     from app.customer_profiles import scoped_view
-    archive=mail_store()
-    turns=scoped_view(view,email,archive.mailbox).get('turns',[])
-    readings,pending=await profile_readings(archive,view,turns[-1] if turns else {})
+    archive=mirror
+    if stored_only:
+        readings=await asyncio.to_thread(archive.message_readings,thread_id,ENGINE)
+        pending=False
+    else:
+        turns=scoped_view(view,email,archive.mailbox).get('turns',[])
+        readings,pending=await profile_readings(archive,view,turns[-1] if turns else {})
     if pending:view={**view,'sn_reading_pending':True}
     if readings:
         view={**view,'attachment_readings':readings}
@@ -557,14 +570,17 @@ class CustomerEdit(BaseModel):
 
 @router.get('/threads/{thread_id}/customer-profile')
 async def customer(thread_id:str):
+    from app import activation_pending, stored_mail
     from app.mail_sync import store as mail_store
-    view,email=await customer_view(thread_id)
+    stored_only=stored_mail.enabled()
+    view,email=await customer_view(thread_id,stored_only=stored_only)
     from app.customer_profiles import ingest,ingest_enriched,scoped_view
     from app.sn_device import attachment_facts
-    if view.get('attachment_readings'):
-        await asyncio.to_thread(ingest_enriched,scoped_view(view,email,store().mailbox),store())
-    else:
-        await asyncio.to_thread(ingest,view,None,store())
+    if not stored_only:
+        if view.get('attachment_readings'):
+            await asyncio.to_thread(ingest_enriched,scoped_view(view,email,store().mailbox),store())
+        else:
+            await asyncio.to_thread(ingest,view,None,store())
     # All saved information is already in the profile. Historical backfill runs
     # once over the local mirror, never a full scan/download for every selection.
     scoped=scoped_view(view,email,store().mailbox)
@@ -572,11 +588,19 @@ async def customer(thread_id:str):
     for turn in scoped.get('turns',[]):
         candidates.extend(attachment_facts(scoped,turn.get('id'),include_uncertain=True))
     unique={(c['message_id'],c['field'],c['value'],c.get('purchase_order','')):c for c in candidates}
-    from app.customer_erp import current
-    erp=await current(view)
-    from app.customer_inquiry import product_summary
+    from app.customer_erp import current,project_customer
+    from app.erp_compact_profile import applied
+    from app.customer_inquiry import product_summary, read
     from app.inquiry_resolution import resolve
-    inquiry=await resolve(store(),view,email,review.services().get_settings())
+    if stored_only:
+        inquiry=await asyncio.to_thread(read,store(),thread_id,email,stored_only=True)
+        turns=scoped.get('turns',[])
+        mid=turns[-1].get('id') if turns else None
+        if inquiry.get('latest_message_id')!=mid:
+            inquiry={**inquiry,'models':[],'status':'unknown','resolution_status':'pending',
+                     'latest_message_id':mid,'topic_start_message_id':mid,'relevant_facts':[],'source':{}}
+    else:
+        inquiry=await resolve(store(),view,email,review.services().get_settings())
     profile=store().customer(email)
     profile['product_summary'],profile['ambiguous_fields'],profile['product_summary_sources']=product_summary(view,email,inquiry,profile,store().mailbox,True)
     profile['summary_scope']='current_inquiry'
@@ -593,10 +617,11 @@ async def customer(thread_id:str):
     from app.image_evidence import aggregate
     images=aggregate(view.get('attachment_readings',[]),{t.get('id') for t in scoped['turns']},thread_id)
     from app import shipment_channel
-    activation,shipment=await asyncio.gather(asyncio.to_thread(lookup,store(),view,email),
-        asyncio.to_thread(shipment_channel.lookup,store(),view,email))
+    options = {'stored_only':True} if stored_only else {}
+    activation,shipment=await asyncio.gather(asyncio.to_thread(lookup,store(),view,email,**options),
+        asyncio.to_thread(shipment_channel.lookup,store(),view,email,**options))
     lookup_changed=activation.get('reason')=='changed' or shipment.get('reason')=='changed'
-    if lookup_changed:
+    if lookup_changed and not stored_only:
         # A slow lookup must not revive a prior message or a concurrently cleared field.
         updated,current_email=await customer_view(thread_id,include_readings=False)
         latest_now=scoped_view(updated,current_email,store().mailbox).get('turns') or []
@@ -605,28 +630,55 @@ async def customer(thread_id:str):
         view=updated
         from app.document_reading import ENGINE
         view={**view,'attachment_readings':mail_store().message_readings(thread_id,ENGINE)}
-    fresh_profile=store().customer(email)
-    if lookup_changed or fresh_profile['revision']!=profile['revision']:
-        from app.customer_inquiry import ensure
-        inquiry=ensure(store(),view,email)
+    erp=await current(view,stored_only=True) if stored_only else await current(view)
+    fresh_profile,redacted=project_customer(store().customer(email),erp)
+    if lookup_changed or redacted or fresh_profile['revision']!=profile['revision']:
+        if not stored_only:
+            from app.customer_inquiry import ensure
+            inquiry=ensure(store(),view,email)
         profile=fresh_profile
         profile['product_summary'],profile['ambiguous_fields'],profile['product_summary_sources']=product_summary(view,email,inquiry,profile,store().mailbox,True)
         profile['summary_scope']='current_inquiry'
+    else:
+        profile={**fresh_profile,**{key:profile[key] for key in ('product_summary','ambiguous_fields','product_summary_sources','summary_scope')}}
     if shipment.get('serial_number') and (shipment['serial_number']!=profile['product_summary'].get('serial_number')
             or shipment.get('message_id')!=inquiry.get('latest_message_id')):
         shipment=shipment_channel.result('unavailable','changed')
     shipment_channel.supplement(profile,inquiry,thread_id,shipment)
+    if stored_only:
+        await asyncio.to_thread(applied,store(),view,email,inquiry,profile,profile['product_summary'],
+                                profile['ambiguous_fields'],profile['product_summary_sources'])
     if activation.get('serial_number') and (activation['serial_number']!=profile['product_summary'].get('serial_number')
             or activation.get('message_id')!=inquiry.get('latest_message_id')):
         activation=lookup_status('unavailable','changed')
-    response={'image_evidence':images,'shipment_channel':shipment,'activation':activation,'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
+    response={'image_evidence':images,'shipment_channel':shipment,'activation':activation,'activation_queue':activation_pending.enabled(),'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
     # scoped_view has already verified each turn belongs to this customer.
     from app.email_parser import is_website_support_form
     latest = scoped['turns'][-1] if scoped['turns'] else {}
     sender = latest.get('sender') or latest.get('from','')
     if latest.get('id') and latest['id'] == inquiry.get('latest_message_id') and is_website_support_form({'from':sender,'subject':latest.get('subject','')}):
         response['form_sender'] = sender
+    if stored_only:
+        from app import mailboxes
+        await asyncio.to_thread(mailboxes.recheck)
     return response
+
+
+@router.api_route('/threads/{thread_id}/activation-status',methods=['GET','POST'])
+async def pending_activation(thread_id:str,request:Request):
+    from app import activation_pending, company_device_lookup, stored_mail
+    from app.mail_sync import store as mail_store
+
+    if not stored_mail.enabled() or not activation_pending.enabled():
+        raise HTTPException(404,'激活时间后台查询暂未启用。')
+    view,email=await customer_view(thread_id,include_readings=False,stored_only=True)
+    profiles,archive=store(),mail_store()
+    if request.method=='POST':
+        queued=await asyncio.to_thread(activation_pending.schedule,archive,profiles,view,email,focus=True)
+    else:
+        queued=await asyncio.to_thread(activation_pending.waiting,archive,profiles,view,email)
+    result=await asyncio.to_thread(company_device_lookup.lookup,profiles,view,email,stored_only=True)
+    return {'activation':result,'waiting':queued}
 
 
 class ERPRefresh(BaseModel):
@@ -655,7 +707,13 @@ async def link_erp(thread_id:str,candidate_id:str,payload:ERPLink,request:Reques
     s=erp_store();_,scope,_,_,_=await asyncio.to_thread(inputs,view,s)
     try:value=await asyncio.to_thread(s.decide,email,scope,candidate_id,payload.revision,payload.action,payload.reason,actor(request))
     except ERPConflict as exc:raise HTTPException(409,detail=str(exc)) from None
-    if payload.action=='confirm':await asyncio.to_thread(merge_profile,email,value['orders'])
+    if payload.action=='confirm':
+        await asyncio.to_thread(merge_profile,email,value['orders'])
+        from app import stored_mail
+        from app.mail_sync import store as mail_store
+        if stored_mail.enabled():
+            await asyncio.to_thread(stored_mail.requeue_profile,mail_store(),thread_id)
+
     return public(value)
 
 
@@ -672,8 +730,16 @@ async def put_customer(thread_id:str,payload:CustomerEdit,request:Request):
     if any(len(v)>2000 for v in payload.fields.values()) or any(set(p)-{'id','channel','order_number','serial_number','product','address'} or any(len(v)>500 for v in p.values()) for p in payload.purchases):
         raise HTTPException(422,detail='资料字段过长或无效。')
     from app import purchase_channels
+    from app.customer_erp import current as current_erp,project_customer
+    erp=await current_erp(view)
+    s=store()
+    current,protected=project_customer(s.customer(email),erp)
+    visible={row['id'] for row in current['purchases']}
+    submitted={row.get('id') for row in payload.purchases}
+    if (submitted & protected)-visible:
+        raise HTTPException(409,detail='订单资料权限已变化，请重新打开资料。')
+    purchases=payload.purchases+[{'id':row_id} for row_id in sorted(protected-submitted)]
     if 'channel' in payload.fields or any('channel' in row for row in payload.purchases):
-        current = store().customer(email)
         prior_rows = {r['id']:r for r in current.get('purchases',[])}
         edits = [(payload.fields,current.get('fields',{})),
                  *((row,prior_rows.get(row.get('id'),{})) for row in payload.purchases)]
@@ -683,11 +749,18 @@ async def put_customer(thread_id:str,payload:CustomerEdit,request:Request):
                     raise HTTPException(422,detail='购买渠道可选择 Amazon、Shopify、Walmart、线下，或留空。')
                 row['channel'] = purchase_channels.categories(row['channel'])
     from app.customer_profiles import manual_save
-    s=store();result=conflict(manual_save,s,email,payload.fields,payload.purchases,payload.revision,request.state.actor['name'],thread_id,payload.inquiry.model_dump() if payload.inquiry else None,payload.inquiry_revision);s.audit(actor(request),'customer_confirmed',email)
+    result=conflict(manual_save,s,email,payload.fields,purchases,payload.revision,request.state.actor['name'],thread_id,payload.inquiry.model_dump() if payload.inquiry else None,payload.inquiry_revision);s.audit(actor(request),'customer_confirmed',email)
+    if payload.fields.get('order_number'):
+        from app import stored_mail
+        from app.mail_sync import store as mail_store
+        if stored_mail.enabled():
+            await asyncio.to_thread(stored_mail.requeue_profile,mail_store(),thread_id)
+
     from app.company_device_lookup import lookup
     from app import shipment_channel
     activation,shipment=await asyncio.gather(asyncio.to_thread(lookup,s,view,email),
         asyncio.to_thread(shipment_channel.lookup,s,view,email))
+    result,_=project_customer(result,await current_erp(view))
     return {**result,'activation':activation,'shipment_channel':shipment}
 
 
@@ -705,7 +778,9 @@ async def extract_customer(thread_id:str):
     derived={**view,'turns':[{**next(t for t in view['turns'] if t['id']==r['message_id']),
               'body':r.get('text',''),'profile_file':r['filename']} for r in context.get('attachment_readings',[]) if any(t['id']==r['message_id'] for t in view['turns'])]}
     candidates=extract_candidates(view)+extract_candidates(derived)
-    return {'candidates':candidates,'readings':context.get('attachment_readings',[]),'profile':store().customer(email)}
+    from app.customer_erp import current,project_customer
+    profile,_=project_customer(store().customer(email),await current(view))
+    return {'candidates':candidates,'readings':context.get('attachment_readings',[]),'profile':profile}
 
 
 class FollowupEdit(BaseModel):

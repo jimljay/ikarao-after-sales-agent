@@ -227,8 +227,18 @@ class IndependentThanksDraftDeduplication(unittest.TestCase):
 class IndependentERPEndToEnd(unittest.TestCase):
     import test_workbench as _wb
     ready = _wb.TestWorkbench.ready
-    setUp = _wb.TestWorkbench.setUp
     tearDown = _wb.TestWorkbench.tearDown
+
+    def setUp(self):
+        from dataclasses import replace
+        from app import main
+
+        self._wb.TestWorkbench.setUp(self)
+        self.settings = replace(self.settings, lingxing_mcp_url='https://example.test/mcp',
+                                lingxing_mcp_key='isolated-fixture')
+        enabled = patch.object(main,'_settings',self.settings)
+        enabled.start()
+        self.patches.append(enabled)
 
     def service(self,matching=True):
         from types import SimpleNamespace

@@ -122,11 +122,20 @@ def claim(archive):
             "UPDATE mail_chinese_reading SET status='failed',lease='' "
             "WHERE mailbox=? AND status='pending' AND attempts>=3 AND due<=?",
             (archive.mailbox, now))
-        row = db.execute('''SELECT * FROM mail_chinese_reading WHERE mailbox=?
-                         AND status='pending' AND due<=?
-                         ORDER BY priority DESC,due,rowid LIMIT 1''', (archive.mailbox, now)).fetchone()
+        from app.stored_mail import enabled as stored_text_enabled
+        stored_text = stored_text_enabled()
+        budget = ("AND (priority>=0 OR NOT EXISTS (SELECT 1 FROM mail_history_summary_budget b "
+                  "WHERE b.mailbox=mail_chinese_reading.mailbox AND b.priority=mail_chinese_reading.priority "
+                  "AND b.next_due>?))") if stored_text else ''
+        args=(archive.mailbox,now,now) if stored_text else (archive.mailbox,now)
+        row = db.execute(f'''SELECT * FROM mail_chinese_reading WHERE mailbox=?
+                         AND status='pending' AND due<=? {budget}
+                         ORDER BY priority DESC,due,rowid LIMIT 1''', args).fetchone()
         if not row:
             return None
+        if stored_text and row['priority']<0:
+            db.execute('INSERT OR REPLACE INTO mail_history_summary_budget VALUES (?,?,?)',
+                       (archive.mailbox,row['priority'],now+(15 if row['priority']==-1 else 60)))
         job = dict(row)
         job.update(lease=uuid.uuid4().hex, attempts=row['attempts'] + 1)
         db.execute('''UPDATE mail_chinese_reading SET lease=?, attempts=?, due=?

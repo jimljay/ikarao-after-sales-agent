@@ -227,14 +227,16 @@ def read_draft(client, draft_id: str, raw_draft=None, light_thread=False) -> dic
             conversation = _conversation(client, draft['message']['threadId'])
     parent = str(message.get('In-Reply-To', '')).strip()
     stale = bool(parent and conversation['latest_rfc_id'] != parent)
-    new_mail = message.get('X-Ikarao-Draft-Source') == 'new-mail-v1' and not parent
+    draft_source = str(message.get('X-Ikarao-Draft-Source', ''))
+    new_mail = draft_source == 'new-mail-v1' and not parent
     view = {'new_mail':new_mail,'outgoing_channel':str(message.get('X-Ikarao-Channel','')),
             'from_address':str(message.get('From','')),
             'id': draft_id, 'thread_id': draft['message']['threadId'], 'revision': _revision(draft),
-            'created_by_agent': str(message.get('X-Ikarao-Draft-Source', '')) == 'agent-v1',
+            'created_by_agent': draft_source == 'agent-v1',
             'body_version':str(message.get('X-Ikarao-Editable-Body','')),
             'editable_body': str(message.get('X-Ikarao-Editable-Body','')) in ('v1','v2'),
-            'manual_supplement':str(message.get('X-Ikarao-Draft-Source','')) in {'human-supplement-v1','human-reply-v1'},
+            'manual_supplement':draft_source in {'human-supplement-v1','human-reply-v1'},
+            'manual_reply':draft_source == 'human-reply-v1',
             'attachments_processed':str(message.get('X-Ikarao-Attachment-Processing',''))=='complete-v1',
             'to': str(message.get('To', '')), 'cc': str(message.get('Cc', '')),
             'bcc': str(message.get('Bcc', '')), 'subject': str(message.get('Subject', '')),

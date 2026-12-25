@@ -16,9 +16,10 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from app.erp_order_archive import OrderArchive, SCHEMA as ORDER_ARCHIVE_SCHEMA, archive_authority
+
 TTL=600
 LEASE=90
-tasks=set()
 CAPABILITIES={'amazon_email_lookup':False,'machine_sn':'not_exposed',
               'message':'当前已核实MCP提供订单/售后/物流只读查询，未发现订单与机器SN的查询关系。SN相关发现命中发货单编号，不是机器SN。'}
 
@@ -27,14 +28,19 @@ def store(settings=None):
     if settings is None:
         from app import main
         settings=main.get_settings()
-    return ERPStore(Path(settings.operations_db_path).with_name('customer-erp.db'),settings.support_email)
+    from app.erp_compact_profile import authorization_scope
+
+    issuer=authorization_scope(settings)
+    return ERPStore(Path(settings.operations_db_path).with_name('customer-erp.db'),settings.support_email,
+                    issuer=issuer,authority=archive_authority(settings,issuer))
 
 
 class ERPConflict(ValueError):pass
 
 
 class ERPStore:
-    def __init__(self,path,mailbox):
+    def __init__(self,path,mailbox,*,issuer='',authority=''):
+        self.issuer,self.authority=issuer,authority
         self.path=str(path);self.mailbox=mailbox.lower();Path(path).parent.mkdir(parents=True,exist_ok=True)
         with self.db() as db:
             db.executescript('''PRAGMA journal_mode=WAL;
@@ -44,7 +50,7 @@ class ERPStore:
               updated REAL,PRIMARY KEY(mailbox,email,id));
             CREATE TABLE IF NOT EXISTS erp_link_events(id TEXT PRIMARY KEY,mailbox TEXT,email TEXT,order_id TEXT,
               decision TEXT,reason TEXT,actor TEXT,created REAL);
-            ''')
+            '''+ORDER_ARCHIVE_SCHEMA)
         os.chmod(path,0o600)
     @contextmanager
     def db(self):
@@ -53,9 +59,13 @@ class ERPStore:
             with db:yield db
         finally:db.close()
     def read(self,email,scope):
-        with self.db() as db:row=db.execute('SELECT * FROM erp_cache WHERE mailbox=? AND email=? AND scope=?',(self.mailbox,email,scope)).fetchone()
+        with self.db() as db:
+            row=db.execute('SELECT * FROM erp_cache WHERE mailbox=? AND email=? AND scope=?',(self.mailbox,email,scope)).fetchone()
+            denied=db.execute('SELECT denied_at FROM erp_order_denials WHERE issuer=?',(self.issuer,)).fetchone() if self.issuer else None
         if not row:return {'status':'idle','revision':0,'identity_email':email,'orders':[],'pending':[],'updated_at':0,'expires_at':0,'retry_at':0,'capabilities':CAPABILITIES,'sn':{'status':'not_exposed','message':CAPABILITIES['message']}}
         value=json.loads(row['value']);value.update(revision=row['revision'],expires_at=row['expires'],retry_at=row['retry_at'],identity_email=email)
+        if denied and value.get('updated_at',0) <= denied[0]:
+            value.update(status='failed',orders=[],pending=[],error_code='permission_denied')
         if row['lease'] and row['lease_until']>time.time():value['status']='loading'
         return value
     def claim(self,email,scope,force=False):
@@ -70,30 +80,53 @@ class ERPStore:
                 value=self.read(email,scope)
                 db.execute('INSERT INTO erp_cache VALUES (?,?,?,?,?,?,?,?,?,?)',(self.mailbox,email,scope,json.dumps(value),0,0,0,token,now+LEASE,0))
         return token
-    def finish(self,email,scope,token,value,failed=False):
+    def finish(self,email,scope,token,value,failed=False,captures=None,provider_attempted=False):
         now=time.time()
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             row=db.execute('SELECT * FROM erp_cache WHERE mailbox=? AND email=? AND scope=?',(self.mailbox,email,scope)).fetchone()
-            if not row or row['lease']!=token:return
+            if not row or row['lease']!=token:
+                return
+            if self.authority:
+                OrderArchive(self,email).finish(db,captures or {},value.get('error_code') if provider_attempted else None,now)
             failures=row['failures']+1 if failed else 0
             retry=now+min(1800,30*2**min(failures,6)) if failed else now+30
             value={**value,'updated_at':now,'capabilities':CAPABILITIES}
             db.execute('UPDATE erp_cache SET value=?,revision=revision+1,expires=?,retry_at=?,lease=?,lease_until=0,failures=? WHERE mailbox=? AND email=? AND scope=?',
                 (json.dumps(value,ensure_ascii=False),now+(60 if failed else TTL),retry,'',failures,self.mailbox,email,scope))
+    def release(self,email,scope,token,captures=None):
+        with self.db() as db:
+            if captures and self.authority:
+                archive=OrderArchive(self,email)
+                for order,(claim,_,_) in captures.items():
+                    archive.release(db,order,claim)
+            db.execute("UPDATE erp_cache SET lease='',lease_until=0 WHERE mailbox=? AND email=? AND scope=? AND lease=?",
+                       (self.mailbox,email,scope,token))
     def decisions(self,email):
         with self.db() as db:return {r['id']:dict(r) for r in db.execute('SELECT * FROM erp_links WHERE mailbox=? AND email=?',(self.mailbox,email))}
     def decide(self,email,scope,identifier,revision,action,reason,actor):
         if action not in {'confirm','reject'} or len(reason.strip())<8 or len(reason)>1000:raise ERPConflict('请填写至少8字的人工核对依据。订单号本身不能证明客户身份。')
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
+            denied=db.execute('SELECT denied_at FROM erp_order_denials WHERE issuer=?',(self.issuer,)).fetchone()
+            blocked=db.execute('SELECT blocked FROM erp_order_backoff WHERE issuer=?',(self.issuer,)).fetchone()
+            if not self.authority or (blocked and blocked['blocked']):
+                raise ERPConflict('领星授权不可用，请重新载入。')
             row=db.execute('SELECT * FROM erp_cache WHERE mailbox=? AND email=? AND scope=?',(self.mailbox,email,scope)).fetchone()
             if not row or row['revision']!=revision or row['lease_until']>time.time():raise ERPConflict('订单资料正在更新或版本已变化，请重新载入。')
-            value=json.loads(row['value']);candidate=next((o for o in value.get('pending',[])+value.get('orders',[]) if o['id']==identifier),None)
+            value=json.loads(row['value'])
+            if denied and value.get('updated_at',0)<=denied[0]:
+                raise ERPConflict('领星授权已变化，请重新核对订单。')
+            candidate=next((o for o in value.get('pending',[])+value.get('orders',[]) if o['id']==identifier),None)
             if candidate is None:raise ERPConflict('此关联候选已变化，请重新载入。')
+            from app.erp_compact_profile import order_key
+            number=order_key(candidate.get('order_number'))
+            archive=OrderArchive(self,email)
             db.execute('INSERT OR REPLACE INTO erp_links VALUES (?,?,?,?,?,?,?)',(self.mailbox,email,identifier,action,reason.strip(),actor,time.time()))
             db.execute('INSERT INTO erp_link_events VALUES (?,?,?,?,?,?,?,?)',(uuid.uuid4().hex,self.mailbox,email,identifier,action,reason.strip(),actor,time.time()))
             if action=='confirm':
+                if archive.checked_at(number)>value.get('updated_at',0) and not archive.read(number):
+                    raise ERPConflict('订单来源已有新结果，请重新核对。')
                 value['pending']=[o for o in value['pending'] if o['id']!=identifier]
                 value['orders']=[o for o in value['orders'] if o['id']!=identifier]
                 candidate.update(match_status='manual_confirmed',match_basis=['human_verified'],confirmed_by=actor,confirmation_reason=reason.strip())
@@ -101,6 +134,7 @@ class ERPStore:
                 value['orders'].append(candidate)
             else:
                 value['orders']=[o for o in value['orders'] if o['id']!=identifier]
+                value['_compact_orders']={k:v for k,v in value.get('_compact_orders',{}).items() if v.get('link_id')!=identifier}
                 candidate['match_status']='rejected'
                 if not any(o['id']==identifier for o in value['pending']):value['pending'].append(candidate)
             value['status']='partial' if value.get('pending') else 'ready'
@@ -113,21 +147,38 @@ class ERPStore:
 def inputs(context,s):
     from app.customer_history import identity
     from app.customer_profiles import scoped_view
+    from app.erp_compact_profile import order_key
     from app.workbench_features import extract_candidates
+
     email=identity(context,s.mailbox)
     scoped=scoped_view(context,email,s.mailbox) if email else {**context,'turns':[]}
     candidates=extract_candidates(scoped)
-    orders=sorted({c['value'].strip().lstrip('#').upper() for c in candidates if c['field']=='order_number'})
-    platforms={c['value'].lower() for c in candidates if c['field']=='channel'}
+    orders={order_key(row['value']) for row in candidates if row['field']=='order_number'}
+    platforms={row['value'].lower() for row in candidates if row['field']=='channel'}
+    turns=scoped.get('turns', [])
+    mid=turns[-1].get('id') if turns else None
+    priority=[order_key(row['value']) for row in candidates if row['field']=='order_number'
+              and row.get('message_id')==mid]
     # Only a server-owned saved customer record may add manual order hints.
     try:
         from app.customer_profiles import store as profiles
         profile=profiles().customer(email) if email else {}
-        orders=sorted(set(orders)|{p['order_number'].strip().lstrip('#').upper() for p in profile.get('purchases',[]) if p.get('order_number') and p.get('source_thread')==context.get('thread_id')})
-        if profile.get('fields',{}).get('order_number'):orders=sorted(set(orders)|{profile['fields']['order_number'].strip().lstrip('#').upper()})
-    except Exception:pass
-    key=hashlib.sha256(json.dumps([email,orders,sorted(platforms)],ensure_ascii=False).encode()).hexdigest()
-    return email,key,orders[:5],platforms,len(orders)>5
+        orders.update(order_key(row['order_number']) for row in profile.get('purchases', [])
+                      if row.get('order_number') and row.get('source_thread')==context.get('thread_id'))
+        if profile.get('fields',{}).get('order_number'):
+            manual=order_key(profile['fields']['order_number'])
+            orders.add(manual)
+            origin=profile.get('sources',{}).get('order_number',{})
+            if origin.get('method')=='manual' and origin.get('thread_id')==context.get('thread_id'):
+                priority.insert(0,manual)
+    except Exception:
+        pass
+    material=[email,sorted(orders),sorted(platforms)]
+    if s.authority:
+        material.append(s.authority)
+    key=hashlib.sha256(json.dumps(material,ensure_ascii=False).encode()).hexdigest()
+    hints=list(dict.fromkeys(priority+sorted(orders)))
+    return email,key,hints[:5],platforms,len(hints)>5
 
 
 def sn_summary(orders,baseline=None):
@@ -150,7 +201,7 @@ def sn_summary(orders,baseline=None):
 
 
 def public(value):
-    result={k:copy.deepcopy(v) for k,v in value.items() if k!='pending'}
+    result={k:copy.deepcopy(v) for k,v in value.items() if k not in {'pending','_compact_orders','_compact_authority'}}
     # Confirmation actors/reasons stay in the private audit table; the order
     # row is a display object, not a place for internal review notes.
     for order in result.get('orders',[]):
@@ -213,22 +264,32 @@ def backend(settings):
     return None
 
 
-async def prepare(context,settings=None,s=None,service=None,force=False,kb=None):
+async def prepare(context,settings=None,s=None,service=None,force=False,kb=None,*,check_access=None):
     if settings is None:
         from app import main
         settings=main.get_settings()
     s=s or store(settings);email,scope,hints,platforms,limited=await asyncio.to_thread(inputs,context,s)
     if not email:return {'status':'no_identity','identity_email':'','orders':[],'candidates':[],'capabilities':CAPABILITIES,'sn':{'status':'unknown','message':'无法确认客户身份，未查询ERP。'}}
+    if check_access and not await asyncio.to_thread(check_access):
+        return {'status':'discarded'}
+    if service is None and not s.authority:
+        return {'status':'not_configured','orders':[],'candidates':[],
+                'message':'领星只读接口未配置，未核实订单。'}
     token=await asyncio.to_thread(s.claim,email,scope,force)
     if token is None:
         # A model must wait for another worker's bounded preparation rather
         # than race ahead with an unresolved loading state.
         for _ in range(240):
             cached=await asyncio.to_thread(s.read,email,scope)
-            if cached['status']!='loading':return public(cached)
+            if cached['status']!='loading':
+                return await asyncio.to_thread(display_result,s,email,hints,platforms,cached)
             await asyncio.sleep(.1)
         return {**public(cached),'status':'failed','error_code':'preparation_timeout','orders':[]}
-    value={'status':'ready','orders':[],'pending':[],'sn':{'status':'not_exposed','message':CAPABILITIES['message']},'coverage':{'amazon_email_lookup':False,'order_hint_limit':5,'limited':limited}}
+    value={'status':'ready','orders':[],'pending':[],'_compact_orders':{},'sn':{'status':'not_exposed','message':CAPABILITIES['message']},'coverage':{'amazon_email_lookup':False,'order_hint_limit':5,'limited':limited}}
+    value['_compact_authority']=s.issuer
+    archive=OrderArchive(s,email) if s.authority else None
+    captures={}
+    provider_attempted=False
     failed=False
     try:
         service=service or backend(settings)
@@ -236,36 +297,86 @@ async def prepare(context,settings=None,s=None,service=None,force=False,kb=None)
             value.update(status='not_configured',message='领星只读接口未配置，未核实订单。')
         else:
             raw_orders=[];errors=[];coverage_complete=True
+            reused=False
             async with asyncio.timeout(45):
-                # Order hints first. Exact email fallback is multi-platform only.
-                for oid in hints:
+                from app.erp_compact_profile import verified_orders
+                profile_lookup=getattr(type(service),'query_profile_orders',None)
+                decisions=s.decisions(email)
+                if archive and not await asyncio.to_thread(archive.can_request):
+                    code='permission_denied' if await asyncio.to_thread(archive.access_revoked) else 'rate_limited'
+                    errors.append(code)
+                for oid in hints if not errors else ():
+                    if archive:
+                        saved=None if force else await asyncio.to_thread(archive.read,oid,fresh=True)
+                        if saved and not any(decisions.get(link,{}).get('decision')=='reject' for link in saved['link_ids']):
+                            reused=True
+                            continue
+                        claim=await asyncio.to_thread(archive.claim,oid,force=force)
+                        if not claim:
+                            reused=True
+                            continue
+                        captures[oid]=(claim,None,False)
+                    provider_attempted=True
                     try:
-                        result=await bounded(service.query_order_by_id_or_email,order_id=oid,buyer_email='')
-                        if result.get('status')=='found':
-                            raw_orders.extend(result.get('orders',[]));coverage_complete &= result.get('coverage_complete',True)
-                        elif result.get('status') not in {'not_found'}:errors.append(error_code(RuntimeError(result.get('message') or result.get('status','query_failed'))))
-                    except Exception as exc:errors.append(error_code(exc))
-                if not hints or not raw_orders:
+                        if profile_lookup:
+                            result=await bounded(service.query_profile_orders,order_id=oid)
+                        else:
+                            result=await bounded(service.query_order_by_id_or_email,order_id=oid,buyer_email='')
+                        status=result.get('status')
+                        if status=='found':
+                            rows=result.get('orders',[])
+                            raw_orders.extend(rows)
+                            coverage_complete &= result.get('coverage_complete',True)
+                            if result.get('coverage_complete') and len(rows)<50:
+                                matched=verified_orders(rows,[oid],email,decisions,kb).get(oid)
+                                if archive:
+                                    captures[oid]=(claim,matched,True)
+                                elif matched:
+                                    value['_compact_orders'][oid]=matched
+                        elif status=='not_found':
+                            if archive and result.get('coverage_complete'):
+                                captures[oid]=(claim,None,True)
+                        else:
+                            errors.append(error_code(RuntimeError(result.get('message') or status or 'query_failed')))
+                    except Exception as exc:
+                        errors.append(error_code(exc))
+                    if errors and errors[-1] in {'rate_limited','permission_denied'}:
+                        break
+                if not errors and not hints:
+                    provider_attempted=True
                     try:
                         result=await bounded(service.query_order_by_id_or_email,order_id='',buyer_email=email)
                         if result.get('status')=='found':
                             raw_orders.extend(result.get('orders',[]));coverage_complete &= result.get('coverage_complete',True)
-                        elif result.get('status')!='not_found':errors.append(error_code(RuntimeError(result.get('message') or result.get('status','query_failed'))))
-                    except Exception as exc:errors.append(error_code(exc))
+                        elif result.get('status')!='not_found':
+                            errors.append(error_code(RuntimeError(result.get('message') or result.get('status','query_failed'))))
+                    except Exception as exc:
+                        errors.append(error_code(exc))
                 pairs={}
+                unverified_profile_buyers=set()
                 for raw in raw_orders:
                     if not isinstance(raw,dict):continue
                     order=safe_order(raw)
                     if not order['order_number']:continue
                     normalized=order['order_number'].lstrip('#').upper()
                     if hints and normalized not in hints:continue
+                    if '_profile_buyer_emails' in raw:
+                        if set(raw['_profile_buyer_emails']) != {email}:
+                            unverified_profile_buyers.add(order['id'])
+                        if order['serial_numbers']:
+                            proof = (captures.get(normalized,(None,None,False))[1]
+                                     or value['_compact_orders'].get(normalized, {}))
+                            serial = proof.get('ship_serial') if proof.get('link_id') == order['id'] else None
+                            order['serial_numbers'] = [serial] if serial else []
+                            order['sn_status'] = 'confirmed' if serial else 'not_exposed'
                     pairs[order['id']]=(order,raw.get('_match',{}))
                 duplicates={}
                 for order,_ in pairs.values():duplicates.setdefault(order['order_number'].lstrip('#').upper(),set()).add((order.get('platform'),order.get('store_id') or order.get('store_name')))
                 decisions=s.decisions(email)
                 for order,match in pairs.values():
                     decision=decisions.get(order['id'],{});basis=[]
-                    exact=email in {str(v).lower() for v in match.get('buyer_emails',[])}
+                    exact=(order['id'] not in unverified_profile_buyers
+                           and email in {str(v).lower() for v in match.get('buyer_emails',[])})
                     context_ok=not platforms or any(p in str(order.get('platform','')).lower() for p in platforms)
                     duplicate=len(duplicates[order['order_number'].lstrip('#').upper()])>1
                     confirmed=exact and context_ok and not duplicate and len(raw_orders)<50 and coverage_complete
@@ -282,29 +393,59 @@ async def prepare(context,settings=None,s=None,service=None,force=False,kb=None)
                         # or explicit per-record store+order corroboration.
                         sid=order.get('store_id','')
                         for name,outkey in [('query_after_sales_work_orders','after_sales'),('query_logistics_tracking','tracking')]:
+                            if archive and any(code in {'rate_limited','permission_denied'} for code in errors):
+                                break
                             call=getattr(service,name,None)
                             if call is None or not sid:
                                 order[outkey]={'status':'needs_store_context','message':'缺少可核对店铺ID，未读取可能跨店的数据。'};continue
                             try:
                                 data=await bounded(call,order_id=order['order_number'],store_id=sid)
                                 order[outkey]=scoped_auxiliary(data,order,outkey)
-                            except Exception as exc:order[outkey]={'status':error_code(exc)}
+                            except Exception as exc:
+                                order[outkey]={'status':error_code(exc)}
+                            if archive and order[outkey]['status'] in {'rate_limited','permission_denied'}:
+                                errors.append(order[outkey]['status'])
                         value['orders'].append(order)
                     else:
                         order.update(match_status='needs_confirmation',reason='查询结果未完整覆盖，需人工核对' if not coverage_complete else '跨店同号需人工核对' if duplicate else '平台上下文不一致' if not context_ok else '买家邮箱未匹配，订单号仅为线索，可能为Amazon加密邮箱')
                         value['pending'].append(order)
                 if errors:
-                    value.update(error_code=errors[0],message='部分领星查询失败；不能据此断定无订单或未购买。')
+                    primary=next((code for code in ('permission_denied','rate_limited') if code in errors),errors[0])
+                    value.update(error_code=primary,message='部分领星查询失败；不能据此断定无订单或未购买。')
                     failed=True
                 value['coverage']['complete']=coverage_complete
                 value['status']='failed' if errors and not pairs else 'partial' if errors or value['pending'] or limited or not coverage_complete else 'ready'
-                if not pairs and not errors:value['message']='查询范围内无匹配结果；不代表客户未购买。Amazon买家邮箱查询未开放。'
+                if not pairs and not errors:
+                    value['message']=('订单已走后台缓存或正在核对。' if reused else
+                                      '查询范围内无匹配结果；不代表客户未购买。Amazon买家邮箱查询未开放。')
     except Exception as exc:
         failed=True;value.update(status='failed',error_code=error_code(exc),message='领星资料准备失败，未据此判断客户是否购买。')
-    await asyncio.to_thread(s.finish,email,scope,token,value,failed)
-    result=public(await asyncio.to_thread(s.read,email,scope))
-    if result.get('orders'):
-        try:await asyncio.to_thread(merge_profile,email,result['orders'])
+    if check_access:
+        try:
+            still_allowed=await asyncio.to_thread(check_access)
+        except Exception:
+            await asyncio.to_thread(s.release,email,scope,token,captures)
+            raise
+        if not still_allowed:
+            await asyncio.to_thread(s.release,email,scope,token,captures)
+            return {'status':'discarded'}
+    if archive and value.get('error_code')!='permission_denied':
+        # Keep the last panel details only while their exact link is still
+        # backed by this buyer's authorized archive. Complete new answers
+        # replace the old results, including an explicit no-match.
+        reuse_hints=[hint for hint in hints if not captures.get(hint,(None,None,False))[2]]
+        previous=await asyncio.to_thread(s.read,email,scope)
+        retained=await asyncio.to_thread(retained_orders,archive,reuse_hints,platforms,previous['orders'],{o['id'] for o in value['orders']})
+    else:
+        retained=[]
+    new_orders=value['orders']
+    value['orders']=new_orders+retained
+    await asyncio.to_thread(s.finish,email,scope,token,value,failed,captures,provider_attempted)
+    cached=await asyncio.to_thread(s.read,email,scope)
+    result=await asyncio.to_thread(display_result,s,email,hints,platforms,cached)
+    visible={order['id'] for order in result['orders']}
+    if visible and new_orders:
+        try:await asyncio.to_thread(merge_profile,email,[order for order in new_orders if order['id'] in visible])
         except Exception:result['profile_update_status']='deferred'
     return result
 
@@ -336,13 +477,115 @@ def merge_profile(email,orders):
         merge_customer(profile_store(),email,candidates,'erp:'+order['id'])
 
 
-async def current(context,settings=None):
-    s=store(settings);email,scope,_,_,_=await asyncio.to_thread(inputs,context,s)
+def project_customer(profile,erp):
+    """Return legacy customer rows only to the extent their sources are visible."""
+    allowed={order['id'] for order in erp.get('orders',[])}
+    hidden=set()
+
+    def authorized(source):
+        is_lingxing=(source.get('method')=='lingxing_readonly'
+                     or str(source.get('thread_id','')).startswith('erp:')
+                     or str(source.get('message_id','')).startswith('erp:'))
+        if not is_lingxing:
+            return True
+        link=source.get('purchase_identity') or str(source.get('thread_id','')).removeprefix('erp:')
+        return link in allowed
+
+    def purchases(rows):
+        result=[]
+        for row in rows:
+            link=row.get('erp_link_id')
+            if not link or link in allowed:
+                result.append(row)
+                continue
+            hidden.add(row['id'])
+            sources={field:source for field,source in row.get('sources',{}).items()
+                     if authorized(source)}
+            evidence=[item for item in row.get('evidence',[]) if authorized(item)]
+            fields={field:row[field] for field in sources if field in row}
+            if fields:
+                result.append({'id':row['id'],**fields,'sources':sources,'evidence':evidence,
+                               'locked_fields':[field for field in row.get('locked_fields',[]) if field in fields]})
+        return result
+
+    return {**profile,'purchases':purchases(profile.get('purchases',[])),
+            'product_clues':purchases(profile.get('product_clues',[])),
+            'conflicts':[row for row in profile.get('conflicts',[])
+                         if authorized(row.get('source',{}))
+                         and not any(row.get('field','').startswith(f'purchase.{key}.') for key in hidden)],
+            'unassigned_candidates':[row for row in profile.get('unassigned_candidates',[]) if authorized(row)],
+            'deleted_erp_links':[link for link in profile.get('deleted_erp_links',[]) if link in allowed]},hidden
+
+
+def suppressed_links(archive):
+    from app.customer_profiles import store as profiles
+
+    suppressed={key for key,value in archive.store.decisions(archive.email).items() if value['decision']=='reject'}
+    profile_store=profiles()
+    if profile_store.mailbox==archive.store.mailbox:
+        suppressed.update(profile_store.customer(archive.email).get('deleted_erp_links',[]))
+    return suppressed
+
+
+def retained_orders(archive,hints,platforms,orders,seen,suppressed=None):
+    if suppressed is None:
+        suppressed=suppressed_links(archive)
+    result=[]
+    seen=set(seen)
+    for hint in hints:
+        saved=archive.read(hint)
+        if not saved or (platforms and not any(p in saved['platform'].casefold() for p in platforms)):
+            continue
+        aliases=set(saved['link_ids'])
+        if aliases & suppressed or aliases & seen:
+            continue
+        seen.update(aliases)
+        previous=next((row for row in orders if row['id'] in aliases),None)
+        if previous:
+            result.append(previous)
+            continue
+        serial=saved.get('ship_serial')
+        result.append({'id':saved['link_ids'][0],'order_number':saved['canonical'],'platform':saved['platform'],
+                       'match_status':'confirmed','match_basis':['exact_buyer_email','exact_order_number'],
+                       'items':[{**item,'product_mapping':product_mapping(item)} for item in saved.get('items',[])],
+                       'serial_numbers':[serial] if serial else [],
+                       'sn_status':'confirmed' if serial else 'not_exposed','updated_at':saved['saved_at'],
+                       'sources':[{'method':'lingxing_readonly','updated_at':saved['saved_at']}]})
+    return result
+
+
+def display_result(s,email,hints,platforms,value):
+    if not s.authority:
+        return public(value)
+    archive=OrderArchive(s,email)
+    if archive.access_revoked():
+        return public({**value,'status':'failed','orders':[],'pending':[],'error_code':'permission_denied'})
+    from app.erp_compact_profile import order_key
+    suppressed=suppressed_links(archive)
+    orders=[]
+    for row in value['orders']:
+        hint=order_key(row.get('order_number'))
+        saved=archive.read(hint)
+        aliases=set(saved['link_ids']) if saved else {row['id']}
+        if row['id'] not in aliases or aliases & suppressed:
+            continue
+        if not saved and archive.checked_at(hint)>value.get('updated_at',0):
+            continue
+        if not saved and value.get('updated_at',0)+TTL<=time.time():
+            continue
+        orders.append(row)
+    present={row['id'] for row in orders}
+    orders.extend(retained_orders(archive,hints,platforms,orders,present,suppressed))
+    return public({**value,'orders':orders})
+
+
+async def current(context,settings=None,*,stored_only=False):
+    s=store(settings)
+    if not s.authority:
+        return {'status':'not_configured','orders':[],'candidates':[]}
+    email,scope,hints,platforms,_=await asyncio.to_thread(inputs,context,s)
     value=await asyncio.to_thread(s.read,email,scope)
-    if email and value['status']!='loading' and value.get('expires_at',0)<=time.time() and value.get('retry_at',0)<=time.time():
-        task=asyncio.create_task(prepare(context,settings,s));tasks.add(task);task.add_done_callback(tasks.discard)
-        value['status']='loading'
-    return public(value)
+    return await asyncio.to_thread(display_result,s,email,hints,platforms,value)
 
 
 def model_context(value):

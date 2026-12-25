@@ -43,7 +43,7 @@ const draft=(id)=>({id:'draft-'+id,thread_id:id,to:fx.profiles[id].email,subject
  body:id==='alpha'?"Hi Alex,\n\nThanks for considering Break X2 and Shell S3 for your karaoke evenings. Do you have a particular feature or budget in mind? We can tailor the comparison to what matters most to you.\n\nBest regards,\nIkarao Team":'Hi Blair'+',\n\nThank you for the details. Please share a short video of the indicator so our support team can review the next step.\n\nBest regards,\nIkarao Team',revision:'a'.repeat(64),thread_revision:'b'.repeat(64),composer_saved:true,saved_signature:'',tracking_enabled:false,
  turns:[{id:'demo-old',sender:fx.profiles[id].email,body:'An earlier synthetic question.',date:'2026-12-02',is_support:false},{id:'demo-current',sender:fx.profiles[id].email,body:id==='alpha'?'Hi Ikarao team,\n\nI am comparing Break X2 and Shell S3 for karaoke at home and small get-togethers. Could you help me understand the main differences before I decide?\n\nThank you,\nAlex':'Hello support,\n\nMy order is BETA-ONLY and my serial number is DEMO-B-SN.\n'+('My microphone will not charge. I already tried swapping the charging slots.\n'.repeat(24))+'\nPlease help. This is synthetic preview data.',date:'2026-12-03',is_support:false}],
  support_plan:id==='alpha'?{current_emotion:'E2',peak_emotion:'E3',priority:4}:undefined,
- erp_status:'partial',erp_evidence:JSON.parse(JSON.stringify(fx.erp)),knowledge_status:'matched',knowledge_requires_version:true,knowledge_references:[{product:'Break X2 · V2',label:'<img src=x onerror="window.pwned=1">',value:'<script>window.pwned=1</script> & /',source_id:'demo-source',source:'Demo product specs.xlsx',location:'Spec!C34',version:2}]});
+ erp_status:'partial',erp_evidence:JSON.parse(JSON.stringify(fx.erp)),knowledge_status:'matched',knowledge_requires_version:true,knowledge_references:[{product:'Break X2 · V2',label:'<img src=x onerror="window.pwned=1">',value:'<script>window.pwned=1</script> & /',source_id:'demo-source',source:'Demo product specs.xlsx',location:'Spec!C34',version:2}],...fx.draftOverrides?.[id],...fx.savedDrafts?.[id]});
 fx.sources=[{id:'demo-source',filename:'Demo product specs.xlsx',version:2,revision:5,active:0,metadata:{fact_count:3,review_count:1,unknown_count:1,image_count:2,warnings:[{location:'Spec!C34',reason:'单元格疑似指令，已隔离；不会执行'},{location:'嵌入图片',reason:'2 张图片未识别；不可视为已完成参数读取'}]}}];
 fx.facts=[{id:'f-ready',model_name:'Break X2 · V2',label:'Display',value:'10.1 inch',original_value:'10 inch',category:'Hardware',location:'Spec!F12',status:'ready'},
 {id:'f-unknown',model_name:'Break X1 · V1',label:'APK',value:'/',original_value:'/',category:'System',location:'Spec!C22',status:'unknown'},
@@ -82,6 +82,11 @@ window.fetch=async(path,options={})=>{
  }
  else if(pathname.endsWith('/staged-uploads'))result={items:fx.staged?.[pathname.split('/')[3]]||[]};
  else if(pathname.endsWith('/composer'))result={uploads:[],tracking:false};
+ else if(method==='PUT'&&/^\/review\/drafts\/draft-(alpha|beta)$/.test(pathname)){
+   const id=pathname.split('draft-').at(-1),previous=draft(id);
+   if(body.revision!==previous.revision){code=409;result={detail:'草稿已修改'}}
+   else {fx.savedDrafts??={};result=fx.savedDrafts[id]={...previous,body:body.body,reply_body:body.body,cc:body.cc||'',bcc:body.bcc||''}}
+ }
  else if(pathname.endsWith('/prepare-send'))result={token:'demo-preview-token',draft:{...draft(pathname.includes('alpha')?'alpha':'beta'),body:body.body}};
  else if(pathname.includes('/send-previews/'))result={};
  else if(pathname.endsWith('/send'))throw Error('The fixture forbids sending');
@@ -124,6 +129,15 @@ window.fetch=async(path,options={})=>{
  return {ok:code<400,status:code,json:async()=>result};
 };
 window.fixtureBoot=()=>{
+ if(new URLSearchParams(location.search).get('scenario')==='late-serial'){
+  const row=fx.profiles.alpha;
+  Object.assign(row.inquiry,{models:['Ikarao Break X1'],resolution_status:'resolved',latest_message_id:'demo-current'});
+  row.erp.status='ready';
+  fx.draftOverrides={alpha:{subject:'Break X1 label',turns:[{
+   id:'demo-current',sender:row.email,body:'Here is the label on my Break X1. Can you check it?',
+   attachments:[{filename:'label.png',mime_type:'image/png'}]
+  }]}};
+ }
  status={mailbox:'support@example.test',send_enabled:true,user:{id:'demo-user',name:'示例客服',username:'demo.staff',role:'admin'}};
  rows=['alpha','beta'].map(id=>({thread_id:id,customer:fx.profiles[id].profile.fields.name,subject:draft(id).subject,has_agent_draft:true}));
  $('mailbox').textContent=status.mailbox;showAccountIdentity(status.user);$('mode-badge').textContent='合成数据 · 无真实邮件';$('mode-badge').classList.remove('hidden');$('auto-status').textContent='自动起草 · 已暂停';

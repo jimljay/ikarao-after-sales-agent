@@ -15,7 +15,7 @@ from urllib.parse import urlsplit, quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.review_archive import ReviewArchive, review_scores, score_message
 from app.review_mail import ReviewConflict
@@ -529,14 +529,30 @@ class Edit(ComposerFields):
     tracking: bool = False
 
 
+class StoredReview(BaseModel):
+    thread_id: str = Field(min_length=1,max_length=128)
+    message_id: str = Field(min_length=1,max_length=128)
+    snapshot_id: str = Field(pattern=r'^[a-f0-9]{32}$')
+
+
 class Prepare(ComposerFields):
     reviewed_preview_id: str | None = Field(default=None,pattern=r'^[a-f0-9]{32}$')
-    revision: str = Field(pattern=r'^[a-f0-9]{64}$')
-    thread_revision: str = Field(pattern=r'^[a-f0-9]{64}$')
+    revision: str | None = Field(default=None,pattern=r'^[a-f0-9]{64}$')
+    thread_revision: str | None = Field(default=None,pattern=r'^[a-f0-9]{64}$')
+    stored_review: StoredReview | None = None
     body: str | None = Field(default=None,min_length=1,max_length=200000)
     body_mode: Literal['full','reply'] = 'reply'
     upload_ids: list[str] | None = Field(default=None,max_length=20)
     tracking: bool = False
+
+    @model_validator(mode='after')
+    def revision_source(self):
+        if self.stored_review:
+            if self.revision or self.thread_revision or self.body is None or self.body_mode!='reply':
+                raise ValueError('工作台存档审核需提交一份回复正文及存档标识。')
+        elif not (self.revision and self.thread_revision):
+            raise ValueError('需提供草稿及来信版本。')
+        return self
 
 
 class Confirm(BaseModel):
@@ -563,8 +579,13 @@ async def status(request: Request):
                 'model_host':urlsplit(s.llm_base_url).hostname,'archive_total':0,
                 'user':request.state.actor,'mailbox_connected':False,
                 'online_chat':online_chat}
+    from app import stored_mail
     connected = False
-    if s.gmail_client_id and s.gmail_client_secret and s.gmail_refresh_token:
+    if stored_mail.enabled() and s.state_backend=='sqlite':
+        from app.mail_sync import store
+        state=await asyncio.to_thread(store().state)
+        connected=bool(state.get('last_success') and not state.get('sync_paused'))
+    elif s.gmail_client_id and s.gmail_client_secret and s.gmail_refresh_token:
         try:
             await gmail('get_profile')
             connected = True
@@ -720,6 +741,14 @@ async def account_audit(offset: int = Query(0, ge=0)):
 @api.get('/drafts')
 async def drafts(page_token: str = Query('', max_length=1024), refresh: bool = False,
                  scope: Literal['agent', 'all'] = 'agent'):
+    from app import mailboxes, stored_mail
+    if stored_mail.enabled() and not refresh:
+        from app.mail_sync import store
+        if page_token and not re.fullmatch(r'[0-9]{1,9}',page_token):
+            raise HTTPException(422,detail='草稿分页已更新，请重新打开。')
+        result=await asyncio.to_thread(stored_mail.draft_page,store(),archive(),int(page_token or 0))
+        await asyncio.to_thread(mailboxes.recheck)
+        return result
     # Old manually prepared Gmail notes/signatures must never masquerade as
     # ready AI replies. Bound page filling so an old draft box stays cheap.
     rows, hidden, token, cached = [], 0, page_token, True
@@ -860,7 +889,14 @@ async def change_workbench_automation(payload: AutoDraftChange, request: Request
 
 
 @api.get('/drafts/{draft_id}')
-async def draft(draft_id: str):
+async def draft(draft_id: str, verify: bool = False):
+    from app import stored_mail
+    if stored_mail.enabled() and not verify:
+        from app.mail_sync import store
+        record = await asyncio.to_thread(stored_mail.draft_snapshot,store(),archive(),draft_id)
+        if record is None:
+            raise HTTPException(404,detail='工作台尚无这份草稿的保存记录，可主动核验。')
+        return record
     value = await gmail('read_review_draft', draft_id)
     return await draft_details(value)
 
@@ -945,7 +981,8 @@ async def edit(draft_id: str, payload: Edit, request: Request):
                                  'parent_message_id':(value.get('turns') or [{}])[-1].get('id'),
                                  'reply_body':with_display_fields(value).get('reply_body',value['body']),'editable_body':True,'body_version':'v2',
                                  'to': value['to'], 'cc': value['cc'], 'bcc': value['bcc'], 'subject': value['subject'],
-                                 'actor': request.state.actor['username'],'actor_id':request.state.actor['id'],**evidence})
+                                 'actor': request.state.actor['username'],'actor_id':request.state.actor['id'],
+                                 'gmail_revision':value.get('revision'),**evidence})
         _read_cache.clear()
         return await draft_details(value)
 
@@ -1077,12 +1114,84 @@ async def send_status(draft_id: str, request: Request):
     return state
 
 
+async def stored_review_base(ref,draft_id):
+    from app import stored_mail
+    from app.mail_sync import store
+    if not stored_mail.enabled():
+        raise send_error('changed')
+    mirror=store()
+    view=await asyncio.to_thread(mirror.get,ref.thread_id,include_state=True)
+    if not view or not view.get('latest_rfc_id') or score_message(view)!=ref.message_id:
+        raise send_error('changed','已收到新来信或原会话不可用，请重新打开。当前编辑已保留。')
+    await require_reply_allowed(view)
+    hint=await asyncio.to_thread(archive().draft_hint,ref.thread_id,ref.message_id,stored_metadata=True)
+    if not hint or hint['draft_id']!=draft_id or hint['snapshot_id']!=ref.snapshot_id:
+        raise send_error('changed','已保存草稿有更新，请重新打开并比较。当前编辑已保留。')
+    return view,hint
+
+
+def stored_envelope(hint, original):
+    from app.customer_history import identity
+    # Generated replies were addressed through this customer route and never
+    # added copies. Some older generated events saved only the reply text.
+    return {'to':identity(original, services().get_settings().support_email), 'cc':'', 'bcc':'',
+            **hint['saved_envelope']}
+
+
+def stored_draft_changed(hint, live, envelope):
+    from email import policy
+    from app.mail_display import DEFAULT_SIGNOFF, without_footer
+    if hint['gmail_revision']:
+        return live['revision']!=hint['gmail_revision']
+    def comparable(body):
+        text=(body or '').replace('\r\n','\n').strip()
+        return without_footer(text,DEFAULT_SIGNOFF).strip() if hint['source']=='generated' else text
+    if comparable(hint['body'])!=comparable(live.get('reply_body',live.get('body',''))):
+        return True
+    def addresses(name, value):
+        header=policy.default.header_factory(name, value)
+        if header.defects or any(not addr.username or not addr.domain for addr in header.addresses):
+            raise ValueError('Invalid saved draft envelope')
+        return [addr.addr_spec.casefold() for addr in header.addresses]
+    for name,value in envelope.items():
+        current=live.get(name,'')
+        if name=='subject':
+            if value!=current:return True
+        else:
+            try:
+                expected=addresses(name,value)
+                if (name=='to' and not expected) or expected!=addresses(name,current):
+                    return True
+            except (ValueError, IndexError):
+                return True
+    return False
+
+
 @api.post('/drafts/{draft_id}/prepare-send')
 async def prepare(draft_id: str, payload: Prepare, request: Request):
     require_send()
     async with writer(),services().draft_create_lock(draft_id,phase='uploads',wait_seconds=0):
+        stored=payload.stored_review
+        if stored:
+            original,hint=await stored_review_base(stored,draft_id)
         bundle = await gmail('read_review_draft_bundle', draft_id)
         previous = bundle['view']
+        if stored:
+            if (previous['id']!=draft_id or previous['thread_id']!=stored.thread_id or previous.get('stale')
+                    or previous.get('parent_rfc_id')!=original['latest_rfc_id']
+                    or score_message(previous)!=stored.message_id):
+                raise send_error('changed','草稿或最新来信已变化，未进入审核。当前编辑已保留。')
+            # Recheck the archive binding after the live read. Do not adopt the
+            # draft from a different reply or silently replace a concurrent edit.
+            await stored_review_base(stored,draft_id)
+            from app.workbench_channels import require_source
+            require_source(previous,request.state.actor)
+            if stored_draft_changed(hint,previous,stored_envelope(hint,original)):
+                from app.feature_routes import draft_composer
+                confirmed=await draft_details(previous)
+                composer=await asyncio.to_thread(draft_composer,draft_id,previous,request.state.actor['id'])
+                return {'status':'draft_changed','draft':confirmed,'composer':composer}
+            payload=payload.model_copy(update={'revision':previous['revision'],'thread_revision':previous['thread_revision']})
         if previous['revision']!=payload.revision or previous['thread_revision']!=payload.thread_revision:
             raise send_error('changed')
         if payload.body is None:
@@ -1100,9 +1209,12 @@ async def prepare(draft_id: str, payload: Prepare, request: Request):
         upload_state=await asyncio.to_thread(feature_store.upload_selection_state,draft_id,actor_id)
         preloaded = bundle if bundle.get('raw_draft') is not None else None
         snapshot = await gmail('prepare_review_snapshot', draft_id, payload.revision,
-                               payload.thread_revision, body, options, preloaded=preloaded)
+                               payload.thread_revision, body, options, preloaded=preloaded,
+                               **({'verify':False} if stored and preloaded else {}))
         view=snapshot['view']=await draft_details(snapshot['view'],explicit_preview=True)
-        from app.mailboxes import version
+        from app.mailboxes import recheck, version
+        if stored:
+            await asyncio.to_thread(recheck)
         view['mailbox_revision']=version()
         if payload.signature_revision is not None:
             view['signature_revision']=payload.signature_revision
@@ -1285,6 +1397,9 @@ async def historic_thread(thread_id: str):
 
 @api.get('/mail')
 async def mail(q: str = Query('', max_length=500), page_token: str = Query('', max_length=1024), refresh: bool = False):
+    from app import stored_mail
+    if stored_mail.enabled() and not refresh:
+        return await mailbox(state='all',q=q,page_token=page_token,scope='archive')
     return await listing('search_review_threads', (q, page_token), refresh)
 
 
@@ -1576,8 +1691,10 @@ async def verify_current_snapshot(thread_id,message_id,opening=False):
 
 
 @api.get('/threads/{thread_id}/verified-draft')
-async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_length=256),opening:bool=False):
-    from app import mailboxes
+async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_length=256),opening:bool=False,*,request:Request=None):
+    from app import mailboxes, stored_mail
+    if opening and stored_mail.enabled():
+        return {'status':'unverified'}
     result=await asyncio.shield(shared_draft_read('verify',(thread_id,message_id,opening),
                                verify_current_snapshot,thread_id,message_id,opening))
     await asyncio.to_thread(mailboxes.recheck)
@@ -1587,6 +1704,11 @@ async def verified_draft(thread_id:str,message_id:str=Query(min_length=1,max_len
         hint=result['hint']
         if hint:await asyncio.to_thread(archive().forget_hint,thread_id,message_id,hint['draft_id'])
         return {'status':'missing'}
+    if stored_mail.enabled() and request is not None:
+        from app.feature_routes import draft_composer
+        composer=await asyncio.to_thread(draft_composer,saved['id'],result['raw'],request.state.actor['id'])
+        await asyncio.to_thread(mailboxes.recheck)
+        return {'status':'ready','draft':saved,'composer':composer}
     return {'status':'ready','draft':saved}
 
 
@@ -1616,6 +1738,8 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
     from app.mail_sync import store as mirror
     from app.quick_reply import first_reply
     from app.customer_profiles import _customer_email
+    from app import stored_mail
+    from_storage = stored_mail.enabled() and not manual_generate
     local=mirror()
     selected_id=getattr(payload,'message_id',None)
     def local_view():
@@ -1625,6 +1749,8 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
     if manual_generate:
         view=await gmail('read_review_thread',thread_id)
     elif from_gmail:
+        if from_storage:
+            raise HTTPException(404,detail='工作台尚未同步这封来信。')
         view=await fill_mirror(local,thread_id,include_state=bool(selected_id))
     def ignored(snapshot):
         return {'status':'no_reply','thread':snapshot,'disposition':snapshot['disposition'],'job_id':None}
@@ -1689,22 +1815,30 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
         raise HTTPException(409,detail='无法核对最新来信，请刷新后再试。')
     first = first_reply(view,payload.reply_language)
     preparing={'status':'preparing','thread':view,'provisional':first,'job_id':None}
+    if from_storage:
+        preparing['stored_only'] = True
     # Bound the lookup so a slow Gmail read cannot hold the composer.
-    hint=await asyncio.to_thread(archive().draft_hint,thread_id,turns[-1]['id'])
+    hint=await asyncio.to_thread(archive().draft_hint,thread_id,turns[-1]['id'],stored_metadata=from_storage)
     if hint and not manual_generate:
         if blocked:=await asyncio.to_thread(current_disposition):
             return blocked
         from app import gmail_quota
-        delay=await asyncio.to_thread(gmail_quota.remaining)
+        delay=0 if from_storage else await asyncio.to_thread(gmail_quota.remaining)
         first.update(hint,**review_quality({'turns':turns, 'body':hint['body']},payload.reply_language))
-        return {'status':'preparing','thread':view,'provisional':first,'job_id':None,
-                'verification_required':True,'verification_retry_after':delay}
+        if from_storage:
+            preparing['stored_review']={'thread_id':thread_id,'message_id':turns[-1]['id'],'snapshot_id':hint['snapshot_id']}
+            first['saved_envelope']=stored_envelope(hint,view)
+            first.pop('gmail_revision',None)
+            first.pop('snapshot_id',None)
+        return {**preparing,'verification_required':True,'verification_retry_after':delay}
     if not manual_generate:
         from app.inbound_drafts import active_job
         running=await asyncio.to_thread(active_job,main.get_operations(),main.get_settings().support_email.lower(),
                                         thread_id,turns[-1]['id'])
         if running and (payload.reply_language=='auto' or payload.reply_language==running['payload']['reply_language']):
             return await asyncio.to_thread(current_disposition) or {**preparing,'job_id':running['id']}
+    if from_storage:
+        return {**preparing,'status':'paused','reason':'waiting_for_saved_draft'}
     lookup=draft_lookup(thread_id,parent,turns[-1]['id'],hint)
     done,_=await asyncio.wait({lookup},timeout=.85)
     from app.away_receipt import receipt
@@ -1830,6 +1964,7 @@ async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=
     from app.mail_sync import store
     from app.reading_routes import decorate
     from app.chinese_reading import enabled as reading_enabled
+    from app import stored_mail
     mirror=store()
     if message_id is not None:
         from app.selected_inbound import select
@@ -1837,15 +1972,27 @@ async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=
         from app.workbench_channels import attributes
         value=await asyncio.to_thread(mirror.get,thread_id,include_state=True,history=True)
         if value is None:
+            if stored_mail.enabled():
+                raise HTTPException(404,detail='工作台尚未同步这封来信。')
             value=await fill_mirror(mirror,thread_id,include_state=True)
+        if stored_mail.enabled():
+            from app.document_reading import ENGINE
+            value={**value,'attachment_readings':await asyncio.to_thread(mirror.message_readings,thread_id,ENGINE)}
         selected=await decorate(mirror,select(with_display_fields(value),mirror.mailbox,thread_id,message_id))
         binding=current.get()
         await asyncio.to_thread(recheck)
         return {**selected,**attributes(selected),'mailbox_id':binding.box['id'] if binding else 'default'}
     value=await asyncio.to_thread(mirror.get,thread_id,history=True,include_state=reading_enabled())
     if not value:
+        if stored_mail.enabled():
+            raise HTTPException(404,detail='工作台尚未同步这封来信。')
         value=await fill_mirror(mirror,thread_id)
     from app.workbench_channels import attributes
+    if stored_mail.enabled():
+        from app import mailboxes
+        from app.document_reading import ENGINE
+        value={**value,'attachment_readings':await asyncio.to_thread(mirror.message_readings,thread_id,ENGINE)}
+        await asyncio.to_thread(mailboxes.recheck)
     decorated=await decorate(mirror,with_display_fields(value))
     return {**decorated,**attributes(value)}
 
@@ -1853,6 +2000,15 @@ async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=
 @api.get('/threads/{thread_id}/customer-history')
 async def customer_history(thread_id: str, page_token: str = Query('',max_length=1024)):
     if len(thread_id)>128:raise HTTPException(422,detail='无效对话。')
+    from app import mailboxes, stored_mail
+    if stored_mail.enabled():
+        from app.customer_history import saved
+        from app.mail_sync import store
+        if page_token and not re.fullmatch(r'[0-9]{1,9}',page_token):
+            raise HTTPException(422,detail='历史分页已更新，请重新展开。')
+        result = await asyncio.to_thread(saved,store(),thread_id,int(page_token or 0))
+        await asyncio.to_thread(mailboxes.recheck)
+        return result
     return await listing('search_customer_threads',(thread_id,page_token),False)
 
 

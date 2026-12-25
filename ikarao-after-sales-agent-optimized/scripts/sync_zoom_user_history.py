@@ -197,7 +197,18 @@ if __name__=='__main__':
         request = json.load(sys.stdin)
         try:
             with httpx.Client(timeout=15,trust_env=False,follow_redirects=False) as client:
-                added = read_once(client, base_operations(), channel_target(), request['access'], request['owner'], time.time())
+                target=channel_target()
+                from app.zoom_personal_media import set_session, session, review_details
+                try:
+                    added=read_once(client,base_operations(),target,request['access'],request['owner'],time.time())
+                except Exception:
+                    set_session(target,'','',0,time.time())
+                    raise
+                now=time.time()
+                set_session(target,request['access'],request.get('scope',''),request.get('expires',0),now)
+                grant=session(target,now) if target else None
+                if grant:
+                    review_details(client,base_operations(),target,grant,now)
             print('802 history additions:', added)
         except httpx.HTTPStatusError as exc:
             sys.exit(77 if exc.response.status_code in (401,403) else 1)

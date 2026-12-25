@@ -50,7 +50,8 @@ class UserHistoryTests(unittest.TestCase):
         with patch('app.main.base_operations',return_value=self.store),patch.object(zoom_phone,'channel_target',return_value=self.target),patch.dict('os.environ',ZOOM_PHONE_REVIEWER_IDS='staff802'),patch('app.zoom_user_history.time.time',return_value=self.now+120):
             records=zoom_phone.channel_status({'id':'staff802','role':'staff'})['records']
             self.assertEqual(len(records),35)
-            self.assertEqual(sum(bool(r.get('audio_ready')) for r in records),3)
+            self.assertEqual(sum(bool(r.get('audio_ready')) for r in records),0)
+            self.assertEqual(sum(r.get('member_key') is not None for r in records),3)
             self.assertEqual(sum(r.get('media_state')=='录音受限' for r in records),10)
             self.assertEqual(sum(r.get('media_state')=='无可用录音' for r in records),22)
             with self.assertRaisesRegex(Exception,'403'):

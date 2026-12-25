@@ -103,8 +103,10 @@ class MailArchive:
               thread_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(mailbox,stage,thread_id));
             CREATE TABLE IF NOT EXISTS mail_raw(mailbox TEXT,id TEXT,value BLOB,PRIMARY KEY(mailbox,id));''')
             db.executescript(mail_disposition.SCHEMA)
-            from app import chinese_reading
+            from app import activation_recovery, chinese_reading, stored_mail
             db.executescript(chinese_reading.SCHEMA)
+            db.executescript(stored_mail.SCHEMA)
+            db.executescript(activation_recovery.SCHEMA)
             db.execute('CREATE TABLE IF NOT EXISTS mail_migrations(mailbox TEXT,name TEXT,PRIMARY KEY(mailbox,name))')
         os.chmod(self.path,0o600)
 
@@ -228,6 +230,8 @@ class MailArchive:
         recent=int(any(int(t.get('received_ms',0))>=CUTOFF_MS for t in turns))
         value={**view,'source':'mail_archive','archived_at':time.time()}
         summary={**summary,'id':view['thread_id'],'thread_id':view['thread_id'],'received_ms':latest}
+        from app import stored_mail
+        text_version = stored_mail.revision(view) if stored_mail.enabled() else None
         from app.mail_priority import projection
         mid=summary.get('latest_customer_message_id') or (turns[-1].get('id') if turns else '')
         if mid:
@@ -279,6 +283,8 @@ class MailArchive:
                 (self.mailbox,view['thread_id'],view.get('subject',''),summary.get('customer',''),
                  summary.get('reply_state','notice'),latest,recent,json.dumps(summary,ensure_ascii=False),
                  zlib.compress(json.dumps(value,ensure_ascii=False).encode()),time.time()))
+            if text_version is not None:
+                stored_mail.enqueue(db,self.mailbox,view['thread_id'],text_version)
             db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,view['thread_id']))
             db.executemany('INSERT OR IGNORE INTO mail_people VALUES (?,?,?)',
                           [(self.mailbox,p.lower(),view['thread_id']) for p in set(people)])
@@ -363,6 +369,9 @@ class MailArchive:
             db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_raw WHERE mailbox=? AND id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_chinese_reading WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
+            db.execute('DELETE FROM mail_history_text WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
+            db.execute('DELETE FROM mail_profile_enrichment WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
+            db.execute('DELETE FROM mail_activation_recovery WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
     def get(self, tid, *, include_state=False, history=False):
         with self.connection() as db:
             row=db.execute('''SELECT snapshot,summary,state,
@@ -378,7 +387,7 @@ class MailArchive:
                          last_reply_message_id=summary.get('last_reply_message_id'),
                          gmail_history_id=summary.get('gmail_history_id'))
         if history:
-            info=history_tiers.present(self.mailbox,value,json.loads(row['summary']),raw_loader=lambda:row['original'])
+            info=history_tiers.present(self.mailbox,value,json.loads(row['summary']),raw_loader=lambda:row['original'],archive=self)
             if info:value['history_view']=info
         if row['state']=='no_reply':
             value.update(reply_state='no_reply',disposition=json.loads(row['summary'])['disposition'])

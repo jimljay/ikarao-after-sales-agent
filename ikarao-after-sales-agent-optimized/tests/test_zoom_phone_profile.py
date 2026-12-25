@@ -1,5 +1,8 @@
 """Offline route regressions for the Zoom-only profile."""
 import os
+import time
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -14,12 +17,24 @@ class PhoneProfile(unittest.TestCase):
     post=test_zoom_phone.ZoomPhoneEvents.post
     rows=test_zoom_phone.ZoomPhoneEvents.rows
 
+    def allow_member_text(self, ids):
+        from app import zoom_personal_media as pm, zoom_user_history as history
+        target=('account','user','target')
+        now=time.time()
+        folder=self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(pm,'GRANT',Path(folder)/'member'))
+        pm.set_session(target,'fixture-member',pm.HISTORY+' '+pm.TEXT,now+600,now)
+        rows=[dict(key='zoom_history_'+rid,recording_id=rid,call_id='call',call_element_id='leg-'+rid,
+                   member_automatic=True, metadata_only=True, caller_number='',result='已接',date_time='fixture') for rid in ids]
+        self.store._atomic(history.key(target),lambda _:(dict(rows=rows,synced_at=now),None))
+
     def test_late_transcript_and_manual_clear(self):
+        self.allow_member_text(['recording'])
         self.client.headers['origin']='http://testserver'
         with patch.dict(os.environ,ZOOM_PHONE_REVIEWER_IDS='staff'), patch.object(review_routes,'users') as users, patch.object(zoom_phone_media,'get_media') as media, patch.object(company_device_lookup,'configuration',return_value=None):
             users.return_value.session.return_value={'id':'staff','role':'staff'}
             self.notification(caller_number='+12025550101',callee_number='+12025550102')
-            key=self.rows()[0]['key']
+            key=next(r['key'] for r in self.rows() if r.get('kind')=='zoom_recording')
             path='/review/phone-sync/'+key+'/recognition/profile'
             r=self.client.get(path).json()
             self.assertEqual(r['status'],'pending')
@@ -39,11 +54,13 @@ class PhoneProfile(unittest.TestCase):
             self.assertEqual(self.client.put(path,json={'fields':{'email':''},'revision':0}).status_code,200)
             self.assertNotIn('email',self.client.get(path).json()['fields'])
             self.assertEqual(self.client.put(path,json={'fields':{'email':'bad@example.org'},'revision':0}).status_code,409)
-            media.assert_called_once()
+            self.assertTrue(media.called)
+            self.assertTrue(all(call.kwargs['member_token']=='fixture-member' for call in media.call_args_list))
             self.notification(owner={'type':'user','id':'target','has_access_permission':False})
             self.assertEqual(self.client.get(path).status_code,404)
 
     def test_open_one_of_sixteen_imports_reads_only_its_transcript(self):
+        self.allow_member_text(['history-'+str(i) for i in range(16)])
         from app import zoom_phone
         self.client.headers['origin']='http://testserver'
         with patch.dict(os.environ,ZOOM_PHONE_REVIEWER_IDS='staff'), patch.object(review_routes,'users') as users, patch.object(zoom_phone_media,'get_media') as media:
@@ -58,8 +75,10 @@ class PhoneProfile(unittest.TestCase):
             self.assertEqual(self.client.get(path+'/transcript').json()['text'],media.return_value['text'])
             self.assertEqual(self.client.get(path+'/recognition/profile').json()['fields']['email'],media.return_value['text'])
             self.assertEqual(self.client.get(path+'/recognition/profile').status_code,200)
-            media.assert_called_once()
-            self.assertEqual(media.call_args.args[0]['key'],calls[-1]['key'])
+            self.assertTrue(media.called)
+            self.assertTrue(all(call.kwargs['member_token']=='fixture-member' for call in media.call_args_list))
+            self.assertEqual({call.args[0]['transcript_file'] for call in media.call_args_list},
+                             {self.store.get(calls[-1]['key'])['recording_id']})
 
     def test_spoken_digits_and_different_devices_stay_unconfirmed(self):
         raws=['SN: B K X one zero two','SN: BKS1a00001 two three','Order number: BKS1a00000123']
@@ -76,7 +95,7 @@ class PhoneProfile(unittest.TestCase):
         with patch.dict(os.environ,ZOOM_PHONE_REVIEWER_IDS='staff'), patch.object(review_routes,'users') as users, patch.object(company_device_lookup,'configuration',return_value=cfg), patch.object(zoom_phone_profile,'box_scope',return_value=['fixture',1]), patch.object(company_device_lookup,'fetch',return_value=company_device_lookup.result('found',first_activated_at='2021-01-01')) as fetch:
             users.return_value.session.return_value={'id':'staff','role':'staff'}
             self.notification()
-            key=self.rows()[0]['key']
+            key=next(r['key'] for r in self.rows() if r.get('kind')=='zoom_recording')
             path='/review/phone-sync/'+key+'/recognition/profile'
             serial='BKS1a00000000123'
             r=self.client.put(path,json={'revision':0,'fields':{'serial_number':serial}})

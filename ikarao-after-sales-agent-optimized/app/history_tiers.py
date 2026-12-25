@@ -126,7 +126,7 @@ def complete_local_source(blob, turns):
         return False
 
 
-def present(mailbox, view, summary, *, requested=False, raw_loader=None):
+def present(mailbox, view, summary, *, requested=False, raw_loader=None, archive=None):
     turns=view.get('turns') or []
     try:
         mode=tier(turns,summary)
@@ -134,6 +134,10 @@ def present(mailbox, view, summary, *, requested=False, raw_loader=None):
         if mode=='full':mode='with_summary'
         if mode in ('summary_first','long_archive') and not complete_local_source(raw_loader() if raw_loader else None,turns):
             mode='with_summary'
+        from app import stored_mail
+        if archive is not None and stored_mail.enabled():
+            saved = stored_mail.lookup(archive,view)
+            return {'mode':mode if saved['status']=='ready' else 'with_summary',**saved}
         return {'mode':mode,'items':excerpts(mailbox,view['thread_id'],turns)}
     except Exception:
         logging.getLogger(__name__).warning('Historical summary unavailable; displaying local original')
@@ -178,7 +182,7 @@ def local_document(archive, tid, version='', requested=False):
                 ON t.mailbox=r.mailbox AND t.id=r.id WHERE t.mailbox=? AND t.id=?''',(archive.mailbox,tid)).fetchone()
     if not row:return None
     view=json.loads(zlib.decompress(row[0]))
-    return {'view':view,'history':present(archive.mailbox,view,json.loads(row[1]),requested=requested,raw_loader=lambda:row[2]),'raw_available':bool(row[2])}
+    return {'view':view,'history':present(archive.mailbox,view,json.loads(row[1]),requested=requested,raw_loader=lambda:row[2],archive=archive),'raw_available':bool(row[2])}
 
 
 def source_bytes(archive, tid, version):
