@@ -57,7 +57,7 @@ python -m unittest discover -s tests -v
 
 - **源码版本**以当前提交的 [版本文件](ikarao-after-sales-agent-optimized/app/version.py) 为准。版本沿革见 [提交历史](https://github.com/jimljay/ikarao-after-sales-agent/commits/main/) 和 [更新日志](ikarao-after-sales-agent-optimized/CHANGELOG.md)。
 - **运行版本**查看目标服务 `/healthz` 返回的 `version`，并通过 `/ready` 检查服务就绪状态。推送源码不会自动部署。[历史部署记录](ikarao-after-sales-agent-optimized/docs/cloud_workbench.md) 仅反映当次发布与验收。
-- **升级已有 ECS 工作台**前，备份私有配置和持久化数据，保留可回滚镜像。使用 [打包脚本](ikarao-after-sales-agent-optimized/scripts/package_release.py) 生成的更新包时，核验 SHA-256 校验清单。按 [升级脚本](ikarao-after-sales-agent-optimized/scripts/upgrade_ecs.py) 的要求在隔离环境验证后再切换。
+- **升级已有 ECS 工作台**前，备份私有配置和持久化数据，保留可回滚镜像。使用 [打包脚本](ikarao-after-sales-agent-optimized/scripts/package_release.py) 生成的更新包时，核验 SHA-256 校验清单。Docker 构建前，在应用目录运行 `python scripts/stage_structured_kb.py`，将已审核知识库索引及检索脚本纳入镜像。按 [升级脚本](ikarao-after-sales-agent-optimized/scripts/upgrade_ecs.py) 的要求在隔离环境验证后再切换。
 
 仅提交源码、配置模板、业务规则和合成样本。请勿上传凭据、账号库、运行数据库、邮件及附件、客户资料、原始产品表或真实审计记录。
 
