@@ -4,11 +4,13 @@ from contextlib import ExitStack
 from dataclasses import replace
 import json
 import os
+from pathlib import Path
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from app import chinese_reading as reading, document_reading, mail_sync, main, review_routes
 from app.mail_archive import MailArchive, CUTOFF_MS
@@ -97,6 +99,21 @@ class ThreadReading(unittest.TestCase):
         self.assertEqual([len(s) for s in self.source(turns,attachment_readings=files).turns[0]['attachments']],
                          [300,300,300])
 
+    def test_fenced_json_and_deadline_within_one_evidence_segment(self):
+        entry = self.source([customer('1','Reply by'),customer('2','Friday before')],
+                            attachment_readings=[dict(message_id='2',status='read',text='noon on'),
+                                                 dict(message_id='2',status='read',text='Monday by Friday')])
+        fence = '```'
+        for language in ('json','JSON',''):
+            raw = f'{fence}{language}\n{json.dumps(summary())}\n{fence}'
+            self.assertEqual(reading.parse_thread_summary(raw, entry),summary())
+        with self.assertRaises(ValueError):
+            reading.parse_thread_summary('comment\n'+raw, entry)
+        for quote in ('Reply by Friday','before noon','on Monday'):
+            with self.subTest(quote=quote):
+                parsed = reading.parse_thread_summary(json.dumps(summary(deadline_quote=quote)),entry)
+                self.assertEqual((parsed['deadline'],parsed['deadline_quote']),('',''))
+
     def test_strict_schema_and_grounded_deadline(self):
         entry = self.source([customer('m','Reply BY\n  FRIDAY\n> by Sunday')])
         parse = lambda **changes: reading.parse_thread_summary(json.dumps(summary(**changes)), entry)
@@ -166,6 +183,33 @@ class Incremental(unittest.TestCase):
             self.assertTrue(reading.finish(archive, job, entry, 'ready', {'summary':summary()}))
             self.assertEqual(reading.lookup_thread(archive, entry)['status'], 'ready')
 
+    def test_replay_read_error_preserves_bound_lease_and_ready_result(self):
+        archive = self.archive
+        seed(archive,[customer('1','Help')])
+        entry = reading.archive_thread_source(archive,'t1')
+        reading.schedule_thread(archive,entry)
+        job = reading.claim(archive)
+        self.assertEqual(job['revision'],entry.revision)
+
+        def snapshot():
+            with archive.connection() as db:
+                return dict(db.execute("SELECT * FROM mail_chinese_reading WHERE thread_id='t1'").fetchone())
+
+        with patch.dict(os.environ, MAIL_CHINESE_READING_ENABLED='true'):
+            before = snapshot()
+            self.assertEqual((before['lease'],before['attempts']),(job['lease'],1))
+            for method in ('get','message_readings'):
+                with patch.object(archive, method, side_effect=OSError) as failed:
+                    archive.update_state(inbound_arrivals=[('t1','1')])
+                    failed.assert_called_once()
+                self.assertEqual(snapshot(),before)
+                self.assertIsNone(reading.claim(archive))
+            self.assertTrue(reading.finish(archive,job,entry,'ready',{'summary':summary()}))
+            ready = snapshot()
+            with patch.object(archive,'message_readings',side_effect=OSError):
+                archive.update_state(inbound_arrivals=[('t1','1')])
+            self.assertEqual(snapshot(),ready)
+
     def test_arrivals_replace_completed_results_and_deduplicate_each_revision(self):
         with patch.dict(os.environ, MAIL_CHINESE_READING_ENABLED='true'):
             def replay(**kwargs):
@@ -233,6 +277,48 @@ class ReadingAPI(unittest.TestCase):
     tearDown = test_workbench.TestWorkbench.tearDown
     origin = 'http://localhost'
 
+    def test_operator_detail_never_exposes_cached_summary(self):
+        with patch.dict(os.environ,MAIL_CHINESE_READING_ENABLED='true'):
+            archive = mail_sync.store()
+            seed(archive,[customer('m1','Help')])
+            entry = reading.archive_thread_source(archive,'t1')
+            reading.schedule_thread(archive,entry)
+            self.assertTrue(reading.finish(archive,reading.claim(archive),entry,'ready',{'summary':summary()}))
+            self.assertEqual(reading.lookup_thread(archive,entry)['status'],'ready')
+            with patch.object(reading,'lookup_thread',wraps=reading.lookup_thread) as lookup:
+                for suffix in ('','?message_id=m1'):
+                    result = self.client.get('/review/threads/t1'+suffix,headers=test_api.HEADERS)
+                    self.assertEqual(result.status_code,200)
+                    self.assertEqual(result.json()['thread_reading'],{'eligible':False})
+                lookup.assert_not_called()
+
+    def test_get_summary_does_not_create_or_migrate_mirror(self):
+        users = review_routes.users()
+        users.setup(users.grant_setup(),'reader','Reader','testing')
+        client = TestClient(main.app,base_url=self.origin,headers={'origin':self.origin})
+        self.assertEqual(client.post('/review/connect',json={'username':'reader','password':'testing'}).status_code,200)
+        uri = '/review/threads/t1/thread-summary'
+        path = Path(self.tmp.name)/'absent.db'
+        with patch.dict(os.environ,MAIL_CHINESE_READING_ENABLED='true',MAIL_ARCHIVE_DB_PATH=str(path)):
+            self.assertEqual(client.get(uri).status_code,404)
+            self.assertFalse(path.exists())
+            archive = mail_sync.store()
+            seed(archive,[customer('m1','Help')])
+            with patch.object(MailArchive,'_migrate_notices',side_effect=AssertionError('writable mirror')):
+                self.assertEqual(client.get(uri).json()['status'],'missing')
+
+    def test_stopped_legacy_backfill_is_missing_but_explicit_job_can_run(self):
+        archive = mail_sync.store()
+        seed(archive,[customer('m1','Help')])
+        entry = reading.source(archive.get('t1'),archive.mailbox,'t1','m1')
+        with archive.connection() as db:
+            db.execute("""INSERT INTO mail_chinese_reading(mailbox,thread_id,message_id,mode,revision,priority)
+                          VALUES (?,'t1','m1','summary',?,-2)""",(archive.mailbox,entry.revision))
+        self.assertEqual(reading.lookup(archive,entry,'summary'),{'status':'missing'})
+        self.assertIsNone(reading.claim(archive))
+        self.assertEqual(reading.schedule(archive,entry,'summary'),{'status':'pending'})
+        self.assertEqual(reading.claim(archive)['priority'],1)
+
     def test_authenticated_history_on_demand_and_cached_decoration(self):
         uri = '/review/threads/t1/thread-summary'
         with patch.dict(os.environ, MAIL_STORED_TEXT_ENABLED='true', MAIL_CHINESE_READING_ENABLED='true'):
@@ -275,6 +361,13 @@ class ReadingAPI(unittest.TestCase):
             self.assertEqual(cached['source_revision'],result['source_revision'])
             self.assertEqual(cached['summary'],summary())
             self.assertFalse(asyncio.run(reading.process(archive,self.settings,provider)))
+            for suffix in ('','?message_id=first'):
+                with patch.object(reading,'lookup_thread',wraps=reading.lookup_thread) as lookup:
+                    def revoked():
+                        if lookup.called:
+                            raise HTTPException(403,'revoked')
+                    with patch('app.mailboxes.recheck',side_effect=revoked):
+                        self.assertEqual(client.get('/review/threads/t1'+suffix).status_code,403)
             with patch.object(reading,'lookup_thread',side_effect=ValueError):
                 detail=client.get('/review/threads/t1').json()
                 self.assertEqual(detail['turns'][0]['body'],turns[0]['body'])

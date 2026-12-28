@@ -1,10 +1,11 @@
 """Authenticated customer-message reading over the Gmail mirror."""
+import os
 from typing import Annotated, Literal
 
 import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 
-from app import chinese_reading as reading, mail_sync, mailboxes, stored_mail
+from app import chinese_reading as reading, history_tiers, mail_sync, mailboxes, stored_mail
 from app.review_routes import access, services
 
 router = APIRouter(prefix='/review', dependencies=[Depends(access)])
@@ -51,7 +52,12 @@ def thread_metadata(entry):
 async def thread_summary(request: Request, thread_id: Id):
     if request.state.actor['id'] == 'operator':
         raise HTTPException(403, '请以有权查看此邮箱的工作台账号登录。')
-    archive = await asyncio.to_thread(mail_sync.store)
+    if request.method == 'GET':
+        archive = history_tiers.local_archive()
+        if not await asyncio.to_thread(os.path.isfile, archive.path):
+            raise HTTPException(404, '当前邮箱没有可摘要的客户来信。')
+    else:
+        archive = await asyncio.to_thread(mail_sync.store)
     entry = await asyncio.to_thread(reading.archive_thread_source, archive, thread_id)
     if not entry:
         raise HTTPException(404, '当前邮箱没有可摘要的客户来信。')
@@ -70,7 +76,9 @@ async def thread_summary(request: Request, thread_id: Id):
             'mode':reading.THREAD_MODE, **thread_metadata(entry), **status}
 
 
-async def decorate(archive, view):
+async def decorate(archive, view, *, actor=None):
+    if (actor.get('id') if isinstance(actor, dict) else actor) == 'operator':
+        return {**view, 'thread_reading':{'eligible':False}}
     if not reading.enabled():
         return view
     thread = view.get('thread_id')

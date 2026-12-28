@@ -57,7 +57,7 @@ async function checkThreadSummary(){
       get textContent(){return this.text+this.children.map(child=>child.textContent).join('')},
       set textContent(value){this.text=value;this.children=[]},
       get childElementCount(){return this.children.length},
-      append(...children){this.children.push(...children)},
+      querySelectorAll(){return []},append(...children){this.children.push(...children)},
       replaceChildren(...children){this.children=children;this.text=''},
       setAttribute(key,value){attrs.set(key,value)},getAttribute(key){return attrs.get(key)},
       querySelector(tag){return this.children.find(c=>c.tag===tag)||this.children.map(c=>c.querySelector(tag)).find(Boolean)},
@@ -78,8 +78,11 @@ async function checkThreadSummary(){
     summary:{status_summary:attack,timeline:[{role:'customer',date:'12/27',summary:'无法开机'},
       {role:'support',date:'12/28',summary:'要求提供 SN'}],collected:['SN 123'],
       commitments:['核验后答复'],missing_items:['视频'],open_questions:['如何退回'],deadline:'12/31'}};
-  function paint(info,thread='test'){
-    context.fixture={thread_id:thread,mailbox_id:'box',subject:'Question',thread_reading:info,
+  panel.childNodes=[];
+  panel.append=(...items)=>panel.history.push(...items);
+  function paint(info,thread='test',history_view){
+    panel.history=[];
+    context.fixture={thread_id:thread,mailbox_id:run('inbox.id'),subject:'Question',thread_reading:info,history_view,
       turns:[{id:'m1',body:'Help'},{id:'m2',is_support:true,body:'Checking'},{id:'m3',body:'Still broken'}]};
     run('selected=fixture;showThread(fixture)');
     assert.doesNotMatch(panel.innerHTML,/cn-entry|cn-panel|本封摘要|全文翻译/);
@@ -87,6 +90,17 @@ async function checkThreadSummary(){
   const action=()=>panel.card.querySelector('button');
   const text=()=>panel.card.textContent;
   assert.doesNotMatch(script,/cn-entry|cn-panel|chinese-reading\?mode=/);
+  const fallback={mode:'with_summary',items:[{date:'12/26',quotes:[{kind:'原文',text:'earlier'}],attachments:[]}]};
+  for(const status of ['missing','pending','failed','unavailable']){
+    paint({eligible:true,source_revision:status,status},'test',fallback);
+    assert.ok(panel.history[0].textContent.includes('earlier'),status);
+  }
+  panel.parentElement.scrollTop=41;
+  paint({...ready,source_revision:'scrolled'},'test',fallback);
+  assert.equal(panel.history.length,0);
+  assert.equal(text(),'全线程摘要已就绪 · 点击展开');
+  action().onclick();assert.ok(text().includes('当前进度'));
+  panel.parentElement.scrollTop=40;
   paint(ready);
   assert.equal(requests.length,0);
   assert.equal(panel.card.className,'thread-summary-card');
@@ -141,6 +155,18 @@ async function checkThreadSummary(){
   assert.equal(late.options.signal.aborted,true);
   late.resolve(response(ready));await old;
   assert.equal(action().textContent,'生成摘要');
+  paint(missing);
+  const wrongBox=action().onclick(),wrong=requests.shift();
+  wrong.resolve(response({...ready,mailbox_id:'second'}));await wrongBox;
+  assert.match(text(),/原文已变化/);assert.ok(!text().includes(attack));
+  paint({...missing,status:'pending',source_revision:'switch'});
+  const switching=action().onclick(),previous=requests.shift();
+  run("inbox={...inbox,id:'second',email:'second@example.test'};mailboxDirectory.mailboxes.push(inbox);++inboxEpoch");
+  paint({...missing,source_revision:'switch'});
+  assert.equal(previous.options.signal.aborted,true);
+  previous.resolve(response({...ready,source_revision:'switch'}));await switching;
+  assert.equal(action().textContent,'生成摘要');
+  assert.ok(!text().includes(attack));
   const leaving=action().onclick(),away=requests.shift();
   run('clearPhoneContent=()=>{};stopIgMedia=()=>{};cleanToLeave=async()=>true;busy=false');
   await run("changeTab('online-chat')");

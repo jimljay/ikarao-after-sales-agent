@@ -84,6 +84,7 @@ class ThreadSource:
     support_turns: int
     truncated: bool
     revision: str
+    grounding_segments: tuple[str, ...]
     message = THREAD_MESSAGE_ID
 
 
@@ -155,8 +156,9 @@ def thread_source(view, mailbox, thread_id):
         latest.append(item)
         remaining -= 1 + len(content(item))
     selected = [first, *reversed(latest)]
-    return ThreadSource(thread_id, selected, '\n'.join(map(content, selected)), len(turns),
-                        customers, len(turns) - customers, selected != turns, revision)
+    segments = tuple(part for t in selected for part in (t['body'], *t['attachments']))
+    return ThreadSource(thread_id, selected, '\n'.join(segments), len(turns),
+                        customers, len(turns) - customers, selected != turns, revision, segments)
 
 
 def archive_thread_source(archive, thread, view=None):
@@ -174,10 +176,12 @@ def row_key(archive, entry, mode):
 
 def lookup(archive, entry, mode):
     with archive.connection() as db:
-        row = db.execute('''SELECT revision,status,result FROM mail_chinese_reading
+        row = db.execute('''SELECT revision,status,result,priority FROM mail_chinese_reading
                          WHERE mailbox=? AND thread_id=? AND message_id=? AND mode=?''',
                          row_key(archive, entry, mode)).fetchone()
     if not row or row['revision'] not in ('', entry.revision) or (row['status'] == 'ready' and not row['revision']):
+        return {'status': 'missing'}
+    if mode == 'summary' and row['priority'] == -2 and row['status'] == 'pending':
         return {'status': 'missing'}
     if row['status'] == 'ready':
         return {'status': 'ready', **json.loads(row['result'])}
@@ -224,7 +228,7 @@ def arrival_jobs(archive, arrivals):
                     # Optional evidence must not prevent publishing the Gmail cursor.
                     from app.stability import alert
                     alert('chinese_reading_cache_failed')
-            yield (*key, entry.revision if entry else '')
+            yield (*key, entry.revision if entry else None)
 
 
 def _bind_revision(archive, job, entry):
@@ -301,11 +305,15 @@ facts（本封必要事实的中文字符串数组）、deadline（用简体中�
 保留段落、否定、时间、数字和原始标识，不摘要、不回答、不附注。不得输出 JSON 之外的内容。"""
 
 
-def parse(raw, mode, body):
+def _reading_json(raw):
     text = raw.strip()
     if fenced := re.fullmatch(r'```(?:json)?[ \t]*\n(.*)\n```', text, re.I | re.S):
         text = fenced[1]
-    value = json.loads(text)
+    return json.loads(text)
+
+
+def parse(raw, mode, body):
+    value = _reading_json(raw)
     if not isinstance(value, dict):
         raise ValueError('invalid reading')
     if mode == 'translation':
@@ -343,7 +351,7 @@ deadline（原文明示的截止期，保留相对日期，不推算，最多100
 
 
 def parse_thread_summary(raw, source):
-    data = json.loads(raw)
+    data = _reading_json(raw)
     limits = {'collected':(8, 100), 'commitments':(5, 120),
               'missing_items':(6, 100), 'open_questions':(5, 120)}
     if not isinstance(data, dict) or set(data) != {'status_summary', 'timeline', 'deadline', 'deadline_quote', *limits}:
@@ -373,7 +381,8 @@ def parse_thread_summary(raw, source):
     quote = string(data['deadline_quote'], 160)
     def normalize(text):
         return ' '.join(text.casefold().split())
-    if not deadline or not quote or normalize(quote) not in normalize(source.text_for_grounding):
+    needle = normalize(quote)
+    if not deadline or not needle or not any(needle in normalize(part) for part in source.grounding_segments):
         deadline = quote = ''
     data.update(deadline=deadline, deadline_quote=quote)
     return data

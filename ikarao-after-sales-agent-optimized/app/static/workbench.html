@@ -1279,7 +1279,7 @@ function paintThreadMessages(view){
   const message=t=>`<article class="message"><div class="sender"><span class="avatar ${t.is_support||t.role==='support'?'warm':''}">${t.is_support||t.role==='support'?'IK':notice?'通':'客'}</span><div><div class="name">${esc(t.sender||t.from||(t.role==='support'?'Ikarao Team':notice?'系统通知':'客户'))}</div><div class="email-sub">${esc(t.date||'')}</div></div></div><div class="email-body">${esc(t.display_body??t.body??'（此邮件无文本正文）')}</div>${t.quoted_body?`<details class="mail-quote"><summary>查看这封邮件引用的历史内容</summary><pre>${esc(t.quoted_body)}</pre></details>`:''}${t.attachments?.length?`<div class="mail-files">${t.attachments.map((a,i)=>`<span class="inbound-file"><button class="button attachment" data-message="${esc(t.id)}" data-file="${i}" data-mime="${esc(a.mime_type||a.mime||a.mimeType||'')}" title="预览附件；可在预览中下载原文件">${esc(a.filename)}</button><span class="inbound-reading" role="status">尚无读取结果</span><span class="preview-feedback" role="status"></span></span>`).join('')}</div>`:''}${t.truncated?'<p class="muted">正文较长，请在 Gmail 核查完整内容。</p>':''}</article>`;
   const historyLabel=current===turns.at(-1)||(current?.id&&current.id===turns.at(-1)?.id)?'之前的对话':'其他往来';
   panel.innerHTML=current?message(current)+(history.length?'<details class="history-messages"><summary>'+historyLabel+' · '+history.length+' 封</summary>'+history.map(message).join('')+'</details>':''):'<div class="empty-state">暂时没有对话正文</div>';
-  const tier=detail.thread_reading?.eligible?null:detail.history_view;
+  const tier=detail.thread_reading?.status==='ready'?null:detail.history_view;
   if(tier?.items?.length){
     const summary=document.createElement('details'),heading=document.createElement('summary');
     heading.textContent=tier.mode==='long_archive'?'长期归档 · 往来摘要':'往来摘要';
@@ -3475,8 +3475,7 @@ function bindThreadSummary(panel,detail,box){
     }finally{clearTimeout(timeout)}
   }
   panel.prepend(card);
-  render();
-  if(info.status==='pending')poll();
+  state.accept(info);
 }
 
 /*__ONLINE_CHAT__*/

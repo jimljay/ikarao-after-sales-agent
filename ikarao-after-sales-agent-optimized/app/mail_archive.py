@@ -222,9 +222,10 @@ class MailArchive:
             db.executemany("""INSERT INTO mail_chinese_reading (mailbox,thread_id,message_id,mode)
                             VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET status='pending',attempts=0,
                             due=0,lease='',priority=0,revision='',result=''
-                            WHERE status NOT IN ('ready','pending')
-                               OR (revision<>'' AND revision<>?)
-                               OR (lease='' AND (revision='' OR (status='pending' AND priority<0)))""", summaries)
+                            WHERE (lease='' AND status NOT IN ('ready','pending'))
+                               OR (NULLIF(?5,'') IS NOT NULL AND (
+                                   (revision<>'' AND revision<>?5)
+                                   OR (lease='' AND status='pending' AND priority<0)))""", summaries)
             state.update(values,updated_at=time.time())
             db.execute('INSERT OR REPLACE INTO mail_sync VALUES (?,?)',(self.mailbox,json.dumps(state)))
         return state

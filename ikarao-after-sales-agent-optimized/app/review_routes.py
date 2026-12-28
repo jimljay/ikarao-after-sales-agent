@@ -2056,15 +2056,14 @@ async def history_text_source(thread:str=Query(min_length=1,max_length=128),vers
 
 
 @api.get('/threads/{thread_id}')
-async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=1,max_length=128)]=None):
+async def thread(request: Request, thread_id: str, message_id:Annotated[str|None,Query(min_length=1,max_length=128)]=None):
     from app.mail_sync import store
     from app.reading_routes import decorate
     from app.chinese_reading import enabled as reading_enabled
-    from app import stored_mail
+    from app import mailboxes, stored_mail
     mirror=store()
     if message_id is not None:
         from app.selected_inbound import select
-        from app.mailboxes import current, recheck
         from app.workbench_channels import attributes
         value=await asyncio.to_thread(mirror.get,thread_id,include_state=True,history=True)
         if value is None:
@@ -2074,9 +2073,10 @@ async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=
         if stored_mail.enabled():
             from app.document_reading import ENGINE
             value={**value,'attachment_readings':await asyncio.to_thread(mirror.message_readings,thread_id,ENGINE)}
-        selected=await decorate(mirror,select(with_display_fields(value),mirror.mailbox,thread_id,message_id))
-        binding=current.get()
-        await asyncio.to_thread(recheck)
+        selected=await decorate(mirror,select(with_display_fields(value),mirror.mailbox,thread_id,message_id),
+                                actor=request.state.actor)
+        binding=mailboxes.current.get()
+        await asyncio.to_thread(mailboxes.recheck)
         return {**selected,**attributes(selected),'mailbox_id':binding.box['id'] if binding else 'default'}
     value=await asyncio.to_thread(mirror.get,thread_id,history=True,include_state=reading_enabled())
     if not value:
@@ -2085,11 +2085,10 @@ async def thread(thread_id: str, message_id:Annotated[str|None,Query(min_length=
         value=await fill_mirror(mirror,thread_id)
     from app.workbench_channels import attributes
     if stored_mail.enabled():
-        from app import mailboxes
         from app.document_reading import ENGINE
         value={**value,'attachment_readings':await asyncio.to_thread(mirror.message_readings,thread_id,ENGINE)}
-        await asyncio.to_thread(mailboxes.recheck)
-    decorated=await decorate(mirror,with_display_fields(value))
+    decorated=await decorate(mirror,with_display_fields(value),actor=request.state.actor)
+    await asyncio.to_thread(mailboxes.recheck)
     return {**decorated,**attributes(value)}
 
 
