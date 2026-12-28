@@ -119,11 +119,8 @@ def prepare(archive, thread_id, *, queue_chinese=True):
     # Persist extracted excerpts for the same displayed text used by the history UI.
     turns = with_display_fields(view).get('turns',[])
     items = history_tiers.excerpts(archive.mailbox,thread_id,turns)
-    sources = []
-    if queue_chinese and view.get('reply_state') != 'notice':
-        sources = [entry for turn in view.get('turns',())
-                   if (entry := chinese_reading.turn_source(turn,archive.mailbox,thread_id))
-                   and entry.text and len(entry.text) <= chinese_reading.MAX_BODY]
+    entry = (chinese_reading.archive_thread_source(archive, thread_id, view)
+             if queue_chinese and view.get('reply_state') == 'pending' else None)
     with archive.connection() as db:
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT snapshot,state,latest_ms FROM mail_threads WHERE mailbox=? AND id=?',
@@ -140,15 +137,14 @@ def prepare(archive, thread_id, *, queue_chinese=True):
                           ON CONFLICT DO UPDATE SET revision=excluded.revision,due=0,attempt=0
                           WHERE mail_profile_enrichment.revision<>excluded.revision""",
                        (archive.mailbox,thread_id,version))
-        for entry in sources:
+        if entry and row[1] == 'pending':
             db.execute("""INSERT INTO mail_chinese_reading(mailbox,thread_id,message_id,mode,revision,priority)
-                          VALUES (?,?,?,'summary',?,?)
+                          VALUES (?,?,?,?,?,-1)
                           ON CONFLICT DO UPDATE SET revision=excluded.revision,status='pending',attempts=0,
                               due=0,lease='',result='',priority=excluded.priority
                           WHERE mail_chinese_reading.revision<>''
                             AND mail_chinese_reading.revision<>excluded.revision""",
-                       (archive.mailbox,thread_id,entry.message,entry.revision,
-                        -1 if view.get('reply_state') == 'pending' else -2))
+                       (archive.mailbox,thread_id,entry.message,chinese_reading.THREAD_MODE,entry.revision))
     return True
 
 

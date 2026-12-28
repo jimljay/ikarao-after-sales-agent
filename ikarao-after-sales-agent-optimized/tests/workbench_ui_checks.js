@@ -10,7 +10,7 @@ function element(id) {
   if (!elements.has(id)) {
     const classes = new Set(), attributes = new Map();
     elements.set(id, {id, value:'', innerHTML:'', textContent:'', disabled:false, checked:false, open:false,
-      selectedOptions:[{textContent:'跟随客户语言'}], style:{setProperty(){}}, dataset:{}, listeners:{}, addEventListener(event,fn){this.listeners[event]=fn}, appendChild(){},
+      selectedOptions:[{textContent:'跟随客户语言'}], style:{setProperty(){}}, dataset:{}, listeners:{}, addEventListener(event,fn){this.listeners[event]=fn}, appendChild(){}, remove(){},
       setAttribute(k,v){attributes.set(k,String(v))},getAttribute(k){return attributes.get(k)??null},removeAttribute(k){attributes.delete(k)},
       classList:{add(...c){c.forEach(v=>classes.add(v))},remove(...c){c.forEach(v=>classes.delete(v))},
         toggle(c,on){const value=on??!classes.has(c);if(value)classes.add(c);else classes.delete(c)},contains(c){return classes.has(c)}},
@@ -48,6 +48,107 @@ const context = vm.createContext({
 });
 vm.runInContext(script, context);
 function run(code){return vm.runInContext(code,context)}
+async function checkThreadSummary(){
+  // The card gets fresh DOM nodes. Fail the test on any HTML sink in its subtree.
+  function node(tag){
+    const attrs=new Map();
+    return {tag,children:[],className:'',text:'',
+      set innerHTML(value){if(tag!=='details')assert.fail('HTML sink in summary');this.markup=value},
+      get textContent(){return this.text+this.children.map(child=>child.textContent).join('')},
+      set textContent(value){this.text=value;this.children=[]},
+      get childElementCount(){return this.children.length},
+      append(...children){this.children.push(...children)},
+      replaceChildren(...children){this.children=children;this.text=''},
+      setAttribute(key,value){attrs.set(key,value)},getAttribute(key){return attrs.get(key)},
+      querySelector(tag){return this.children.find(c=>c.tag===tag)||this.children.map(c=>c.querySelector(tag)).find(Boolean)},
+      remove(){if(panel.card===this)panel.card=null},focus(){}};
+  }
+  const panel=element('thread-messages'),requests=[],timers=new Map();
+  panel.parentElement={scrollTop:0};
+  panel.prepend=card=>{assert.match(panel.innerHTML,/^<article class="message">/);panel.card=card};
+  context.document.createElement=node;
+  context.fetch=(url,options)=>new Promise(resolve=>requests.push({url,options,resolve}));
+  context.setTimeout=(fn,ms)=>{timers.set(fn,ms);return fn};
+  context.clearTimeout=fn=>timers.delete(fn);
+  run(`status.user={id:'reader'};inbox={id:'box',email:'support@example.test',revision:2,enabled:true,available:true};
+       mailboxDirectory={mailboxes:[inbox]};pendingOriginal=null;tab='drafts';`);
+  const attack='<img src=x onerror=alert(1)>';
+  const ready={eligible:true,source_revision:'rev1',turn_count:3,customer_turns:2,support_turns:1,
+    status:'ready',truncated:true,mailbox_id:'box',thread_id:'test',mode:'thread_summary',
+    summary:{status_summary:attack,timeline:[{role:'customer',date:'12/27',summary:'无法开机'},
+      {role:'support',date:'12/28',summary:'要求提供 SN'}],collected:['SN 123'],
+      commitments:['核验后答复'],missing_items:['视频'],open_questions:['如何退回'],deadline:'12/31'}};
+  function paint(info,thread='test'){
+    context.fixture={thread_id:thread,mailbox_id:'box',subject:'Question',thread_reading:info,
+      turns:[{id:'m1',body:'Help'},{id:'m2',is_support:true,body:'Checking'},{id:'m3',body:'Still broken'}]};
+    run('selected=fixture;showThread(fixture)');
+    assert.doesNotMatch(panel.innerHTML,/cn-entry|cn-panel|本封摘要|全文翻译/);
+  }
+  const action=()=>panel.card.querySelector('button');
+  const text=()=>panel.card.textContent;
+  assert.doesNotMatch(script,/cn-entry|cn-panel|chinese-reading\?mode=/);
+  paint(ready);
+  assert.equal(requests.length,0);
+  assert.equal(panel.card.className,'thread-summary-card');
+  assert.equal(panel.card.querySelector('ol').getAttribute('aria-label'),'沟通时间线');
+  for(const expected of ['全线程摘要','已沟通 3 封（客 2 · 服 1）','部分覆盖','截止期：12/31',
+      '当前进度',attack,'12/27 客户','12/28 客服','已收集 / 客服已承诺','待补充 / 本轮必答',
+      '✓ SN 123','✓ 客服承诺：核验后答复','! 视频','? 如何退回','⏰ 12/31'])assert.ok(text().includes(expected),expected);
+  assert.equal(panel.card.querySelector('img'),undefined);
+  action().onclick();paint(ready);
+  assert.equal(action().getAttribute('aria-expanded'),'false');
+  assert.ok(!text().includes('当前进度'));
+  action().onclick();
+  assert.equal(action().getAttribute('aria-expanded'),'true');
+  assert.ok(text().includes('当前进度'));
+  paint({...ready,source_revision:'single',turn_count:1,truncated:false,
+    summary:{...ready.summary,commitments:[],collected:[],missing_items:[],open_questions:[],deadline:''}});
+  assert.match(text(),/来信摘要/);assert.doesNotMatch(text(),/已沟通|已收集|待补充|截止期/);
+  const missing={eligible:true,source_revision:'rev1',status:'missing'};
+  paint(missing);
+  assert.equal(requests.length,0);
+  assert.equal(action().textContent,'生成摘要');
+  const first=action().onclick();
+  action().onclick();
+  assert.equal(requests.length,1);
+  const post=requests.shift();
+  assert.equal(post.url,'/review/threads/test/thread-summary');
+  assert.equal(post.options.method,'POST');
+  assert.equal(post.options.headers['X-Workbench-Actor'],'reader');
+  assert.equal(post.options.headers['X-Mailbox-Id'],'box');
+  assert.equal(post.options.headers['X-Mailbox-Revision'],'2');
+  assert.ok(panel.innerHTML.includes('Still broken'));
+  post.resolve(response({...ready,status:'pending'}));await first;
+  assert.match(text(),/全线程摘要准备中…查看进度/);
+  assert.equal(timers.size,1);
+  const poll=[...timers.keys()][0](),get=requests.shift();
+  assert.equal(get.options.method,'GET');
+  panel.parentElement.scrollTop=41;
+  get.resolve(response(ready));await poll;
+  assert.equal(text(),'全线程摘要已就绪 · 点击展开');
+  assert.equal(panel.parentElement.scrollTop,41);
+  action().onclick();assert.ok(text().includes('当前进度'));
+  panel.parentElement.scrollTop=0;
+  paint({...missing,status:'failed',source_revision:'retry'});
+  assert.equal(action().textContent,'重试');
+  const retry=action().onclick(),stale=requests.shift();
+  assert.equal(stale.options.method,'POST');
+  stale.resolve(response(ready));await retry;
+  assert.match(text(),/原文已变化/);
+  paint({...missing,status:'pending'});
+  const old=action().onclick(),late=requests.shift();
+  paint(missing,'other');
+  assert.equal(late.options.signal.aborted,true);
+  late.resolve(response(ready));await old;
+  assert.equal(action().textContent,'生成摘要');
+  const leaving=action().onclick(),away=requests.shift();
+  run('clearPhoneContent=()=>{};stopIgMedia=()=>{};cleanToLeave=async()=>true;busy=false');
+  await run("changeTab('online-chat')");
+  assert.equal(away.options.signal.aborted,true);
+  away.resolve(response(ready));await leaving;
+  assert.equal(panel.card,null);
+  assert.equal(timers.size,0);
+}
 const hidden=id=>element(id).classList.contains('hidden');
 const clockTime=/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
 function checkButton(id,loading,label){
@@ -523,6 +624,8 @@ assert.equal(element('final-send').disabled, false);
   await element('learning-form').onsubmit({preventDefault(){}});
   assert.equal(caseWrites,2);
   assert.equal(run('learningEditing.active'),false);
+  await checkThreadSummary();
   await checkUnifiedRecovery();
+  console.log('Thread summary checks passed: cached card, safe text, toggle, scoped POST, polling, scroll guard, stale responses and cancellation.');
   console.log('Workbench UI checks passed: escaped mail, folded quotes, manual save, discard on switch, automatic selected-thread preparation, send consent, unified sync recovery.');
 })().catch(error=>{console.error(error);process.exitCode=1});

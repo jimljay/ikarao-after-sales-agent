@@ -40,23 +40,63 @@ async def chinese_reading(request: Request, thread_id: Id, message_id: Id,
             'precomputed_only':mode=='summary' and stored_mail.enabled(), **status}
 
 
+def thread_metadata(entry):
+    return dict(source_revision=entry.revision, turn_count=entry.turn_count,
+                customer_turns=entry.customer_turns, support_turns=entry.support_turns,
+                truncated=entry.truncated)
+
+
+@router.get('/threads/{thread_id}/thread-summary')
+@router.post('/threads/{thread_id}/thread-summary')
+async def thread_summary(request: Request, thread_id: Id):
+    if request.state.actor['id'] == 'operator':
+        raise HTTPException(403, '请以有权查看此邮箱的工作台账号登录。')
+    archive = await asyncio.to_thread(mail_sync.store)
+    entry = await asyncio.to_thread(reading.archive_thread_source, archive, thread_id)
+    if not entry:
+        raise HTTPException(404, '当前邮箱没有可摘要的客户来信。')
+    binding = mailboxes.current.get()
+    status = {'status':'unavailable'}
+    if reading.enabled():
+        if request.method == 'POST' and reading.configured(services().get_settings()):
+            await asyncio.to_thread(mailboxes.recheck)
+            status = await asyncio.to_thread(reading.schedule_thread, archive, entry)
+        else:
+            status = await asyncio.to_thread(reading.lookup_thread, archive, entry)
+            if request.method == 'POST' and status['status'] != 'ready':
+                status = {'status':'unavailable'}
+    await asyncio.to_thread(mailboxes.recheck)
+    return {'mailbox_id':binding.box['id'] if binding else 'default', 'thread_id':thread_id,
+            'mode':reading.THREAD_MODE, **thread_metadata(entry), **status}
+
+
 async def decorate(archive, view):
-    if not reading.enabled() or not view.get('turns'):
+    if not reading.enabled():
         return view
     thread = view.get('thread_id')
-    if not thread:
-        return view
-    entries = {} if view.get('reply_state') == 'notice' else {
-        entry.message: entry for turn in view['turns']
-        if (entry := reading.turn_source(turn, archive.mailbox, thread))
-    }
+    result = {**view, 'thread_reading':{'eligible':False}}
+    if not thread or not view.get('turns'):
+        return result
     try:
-        labels = await asyncio.to_thread(reading.labels, archive, thread, entries)
+        entry = await asyncio.to_thread(reading.archive_thread_source, archive, thread, view)
+        if entry:
+            info = {'eligible':True, **thread_metadata(entry), 'status':'failed'}
+            result['thread_reading'] = info
+            info.update(await asyncio.to_thread(reading.lookup_thread, archive, entry))
+        return await asyncio.to_thread(_legacy_labels, archive, result, thread)
     except Exception:
         # Optional assistance must not take down the original message view.
         from app.stability import alert
         alert('chinese_reading_cache_failed')
-        return view
+        return result
+
+
+def _legacy_labels(archive, view, thread):
+    entries = {} if view.get('reply_state') == 'notice' else {
+        entry.message: entry for turn in view['turns']
+        if (entry := reading.turn_source(turn, archive.mailbox, thread))
+    }
+    labels = reading.labels(archive, thread, entries)
     def put(turn):
         entry = entries.get(turn.get('id'))
         if not entry:

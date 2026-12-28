@@ -335,26 +335,36 @@ class StoredMail(unittest.TestCase):
                 self.assertEqual(blocked.status_code,409,blocked.text)
                 gmail.assert_not_awaited()
 
-    def test_archive_model_budget_persists_and_does_not_delay_new_mail(self):
+    def test_backlog_only_queues_pending_threads_and_keeps_budget_on_restart(self):
         with patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',MAIL_CHINESE_READING_ENABLED='true'):
             mirror=mail_sync.store()
+            for state in ('replied','notice','no_reply'):
+                seed(mirror,state,[message(state,'Please check delivery.',50)],state)
+                if state=='no_reply':
+                    with mirror.connection() as db:
+                        db.execute("""UPDATE mail_threads SET summary=json_set(summary,'$.disposition',json('{}'))
+                                    WHERE id='no_reply'""")
+                self.assertTrue(stored_mail.prepare(mirror,state))
+                self.assertIsNone(chinese_reading.claim(mirror))
             for thread in ('old1','old2'):
-                seed(mirror,thread,[message(thread,'Please check delivery.',50)],'replied')
-            self.assertTrue(stored_mail.process(mirror))
-            self.assertTrue(stored_mail.process(mirror))
+                seed(mirror,thread,[message('one','Please check delivery.',50),message('two','Any news?',49)])
+                self.assertTrue(stored_mail.prepare(mirror,thread))
             first=chinese_reading.claim(mirror)
-            self.assertEqual(first['priority'],-2)
+            self.assertEqual((first['mode'],first['message_id'],first['priority']),('thread_summary','__thread__',-1))
             reopened=MailArchive(mirror.path,mirror.mailbox)
             self.assertIsNone(chinese_reading.claim(reopened))
             seed(mirror,'new',[message('new','Please reply about the microphone.')])
             mirror.update_state(inbound_arrivals=[('new','new')])
             self.assertEqual(chinese_reading.claim(reopened)['thread_id'],'new')
-            with patch('app.chinese_reading.time.time',return_value=time.time()+61):
+            with patch('app.chinese_reading.time.time',return_value=time.time()+16):
                 second=chinese_reading.claim(reopened)
-            self.assertEqual(second['priority'],-2)
+            self.assertEqual(second['priority'],-1)
             self.assertNotEqual(second['thread_id'],first['thread_id'])
+            with mirror.connection() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM mail_chinese_reading").fetchone()[0],3)
+                self.assertEqual(db.execute("SELECT count(*) FROM mail_chinese_reading WHERE mode='summary'").fetchone()[0],0)
 
-    def test_summary_post_never_queues_but_explicit_translation_does(self):
+    def test_legacy_summary_stays_manual_only_and_explicit_translation_works(self):
         client=login()
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ,MAIL_STORED_TEXT_ENABLED='true',MAIL_CHINESE_READING_ENABLED='true'))
@@ -365,14 +375,17 @@ class StoredMail(unittest.TestCase):
             self.assertEqual(client.post(uri).json()['status'],'missing')
             self.assertIsNone(chinese_reading.claim(mirror))
             self.assertTrue(stored_mail.process(mirror))
-            self.assertEqual(client.get(uri).json()['status'],'pending')
+            self.assertEqual(client.get(uri).json()['status'],'missing')
+            thread_uri='/review/threads/t1/thread-summary'
+            self.assertEqual(client.get(thread_uri).json()['status'],'pending')
             model=AsyncMock(side_effect=[
-                SimpleNamespace(raw_text=json.dumps(dict(intent_label='询问到货',request='询问何时到货',
-                    facts=[],deadline='',deadline_quote=''))),
+                SimpleNamespace(raw_text=json.dumps(dict(status_summary='询问何时到货',
+                    timeline=[dict(date='',role='customer',summary='询问何时到货')],collected=[],
+                    commitments=[],missing_items=[],open_questions=[],deadline='',deadline_quote=''))),
                 SimpleNamespace(raw_text=json.dumps({'translation':'什么时候到货？'}))])
             provider=SimpleNamespace(generate_with_tools=model)
             self.assertTrue(asyncio.run(chinese_reading.process(mirror,main.get_settings(),provider)))
-            self.assertEqual(client.get(uri).json()['intent_label'],'询问到货')
+            self.assertEqual(client.get(thread_uri).json()['summary']['status_summary'],'询问何时到货')
             self.assertEqual(client.get(uri+'?mode=translation').json()['status'],'missing')
             self.assertEqual(client.post(uri+'?mode=translation').json()['status'],'pending')
             self.assertTrue(asyncio.run(chinese_reading.process(mirror,main.get_settings(),provider)))
@@ -404,4 +417,5 @@ class IncrementalStoredMail(unittest.TestCase):
                 stored_mail.process(self.archive)
             self.assertEqual(stored_mail.lookup(self.archive,view)['status'],'ready')
             with self.archive.connection() as db:
-                self.assertEqual(db.execute("SELECT count(*) FROM mail_chinese_reading WHERE mode='summary'").fetchone()[0],1)
+                self.assertEqual([tuple(row) for row in db.execute(
+                    "SELECT message_id,mode,priority FROM mail_chinese_reading")],[('__thread__','thread_summary',0)])

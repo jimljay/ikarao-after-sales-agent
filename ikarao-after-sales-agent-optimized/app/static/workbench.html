@@ -455,24 +455,29 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 @media(max-width:760px){.app{grid-template-columns:92px minmax(0,1fr)}.rail .channel-nav[aria-expanded]{padding-inline:1px;gap:2px}
 #social-view{display:block;overflow:auto}#social-view>section{display:none;height:100%}#social-view[data-pane="list"] .social-list,#social-view[data-pane="thread"] .social-thread,#social-view[data-pane="draft"] .social-draft{display:flex}.social-mobile{display:inline-flex}}
 :where(#phone-view) .recognition{flex:0 1 auto;max-height:min(30dvh,220px);min-height:0;overflow:auto;overscroll-behavior:contain;padding:5px 14px;background:#f8f9f7;border-top:1px solid var(--line);scrollbar-width:thin}:where(#phone-view) .recognition[hidden]{display:none}:where(#phone-view) #phone-recognition{padding-block:2px}:where(#phone-view) #phone-recognition [data-sources]+[data-edit]{margin-left:0}:where(#phone-view) #phone-recognition .rec-fields{margin-block:1px;row-gap:2px}:where(#phone-view) .rec-head{display:flex;align-items:center;gap:8px}:where(#phone-view) .rec-name{font-size:13px}:where(#phone-view) .rec-note,:where(#phone-view) .rec-sources{color:var(--sub);font-size:12px}:where(#phone-view) .rec-head button{margin-left:auto}:where(#phone-view) .rec-head .button,:where(#phone-view) .recognition>.button{font-size:12px;padding:1px 5px;min-height:23px;height:auto}:where(#phone-view) .rec-fields{display:flex;flex-wrap:wrap;gap:3px 12px;margin:3px 0}:where(#phone-view) .rec-fields>div{display:flex;gap:4px;align-items:baseline;min-width:0}:where(#phone-view) .rec-fields dt{white-space:nowrap;color:var(--sub);font-size:12px}:where(#phone-view) .rec-fields dd.device-value{font-size:12px;padding:1px 5px;margin:0}:where(#phone-view) .rec-sources summary{cursor:pointer}:where(#phone-view) .rec-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:4px 9px}:where(#phone-view) .rec-form label{font-size:12px}:where(#phone-view) .rec-form :is(input,select){width:100%;min-width:0;font:inherit;padding:4px;border:1px solid var(--line);border-radius:5px}:where(#phone-view) .rec-actions{align-self:end;display:flex;gap:4px}:where(#phone-view) .rec-actions .button{font-size:12px;min-height:26px;padding:2px 6px}
-.message .sender .cn-entry {margin-inline-start:auto;align-self:center;flex-shrink:0;border:1px solid #d6e2da;border-radius:12px;padding:3px 9px;color:#365e49;background:#edf4ef;font:500 12px/18px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;cursor:pointer}
-.message .sender .cn-entry:hover,.message .sender .cn-entry[aria-expanded=true]{background:#e0ece4;border-color:#b8cebf}
-.cn-panel {background:#f4f7f4;color:#263b30;border-left:2px solid #8ca998;border-radius:0 5px 5px 0;padding:8px 12px 10px;margin:0 0 14px;font-size:13px}
-.cn-panel[hidden]{display:none}
-.cn-tabs{display:flex;gap:12px;margin-bottom:7px}
-.cn-tabs button{font:inherit;font-size:12px;color:#606d64;background:none;border:0;border-bottom:1px solid transparent;padding:2px 0;cursor:pointer}
-.cn-tabs button[aria-pressed=true]{color:#254f37;font-weight:600;border-color:#6b947a}
-.cn-panel dl,.cn-panel dd{margin:0}
-.cn-line{display:grid;grid-template-columns:2.1em minmax(0,1fr);column-gap:8px;padding:2px 0;line-height:1.55}
-.cn-line dt,.cn-original-tag{font-size:12px;color:#5a6a60}
-.cn-translation{white-space:pre-wrap;line-height:1.6}
-.cn-panel:not([hidden])+.email-body::before{content:"来信原文";display:block;margin-bottom:4px;color:#637168;font-size:12px}
-.cn-entry:focus-visible,.cn-tabs button:focus-visible{outline:2px solid #72947e;outline-offset:2px}
-.cn-entry::after{content:'⌄';display:inline-block;margin-inline-start:4px}
-.cn-entry[aria-expanded=true]::after{transform:rotate(180deg)}
-.cn-retry{background:none;border:0;color:#365e49;text-decoration:underline;cursor:pointer;font:inherit}
-.message .sender:has(.cn-entry)>div{min-width:0;overflow-wrap:anywhere}
-.message .sender .cn-entry{max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thread-summary-card{border:1px solid #cfe0d5;border-left:3.5px solid var(--green);border-radius:10px;background:linear-gradient(180deg,#f5faf7,#f8fbf9);padding:12px 14px 13px;margin:0 0 16px;box-shadow:0 2px 10px #12664f0f;overflow-wrap:anywhere;font-size:12.5px;line-height:1.55;color:var(--ink)}
+.thread-summary-card.compact{padding-block:7px}
+.ts-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ts-title{font-size:13px;font-weight:700;color:#144937}
+.ts-tag{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:#e1f0e7;color:#185741}
+.ts-tag.warn{background:#fff6e5;color:#8a5d14;border:1px solid #eddab5}
+.ts-tag.urgent{background:#fff1ed;color:#a03d2c;border:1px solid #f4cec3}
+.ts-action{margin-inline-start:auto;padding:2px 4px;color:var(--green);background:none;border:0;font:inherit;font-weight:600;cursor:pointer}
+.ts-action:hover{text-decoration:underline}
+.ts-action:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.ts-body{display:grid;gap:9px;margin-top:9px}
+.ts-status{background:white;border:1px solid #dde8e1;border-radius:7px;padding:8px 10px}
+.ts-status strong{color:#154b38}
+.ts-timeline{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+.ts-timeline li{display:grid;grid-template-columns:82px minmax(0,1fr);gap:8px;align-items:start}
+.thread-summary-card .role-pill{text-align:center;font-size:11px;font-weight:650;padding:2px 5px;border-radius:5px;background:#e7eef6;color:#345175}
+.thread-summary-card .role-pill.support{background:#f2eadc;color:#825d27}
+.ts-checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:8px;padding-top:5px;border-top:1px dashed #d6e3da}
+.ts-check{background:white;border:1px solid #e1eae4;border-radius:7px;padding:7px 9px;font-size:12px;color:#4a6056}
+.ts-check.missing{background:#fffaf2;border-color:#eddab5;color:#8c5e17}
+.ts-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.ts-chips span{font-size:11px;padding:1px 6px;border-radius:4px;background:#eef5f0;color:#27533f}
+.ts-check.missing span{background:#fcefd7;color:#8a5811;font-weight:600}
 
 #global-loading-bar{position:fixed;top:0;left:0;right:0;height:2.5px;z-index:2000;overflow:hidden;pointer-events:none;background:transparent}
 .global-loading-track{height:100%;width:45%;background:linear-gradient(90deg,#d1d5db,#6b7280,#d1d5db);animation:loading-slide 1.3s ease-in-out infinite}
@@ -1010,6 +1015,7 @@ async function api(path,method='GET',body,box=inbox,expectedActor=null){
     if(boxChanged())throw clientError('MAILBOX_CHANGED','所选邮箱已变化。');
     if(!response.ok){
       const login=$('login');
+      if(response.status===401)stopThreadSummary();
       if(response.status===401&&!login?.open)login?.showModal?.();
       if(response.status===401&&window.workbenchOnlineChat&&typeof window.workbenchOnlineChat.close==='function')window.workbenchOnlineChat.close();
       const problem=apiError(response.status,data?.detail,response.headers,method,path);
@@ -1273,8 +1279,7 @@ function paintThreadMessages(view){
   const message=t=>`<article class="message"><div class="sender"><span class="avatar ${t.is_support||t.role==='support'?'warm':''}">${t.is_support||t.role==='support'?'IK':notice?'通':'客'}</span><div><div class="name">${esc(t.sender||t.from||(t.role==='support'?'Ikarao Team':notice?'系统通知':'客户'))}</div><div class="email-sub">${esc(t.date||'')}</div></div></div><div class="email-body">${esc(t.display_body??t.body??'（此邮件无文本正文）')}</div>${t.quoted_body?`<details class="mail-quote"><summary>查看这封邮件引用的历史内容</summary><pre>${esc(t.quoted_body)}</pre></details>`:''}${t.attachments?.length?`<div class="mail-files">${t.attachments.map((a,i)=>`<span class="inbound-file"><button class="button attachment" data-message="${esc(t.id)}" data-file="${i}" data-mime="${esc(a.mime_type||a.mime||a.mimeType||'')}" title="预览附件；可在预览中下载原文件">${esc(a.filename)}</button><span class="inbound-reading" role="status">尚无读取结果</span><span class="preview-feedback" role="status"></span></span>`).join('')}</div>`:''}${t.truncated?'<p class="muted">正文较长，请在 Gmail 核查完整内容。</p>':''}</article>`;
   const historyLabel=current===turns.at(-1)||(current?.id&&current.id===turns.at(-1)?.id)?'之前的对话':'其他往来';
   panel.innerHTML=current?message(current)+(history.length?'<details class="history-messages"><summary>'+historyLabel+' · '+history.length+' 封</summary>'+history.map(message).join('')+'</details>':''):'<div class="empty-state">暂时没有对话正文</div>';
-  const tier=detail.history_view;
-  if (!notice && current) bindChineseReadings(panel,view,detail,[current,...history],target?.originalBox||inbox);
+  const tier=detail.thread_reading?.eligible?null:detail.history_view;
   if(tier?.items?.length){
     const summary=document.createElement('details'),heading=document.createElement('summary');
     heading.textContent=tier.mode==='long_archive'?'长期归档 · 往来摘要':'往来摘要';
@@ -1302,6 +1307,8 @@ function paintThreadMessages(view){
     const note=document.createElement('p');note.className='muted';note.textContent='往来摘要尚未预备，可查看原文。';panel.prepend(note);
   }
   if(warning){const note=document.createElement('p');note.className='muted';note.setAttribute('role','status');note.textContent=warning;panel.prepend(note)}
+  if(!notice && current)bindThreadSummary(panel,detail,target?.originalBox||inbox);
+  else stopThreadSummary();
   if(!notice)addCustomerHistory(view);document.querySelectorAll('[data-file]').forEach(b=>b.onclick=()=>openAttachment(view.thread_id||selected?.thread_id,b.dataset.message,Number(b.dataset.file),b));}
 let manualRewriteLanguage=null,mailToolsStart=null,personalMode=false;
 function draftText(view){return view.editor_body??view.reply_body??view.body??''}
@@ -1423,6 +1430,7 @@ async function openRow(id,rowHint=null,afterMissing=false){
   if(busy||navigating)return;
   const request=++opening,wantedTab=tab,isCurrent=()=>request===opening&&wantedTab===tab;
   if(!await cleanToLeave(false)||!isCurrent())return;
+  stopThreadSummary();
   const sameTurn=selected?.thread_id===id&&latestMessageId(selected)&&
     (rowHint||rows.find(r=>(r.thread_id||r.id)===id))?.latest_customer_message_id===latestMessageId(selected);
   if(!sameTurn)manualRewriteLanguage=null;
@@ -2083,6 +2091,7 @@ for(const group of ['mail','facebook','instagram']){
   toggle.onclick=()=>{folders.hidden=!folders.hidden;toggle.setAttribute('aria-expanded',String(!folders.hidden))};
 }
 async function changeTab(value){if(busy||navigating)return;navigating=true;const safe=await cleanToLeave();navigating=false;if(!safe)return;
+  stopThreadSummary();
   if(!value.startsWith('instagram-'))stopIgMedia();
   document.querySelector('.workspace').classList.toggle('phone-open',value==='calls');
   document.querySelector('.workspace').classList.toggle('social-open',socialTab(value));
@@ -2569,7 +2578,7 @@ $('refresh').onclick=async()=>{
       if(current&&current.latest_customer_message_id===latestMessageId(selected))return;
       if(!explicitMailboxPick&&(current||rows.length)){const row=current||rows[0];await openRow(row.thread_id||row.id,row)}
       else if(selected){
-        ++opening;selected=null;pendingThreadId='';
+        stopThreadSummary();++opening;selected=null;pendingThreadId='';
         document.querySelector('.compose').classList.add('reply-empty');
         $('mail-panel').classList.add('hidden');$('thread-subject').textContent='选择左侧邮件';
         $('thread-messages').textContent='此范围暂时没有邮件。';updateSend();
@@ -2578,13 +2587,13 @@ $('refresh').onclick=async()=>{
     }
     if(protectEditor())return load(false,true);
     if(!await cleanToLeave())return;
-    ++opening;selected=null;detailCache.clear();
+    stopThreadSummary();++opening;selected=null;detailCache.clear();
     const refreshRequest=opening;await load(false,true);
     if(!explicitMailboxPick&&opening===refreshRequest&&rows.length)await openRow(rows[0].thread_id||rows[0].id,rows[0]);
   });
 };
 $('load-more').onclick=()=>load(Boolean(next));document.querySelector('.compose .mobile-back').onclick=()=>$('board').classList.remove('mobile-open');document.querySelector('.original .mobile-back').onclick=()=>$('board').classList.remove('mobile-thread');document.querySelector('.mobile-original').onclick=()=>$('board').classList.add('mobile-thread');
-$('logout').onclick=async()=>{if(!(await cleanToLeave()))return;closeOnlineChat();await api('/review/disconnect','POST');location.reload()};
+$('logout').onclick=async()=>{if(!(await cleanToLeave()))return;stopThreadSummary();closeOnlineChat();await api('/review/disconnect','POST');location.reload()};
 $('toggle-list').onclick=()=>$('board').classList.toggle('list-collapsed');
 $('close-details').onclick=()=>{$('details-panel').classList.add('hidden');$('board').classList.remove('details-open');$('show-details').setAttribute('aria-expanded','false')};
 $('show-details').onclick=async()=>{if(!selected)return notify('请先选择邮件');$('details-panel').classList.remove('hidden');$('board').classList.add('details-open');$('show-details').setAttribute('aria-expanded','true');if(selected.internal_summary){$('note-box').classList.remove('hidden');$('review-note').textContent=selected.internal_summary}if(!demo){const target=selected.thread_id,request=opening;try{const record=await api('/review/history/'+encodeURIComponent(target));if(selected?.thread_id!==target||request!==opening)return;updateIncomingReadings({...record,thread_id:target});const latest=(record.events||[]).find(e=>e.data.internal_summary);if(latest){$('note-box').classList.remove('hidden');$('review-note').textContent=latest.data.internal_summary}$('details-history').innerHTML='<h3>处理记录</h3>'+(record.events||[]).slice(0,12).map(e=>`<p>${esc(date(e.created_at))} · ${esc(e.data.actor||'Agent')} · ${esc({edited:'修改草稿',generated:'生成草稿',generated_preview:'重新起草',sent:'确认发送'}[e.action]||e.action)}${e.action==='sent'&&e.draft_id?`<button class="button subtle" data-evaluate="${esc(e.draft_id)}" data-sent-at="${esc(e.created_at)}">评价回复</button>`:''}${status.learning_enabled&&status.user?.role==='admin'?` <button class="button subtle" data-learning-event="${esc(e.id)}">整理案例</button>`:''}</p>`).join('');bindLearningSources(target)}catch(e){if(selected?.thread_id===target&&request===opening)$('details-history').textContent='暂无处理记录'}}};
@@ -2617,7 +2626,7 @@ async function connected(){
     return;
   }
   if($('login').open)setLoginMode(false);
-  if(previous&&(previous!==status.user.id||oldBox?.id!==inbox?.id)){closeOnlineChat();location.reload();return}$('mailbox').textContent=status.mailbox;showAccountIdentity(status.user);$('manage-users').classList.toggle('hidden',status.user.role!=='admin');$('open-learning').classList.toggle('hidden',!status.learning_enabled||status.user.role!=='admin');$('login').close();mailboxChooser();
+  if(previous&&(previous!==status.user.id||oldBox?.id!==inbox?.id)){stopThreadSummary();closeOnlineChat();location.reload();return}$('mailbox').textContent=status.mailbox;showAccountIdentity(status.user);$('manage-users').classList.toggle('hidden',status.user.role!=='admin');$('open-learning').classList.toggle('hidden',!status.learning_enabled||status.user.role!=='admin');$('login').close();mailboxChooser();
   syncOnlineChat(status.online_chat,status.user);
   if(!currentBox()&&(!isUnified()||!boxList().some(boxValid)))return;
   if(currentBox())mailToolsStart?.();await changeTab('drafts');await refreshAutomation();startPolling()}
@@ -2855,6 +2864,7 @@ function showAccountIdentity(user){
   $('my-password').textContent=initials;$('current-user').dataset.initials=initials;
 }
 function displayProfile(user,mailbox){
+  if(status.user?.id!==user.id)stopThreadSummary();
   status.user=user;showAccountIdentity(user);
   $('profile-title').textContent=user.name;
   $('personal-role').textContent=user.role==='admin'?'管理员':'客服';
@@ -3321,169 +3331,152 @@ $('social-send').onclick=async()=>{
   }
 };
 
-// Opening an inbox reads labels from its existing turns. Generation requires expanding a message.
-async function readChineseMessage({box, thread, id, mode, actor, retry, active, controller, revision}) {
-  const path = '/review/threads/'+encodeURIComponent(thread)+'/messages/'+encodeURIComponent(id)+'/chinese-reading?mode='+mode;
-  let sourceRevision=revision, pending=false;
-  const timeout=setTimeout(()=>controller.abort('timeout'),45000);
-  const request=async method=>{
-    if(!active())throw Error('来信已变化');
-    const response=await fetch(path,{method,credentials:'same-origin',signal:controller.signal,
-      headers:{...mailboxHeaders(box),'X-Workbench-Actor':actor}});
-    if(!response.ok)throw Error('邮件辅助阅读暂不可用');
-    const data=await response.json();
-    if(!active() || data.thread_id!==thread || data.message_id!==id || data.mode!==mode ||
-       (box && data.mailbox_id!==box.id))throw Error('来信已变化');
-    if(typeof data.source_revision!=='string'||!data.source_revision)throw Error('缺少原文版本');
-    if(sourceRevision && sourceRevision!==data.source_revision)return {status:'changed'};
-    sourceRevision=data.source_revision;
-    return data;
-  };
-  try {
-    let data=await request('GET');
-    if(!data.precomputed_only&&(data.status==='missing'||(data.status==='failed'&&retry)))data=await request('POST');
-    let interval=1000;
-    while(data.status==='pending'){
-      pending=true;
-      await new Promise(resolve=>setTimeout(resolve,interval));
-      if(controller.signal.aborted)break;
-      data=await request('GET');
-      interval=Math.min(3000,interval+1000);
-    }
-    return data;
-  } catch(error) {
-    if(controller.signal.reason==='timeout' && pending)return {status:'pending',source_revision:sourceRevision};
-    throw error;
-  } finally {clearTimeout(timeout)}
+// One conversation owns the card, its collapse state, timer and active request.
+let threadSummary = null;
+function stopThreadSummary(){
+  const state=threadSummary;
+  threadSummary=null;
+  if(!state)return;
+  clearTimeout(state.timer);
+  state.request?.abort();
+  state.card.remove();
+}
+window.addEventListener('pagehide',stopThreadSummary);
+
+function summaryNode(tag,cls,text){
+  const node=document.createElement(tag);
+  node.className=cls;
+  if(text!=null)node.textContent=text;
+  return node;
+}
+function summaryBody(summary){
+  const body=summaryNode('div','ts-body');
+  body.id='thread-summary-body';
+  const progress=summaryNode('div','ts-status');
+  progress.append(summaryNode('strong','','当前进度：'),summaryNode('span','',summary.status_summary));
+  const timeline=summaryNode('ol','ts-timeline');
+  timeline.setAttribute('aria-label','沟通时间线');
+  for(const item of summary.timeline){
+    const line=summaryNode('li',''),support=item.role==='support';
+    line.append(summaryNode('span',support?'role-pill support':'role-pill customer',
+      [item.date,support?'客服':'客户'].filter(Boolean).join(' ')),summaryNode('span','',item.summary));
+    timeline.append(line);
+  }
+  body.append(progress,timeline);
+  const checks=summaryNode('div','ts-checks');
+  function column(title,missing,items){
+    if(!items.length)return;
+    const box=summaryNode('section',missing?'ts-check missing':'ts-check');
+    const chips=summaryNode('div','ts-chips');
+    for(const text of items)chips.append(summaryNode('span','',text));
+    box.append(summaryNode('strong','',title),chips);
+    checks.append(box);
+  }
+  column('已收集 / 客服已承诺',false,[
+    ...summary.collected.map(v=>'✓ '+v),...summary.commitments.map(v=>'✓ 客服承诺：'+v)]);
+  column('待补充 / 本轮必答',true,[
+    ...summary.missing_items.map(v=>'! '+v),...summary.open_questions.map(v=>'? '+v),
+    ...(summary.deadline?['⏰ '+summary.deadline]:[])]);
+  if(checks.childElementCount)body.append(checks);
+  return body;
 }
 
-// One open conversation owns its per-message presentation and transient read results.
-let chineseReadingContext = null;
-function bindChineseReadings(panel, view, detail, turns, box) {
-  const thread = view.thread_id;
-  const actor = status.user?.id;
-  if (!actor || !thread || !currentBox() || (detail.mailbox_id && box && detail.mailbox_id !== box.id)) return;
-  const key = JSON.stringify([actor, box?.id, box?.revision, inboxEpoch, tab, opening, thread]);
-  if (chineseReadingContext?.key !== key) {
-    for (const old of chineseReadingContext?.messages.values() || []) old.job?.abort();
-    chineseReadingContext = {key, messages:new Map()};
+function bindThreadSummary(panel,detail,box){
+  const actor=status.user?.id,thread=detail.thread_id,info=detail.thread_reading;
+  if(!actor||!thread||!info?.eligible||!info.source_revision||!currentBox()||
+     (box&&detail.mailbox_id&&detail.mailbox_id!==box.id)){
+    stopThreadSummary();return;
   }
-  const context = chineseReadingContext;
-  const current = () => chineseReadingContext === context && status.user?.id === actor &&
-    selected?.thread_id === thread && currentBox() &&
-    key === JSON.stringify([actor, inbox?.id, inbox?.revision, inboxEpoch, tab, opening, thread]);
-  const articles = panel.querySelectorAll('article.message');
-  turns.forEach((turn, i) => {
-    const original = turn?.display_body ?? turn?.body;
-    if (!articles[i] || !turn?.id || turn.chinese_reading_eligible===false || turn.is_support || turn.is_draft ||
-        ['support','draft','system'].includes(turn.role) || !original?.trim()) return;
-    const revision=turn.chinese_reading_source_revision;
-    let state = context.messages.get(turn.id);
-    if (!state || state.original !== original || (revision && revision!==state.revision)) {
-      state?.job?.abort();
-      state = {original, revision, label:'', open:false, mode:'summary', results:new Map()};
-      context.messages.set(turn.id,state);
-    }
-    const article = articles[i];
-    const button = document.createElement('button');
-    button.type = 'button'; button.className = 'cn-entry';
-    const section = document.createElement('section');
-    section.id = 'cn-reading-'+i; section.className = 'cn-panel';
-    section.lang = 'zh-CN'; section.translate = false;
-    section.setAttribute('aria-label','本封来信中文辅助阅读');
-    button.setAttribute('aria-controls',section.id);
-    article.querySelector('.sender').append(button);
-    article.querySelector('.email-body').before(section);
-    const tabs = document.createElement('div');
-    tabs.className = 'cn-tabs';
-    const contents = document.createElement('div');
-    contents.setAttribute('aria-live','polite');
-    section.append(tabs,contents);
-    const controls = new Map();
-    const stop = () => {
-      if (!state.job) return;
-      state.job.abort();
-      state.job = null;
-    };
-    for (const [mode,title] of [['summary','本封摘要'],['translation','全文翻译']]) {
-      const tabButton = document.createElement('button');
-      tabButton.type = 'button'; tabButton.textContent = title;
-      tabButton.onclick = () => { if (current()) {if (state.mode !== mode) stop(); state.mode = mode; load(mode)} };
-      controls.set(mode,tabButton); tabs.append(tabButton);
-    }
-    const render = () => {
-      if (!current() || !article.isConnected) return;
-      button.textContent = state.label || '中文摘要';
-      button.setAttribute('aria-expanded', String(state.open));
-      section.hidden = !state.open;
-      if (!state.open) return;
-      const mode = state.mode, result = state.results.get(mode);
-      for (const [m,control] of controls) control.setAttribute('aria-pressed',String(mode===m));
-      contents.replaceChildren();
-      contents.className='';
-      if (!result || state.job) {contents.textContent = mode === 'summary'?'正在读取本封摘要…':'正在读取全文翻译…';return}
-      if (result.status !== 'ready') {
-        const names={missing:'摘要尚未预备，可先查看原文。', failed:'暂时无法读取。', pending:'仍在准备中。', empty:'没有可用内容。', unavailable:'当前服务不可用。',changed:'原文版本已变化，请重新打开来信。'};
-        contents.textContent=(mode==='summary'?'本封摘要：':'本封翻译：')+(names[result.status] || names.failed);
-        if (['pending','failed','unavailable','missing'].includes(result.status)) {
-          const retryButton=document.createElement('button');
-          retryButton.type='button';retryButton.className='cn-retry';
-          retryButton.textContent=result.status==='pending'?'查看进度':'重试';
-          retryButton.onclick=()=>{if(current()){state.results.delete(mode);load(mode,true)}};
-          contents.append(' ',retryButton);
-        }
-        return;
+  const identity=()=>JSON.stringify([status.user?.id,inbox?.id,inbox?.revision,inboxEpoch,tab,selected?.thread_id]);
+  const key=JSON.stringify([actor,box?.id,box?.revision,inboxEpoch,tab,thread]);
+  if(identity()!==key)return;
+  if(threadSummary?.key===key&&threadSummary.revision===info.source_revision){
+    panel.prepend(threadSummary.card);
+    if(info.status==='ready'&&threadSummary.data.status!=='ready')threadSummary.accept(info);
+    return;
+  }
+  stopThreadSummary();
+  const card=summaryNode('section','thread-summary-card');
+  card.lang='zh-CN';card.translate=false;card.setAttribute('aria-label','中文摘要');
+  const state=threadSummary={key,revision:info.source_revision,card,data:info,collapsed:false,polls:0};
+  const active=()=>threadSummary===state&&identity()===key&&currentBox();
+  function render(){
+    const data=state.data,ready=data.status==='ready',summary=data.summary;
+    const head=summaryNode('div','ts-head');
+    const action=summaryNode('button','ts-action');
+    action.type='button';
+    card.className='thread-summary-card'+(ready&&!state.collapsed?'':' compact');
+    card.replaceChildren(head);
+    if(!ready){
+      const pending=data.status==='pending';
+      head.setAttribute('role','status');
+      head.textContent=pending?'全线程摘要准备中…':data.status==='changed'?'原文已变化，请重新打开来信。':'暂未生成全线程摘要';
+      if(data.status==='changed')return;
+      action.textContent=pending?'查看进度':data.status==='missing'?'生成摘要':'重试';
+      action.disabled=!!state.request;
+      action.onclick=()=>{state.polls=0;return load(pending?'GET':'POST')};
+    }else{
+      if(state.deferred){
+        action.textContent='全线程摘要已就绪 · 点击展开';
+      }else{
+        const multiple=data.turn_count>=2;
+        head.append(summaryNode('strong','ts-title',multiple?'全线程摘要':'来信摘要'));
+        if(multiple)head.append(summaryNode('span','ts-tag','已沟通 '+data.turn_count+' 封（客 '+data.customer_turns+' · 服 '+data.support_turns+'）'));
+        if(data.truncated)head.append(summaryNode('span','ts-tag warn','部分覆盖'));
+        if(summary.deadline)head.append(summaryNode('span','ts-tag urgent','截止期：'+summary.deadline));
+        action.textContent=state.collapsed?'展开 ▾':'收起 ▴';
       }
-      if (mode === 'translation') {
-        contents.className='cn-translation';
-        contents.textContent = result.translation || '本封暂无全文翻译。';return;
-      }
-      contents.className='';
-      const list=document.createElement('dl');
-      const summary = result.summary || {};
-      const facts = Array.isArray(summary.facts)?summary.facts.filter(v=>typeof v==='string').join('；'):'';
-      for (const [name,value] of [['诉求',summary.request],['事实',facts],['时限',summary.deadline]]) {
-        if(typeof value!=='string'||!value.trim())continue;
-        const row=document.createElement('div'),term=document.createElement('dt'),description=document.createElement('dd');
-        row.className='cn-line';term.textContent=name;description.textContent=value;
-        row.append(term,description);list.append(row);
-      }
-      if(list.childElementCount)contents.append(list);
-      else contents.textContent='本封暂无可用中文摘要。';
-    };
-    state.render=render;
-    const load=async (mode,retry=false)=>{
-      if(!current())return;
-      if(state.results.has(mode)||state.job){state.render();return}
-      const controller=new AbortController();
-      state.job=controller;
-      const active=()=>current() && context.messages.get(turn.id)===state && state.job===controller && state.open && state.mode===mode;
-      state.render();
-      try {
-        const result=await readChineseMessage({box,thread,id:turn.id,mode,actor,retry,active,controller,revision:state.revision});
+      action.setAttribute('aria-expanded',String(!state.collapsed));
+      action.setAttribute('aria-controls','thread-summary-body');
+      action.onclick=()=>{
         if(!active())return;
-        if(result.status==='changed'){
-          state.results.clear();state.label='';state.results.set('translation',result);state.results.set('summary',result);
-        } else {
-          state.revision=result.source_revision;
-          if(mode==='summary' && result.status==='ready')state.label=typeof result.intent_label==='string'?result.intent_label.trim():'';
-          state.results.set(mode,result);
-        }
-      } catch {
-        if(!active())return;
-        state.results.set(mode,{status:'failed'});
-      } finally {
-        if(state.job===controller){state.job=null;state.render()}
-      }
-    };
-    button.onclick=()=>{
-      if(!current())return;
-      state.open=!state.open;
-      if(state.open){state.mode='summary';load('summary')}else {stop();state.render()}
-    };
-    if(!state.results.has('summary') && typeof turn.intent_label_zh==='string')state.label=turn.intent_label_zh.trim();
+        state.deferred=false;state.collapsed=!state.collapsed;
+        render();card.querySelector('button').focus({preventScroll:true});
+      };
+      if(!state.collapsed)card.append(summaryBody(summary));
+    }
+    head.append(action);
+  }
+  function poll(){
+    if(state.polls>=15)return;
+    state.timer=setTimeout(()=>load('GET'),Math.min(3000,1000+state.polls*500));
+  }
+  state.accept=data=>{
+    clearTimeout(state.timer);
+    state.request?.abort();
+    state.request=null;
+    state.data=data;
+    if(data.status==='ready'&&(panel.parentElement?.scrollTop>40||panel.scrollTop>40)){
+      state.deferred=state.collapsed=true;
+    }
     render();
-  });
+    if(data.status==='pending')poll();
+  };
+  async function load(method){
+    if(!active()||state.request||state.data.status==='ready')return;
+    clearTimeout(state.timer);
+    const request=state.request=new AbortController();
+    const timeout=setTimeout(()=>request.abort(),15000);
+    state.polls++;
+    state.data={status:'pending'};
+    render();
+    try{
+      const response=await fetch('/review/threads/'+encodeURIComponent(thread)+'/thread-summary',{
+        method,credentials:'same-origin',signal:request.signal,
+        headers:{...mailboxHeaders(box),'X-Workbench-Actor':actor}});
+      if(!response.ok)throw Error();
+      const data=await response.json();
+      if(!active()||state.request!==request)return;
+      if(data.thread_id!==thread||data.mode!=='thread_summary'||data.mailbox_id!==(box?.id||'default')||
+         data.source_revision!==state.revision)state.accept({status:'changed'});
+      else state.accept(data);
+    }catch{
+      if(active()&&state.request===request)state.accept({status:'failed'});
+    }finally{clearTimeout(timeout)}
+  }
+  panel.prepend(card);
+  render();
+  if(info.status==='pending')poll();
 }
 
 /*__ONLINE_CHAT__*/

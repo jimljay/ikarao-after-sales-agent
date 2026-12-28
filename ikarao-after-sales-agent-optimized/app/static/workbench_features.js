@@ -698,6 +698,7 @@ function clearDraftDetails(){
   $('details-history').replaceChildren();
 }
 function emptyQueueSelection(){
+  stopThreadSummary();
   clearReplyCopies();clearDraftDetails();
   ++opening;selected=null;pendingThreadId='';savedAlternative=null;
   resetCustomer();$('editor').value='';$('recipient').textContent='';$('reply-subject').textContent='';
@@ -1473,6 +1474,7 @@ $('inbox-selector').onchange=()=>{
     return notify('当前有尚未落盘的修改或操作正在进行，请核对后再切换邮箱。');
   const target=new URL(location.href);target.searchParams.set('inbox',id);target.hash='';
   // A fresh document isolates old timers, blobs, draft IDs and preview tokens.
+  stopThreadSummary();
   location.replace(target.href);
 };
 async function refreshBoxes(){
@@ -1480,6 +1482,7 @@ async function refreshBoxes(){
   if(ticket!==mbFetch)return false;
   mailboxDirectory=data;
   const fresh=boxList().find(b=>b.id===inbox?.id&&b.email===inbox.email&&boxValid(b));
+  if(inbox&&!boxEqual(inbox,fresh))stopThreadSummary();
   if(isUnified()&&inbox&&!boxEqual(inbox,fresh)){
     // Never retain a writable draft after a mailbox grant or revision changes.
     ++selectionVersion;++inboxEpoch;stopPresence();emptyQueueSelection();customerCache.clear();detailCache.clear();

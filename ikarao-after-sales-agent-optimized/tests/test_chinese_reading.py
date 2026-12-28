@@ -10,16 +10,27 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
-from app import chinese_reading as reading, mail_sync, main, review_routes
+from app import chinese_reading as reading, document_reading, mail_sync, main, review_routes
 from app.mail_archive import MailArchive, CUTOFF_MS
+import test_api
 import test_inbound_drafts
 import test_mailboxes_backend
 import test_workbench
 
 
+def summary(**changes):
+    return {**dict(status_summary='客户询问如何解决断音。', timeline=[
+        dict(date='12/28', role='customer', summary='反馈麦克风断音。')],
+        collected=['Shell S2'], commitments=[], missing_items=['视频'], open_questions=[],
+        deadline='周五前', deadline_quote='by Friday'), **changes}
+
+
 def answer(**kwargs):
     assert kwargs['tools'] == [] and kwargs['attachments'] == []
     payload = json.loads(kwargs['user_prompt'])
+    if payload['mode'] == reading.THREAD_MODE:
+        assert kwargs['system_instruction'] == reading.THREAD_PROMPT
+        return SimpleNamespace(raw_text=json.dumps(summary()))
     value = ({'translation':'请在周五前回复。\n\n我的麦克风断音。'} if payload['mode'] == 'translation' else
              {'intent_label':'麦克风断音', 'request':'请协助检查麦克风', 'facts':['麦克风断音'],
               'deadline':'周五前', 'deadline_quote':'by Friday'})
@@ -34,6 +45,75 @@ def customer(mid, body, **fields):
 def seed(archive, turns, *, state='pending', thread='t1'):
     summary = {'reply_state':state, 'latest_customer_message_id':turns[-1]['id']}
     archive.save({'thread_id':thread,'subject':'Help','turns':turns},summary,[])
+
+
+class ThreadReading(unittest.TestCase):
+    def source(self, turns, **extra):
+        return reading.thread_source(dict(thread_id='t', turns=turns, **extra), 'support@example.test', 't')
+
+    def test_roles_attachments_signatures_and_revision(self):
+        first = customer('1', 'Help\n> old text\nSent from my Phone', received_ms=1)
+        reply = customer('2', 'Please check\nBest regards,\nIkarao Team\nOn Tue Alex wrote:\nold',
+                         is_support=True, received_ms=2)
+        last = customer('3', 'Still broken\n-- \nMy name', received_ms=3)
+        turns = [last, reply, first, customer('4','draft',is_draft=True), customer('5','draft',role='draft'),
+                 customer('6','system',role='system'), customer('7','I am away.',subject='Auto reply: Help')]
+        files = [dict(message_id='1', status='failed', text='failed'),
+                 dict(message_id='3', status='read', text='SN: ABC123', binary=b'ignored'),
+                 dict(message_id='2', status='ready', summary='receipt', text='raw'),
+                 dict(message_id='99', status='read', text='other'),
+                 dict(message_id='1', status='read', text='data:image/png;base64,AAAA')]
+        entry = self.source(turns, attachment_readings=files)
+        self.assertEqual((entry.turn_count,entry.customer_turns,entry.support_turns), (3,2,1))
+        self.assertEqual([t['role'] for t in entry.turns], ['customer','support','customer'])
+        self.assertEqual(entry.text_for_grounding, 'Help\nPlease check\nreceipt\nStill broken\nSN: ABC123')
+        self.assertFalse(entry.truncated)
+        self.assertEqual(entry, self.source([first,reply,last],attachment_readings=files))
+        self.assertNotEqual(entry.revision, self.source(turns).revision)
+        self.assertEqual(len({self.source([first, reply, last][:i]).revision for i in (1,2,3)}),3)
+        self.assertIsNone(self.source([reply,customer('m','> old')]))
+        self.assertIsNone(self.source(turns, reply_state='notice'))
+        self.assertIsNone(reading.thread_source(None, 'support', 't'))
+        self.assertIsNone(reading.thread_source({'thread_id':'other','turns':turns}, 'support', 't'))
+
+    def test_size_and_turn_limits_keep_opening_and_recent_evidence(self):
+        turns = [customer(str(i),'body '+str(i)) for i in range(15)]
+        entry = self.source(turns)
+        self.assertTrue(entry.truncated)
+        self.assertEqual(entry.turn_count,15)
+        self.assertEqual([t['id'] for t in entry.turns], ['0', *map(str,range(4,15))])
+        turns[1]['body']='changed outside visible window'
+        self.assertNotEqual(entry.revision,self.source(turns).revision)
+        for index in (0,-1):
+            with self.subTest(index=index):
+                large = [customer('a','opening'),customer('b','recent')]
+                large[index]['body'] += '字'*30000
+                entry = self.source(large)
+                self.assertTrue(entry.truncated)
+                self.assertLessEqual(len(entry.text_for_grounding),reading.MAX_THREAD_BODY)
+                self.assertIn('opening',entry.text_for_grounding)
+                self.assertIn('recent',entry.text_for_grounding)
+        files = [dict(message_id='0',status='read',text=('字 '*400)) for _ in range(5)]
+        self.assertEqual([len(s) for s in self.source(turns,attachment_readings=files).turns[0]['attachments']],
+                         [300,300,300])
+
+    def test_strict_schema_and_grounded_deadline(self):
+        entry = self.source([customer('m','Reply BY\n  FRIDAY\n> by Sunday')])
+        parse = lambda **changes: reading.parse_thread_summary(json.dumps(summary(**changes)), entry)
+        literal = '<img src=x onerror=alert(1)>'
+        self.assertEqual(parse(status_summary=literal)['status_summary'],literal)
+        self.assertEqual(parse()['deadline'],'周五前')
+        for quote in ('', '   ', 'by Sunday', 'by tomorrow'):
+            self.assertEqual(parse(deadline_quote=quote)['deadline'],'')
+        item = summary()['timeline'][0]
+        for bad in [dict(status_summary=' '),dict(status_summary='x'*241),dict(timeline=[]),
+                    dict(timeline=[item]*13),dict(timeline=[dict(item,role='draft')]),
+                    dict(timeline=[dict(item,date='x'*25)]),dict(timeline=[dict(item,summary='x'*181)]),
+                    dict(collected=[1]),dict(collected=['x']*9),dict(commitments=['x'*121]),
+                    dict(missing_items=['x']*7),dict(open_questions='?'),dict(deadline_quote='x'*161),
+                    dict(deadline='x'*101), dict(extra=True)]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(**bad)
 
 
 class Incremental(unittest.TestCase):
@@ -52,7 +132,9 @@ class Incremental(unittest.TestCase):
             persisted = MailArchive(archive.path, archive.mailbox)
             view = persisted.get('t1')
             entry = reading.source(view, archive.mailbox, 't1', 'mt1')
-            self.assertEqual(reading.lookup(persisted,entry,'summary')['status'],'ready')
+            self.assertEqual(reading.lookup(persisted,entry,'summary')['status'],'missing')
+            thread = reading.thread_source(view, archive.mailbox, 't1')
+            self.assertEqual(reading.lookup_thread(persisted,thread)['status'],'ready')
             self.assertEqual(reading.lookup(persisted,entry,'translation')['status'],'missing')
             for _ in range(2):
                 persisted.update_state(inbound_arrivals=[('t1','mt1')])
@@ -60,12 +142,146 @@ class Incremental(unittest.TestCase):
             provider.generate_with_tools.assert_awaited_once()
             self.assertFalse(self.gmail.created)
 
+    def test_duplicate_arrival_preserves_lease_before_worker_binds_revision(self):
+        archive = self.archive
+        seed(archive, [customer('1', 'Help')])
+        with patch.dict(os.environ, MAIL_CHINESE_READING_ENABLED='true'):
+            archive.update_state(inbound_arrivals=[('t1','1')])
+            job = reading.claim(archive)
+            self.assertEqual(job['revision'], '')
+            self.assertTrue(job['lease'])
+
+            def pending_job():
+                with archive.connection() as db:
+                    return tuple(db.execute("""SELECT lease,attempts,due,status FROM mail_chinese_reading
+                        WHERE mailbox=? AND thread_id='t1' AND mode='thread_summary'""",
+                        (archive.mailbox,)).fetchone())
+
+            before = pending_job()
+            self.assertEqual(before[:2], (job['lease'], 1))
+            archive.update_state(inbound_arrivals=[('t1','1')])
+            self.assertEqual(pending_job(), before)
+            self.assertIsNone(reading.claim(archive))
+            entry = reading.archive_thread_source(archive, 't1')
+            self.assertTrue(reading.finish(archive, job, entry, 'ready', {'summary':summary()}))
+            self.assertEqual(reading.lookup_thread(archive, entry)['status'], 'ready')
+
+    def test_arrivals_replace_completed_results_and_deduplicate_each_revision(self):
+        with patch.dict(os.environ, MAIL_CHINESE_READING_ENABLED='true'):
+            def replay(**kwargs):
+                mid = json.loads(kwargs['user_prompt'])['turns'][-1]['id']
+                self.archive.update_state(inbound_arrivals=[('t1',mid)])
+                return answer(**kwargs)
+            provider = SimpleNamespace(generate_with_tools=AsyncMock(side_effect=replay))
+            turns = []
+            for i in range(1,4):
+                mid = str(i)
+                turns.append(customer(mid,'turn '+mid,is_support=i==2))
+                seed(self.archive,turns)
+                self.archive.update_state(inbound_arrivals=[('t1',mid)]*2)
+                entry = reading.archive_thread_source(self.archive,'t1')
+                self.assertEqual(reading.lookup_thread(self.archive,entry)['status'],'pending')
+                self.assertTrue(asyncio.run(reading.process(self.archive,self.settings,provider)))
+                self.assertEqual(reading.lookup_thread(self.archive,entry)['status'],'ready')
+                self.archive.update_state(inbound_arrivals=[('t1',mid)])
+                self.assertFalse(asyncio.run(reading.process(self.archive,self.settings,provider)))
+                self.assertEqual(provider.generate_with_tools.await_count,i)
+                self.assertEqual(len(json.loads(provider.generate_with_tools.await_args.kwargs['user_prompt'])['turns']),i)
+
+    def test_support_change_while_generating_rechecks_revision_and_retries_once(self):
+        archive = self.archive
+        first = customer('1','Help')
+        seed(archive,[first])
+        original = reading.archive_thread_source(archive,'t1')
+        reading.schedule_thread(archive,original)
+        def replied(**kwargs):
+            seed(archive,[first,customer('2','We will check.',role='support')],state='replied')
+            return answer(**kwargs)
+        provider = SimpleNamespace(generate_with_tools=AsyncMock(side_effect=replied))
+        self.assertTrue(asyncio.run(reading.process(archive,self.settings,provider)))
+        current = reading.archive_thread_source(archive,'t1')
+        self.assertEqual(reading.lookup_thread(archive,original)['status'],'missing')
+        self.assertEqual(reading.lookup_thread(archive,current)['status'],'pending')
+        self.assertTrue(asyncio.run(reading.process(archive,self.settings,provider)))
+        self.assertEqual(reading.lookup_thread(archive,current)['status'],'ready')
+        self.assertFalse(asyncio.run(reading.process(archive,self.settings,provider)))
+        self.assertEqual(provider.generate_with_tools.await_count,2)
+
+    def test_thread_jobs_precede_legacy_queue_and_late_result_is_fenced(self):
+        archive = self.archive
+        seed(archive,[customer('1','Help')])
+        with archive.connection() as db:
+            db.executemany("""INSERT INTO mail_chinese_reading (mailbox,thread_id,message_id,mode,priority)
+                           VALUES (?,'old',?,'summary',1)""", ((archive.mailbox,str(i)) for i in range(12900)))
+        with patch.dict(os.environ, MAIL_CHINESE_READING_ENABLED='true'):
+            archive.update_state(inbound_arrivals=[('t1','1')])
+            def changed(**kwargs):
+                seed(archive,[customer('1','Help'), customer('2','Follow up')])
+                archive.update_state(inbound_arrivals=[('t1','2')])
+                return answer(**kwargs)
+            provider = SimpleNamespace(generate_with_tools=AsyncMock(side_effect=changed))
+            self.assertFalse(asyncio.run(reading.process(archive,self.settings,provider)))
+            provider.generate_with_tools.assert_awaited_once()
+            job = reading.claim(archive)
+            self.assertEqual((job['mode'],job['message_id'],job['attempts']),('thread_summary','__thread__',1))
+            self.assertEqual(reading.claim(archive)['mode'],'summary')
+
 
 class ReadingAPI(unittest.TestCase):
     ready = test_workbench.TestWorkbench.ready
     setUp = test_workbench.TestWorkbench.setUp
     tearDown = test_workbench.TestWorkbench.tearDown
     origin = 'http://localhost'
+
+    def test_authenticated_history_on_demand_and_cached_decoration(self):
+        uri = '/review/threads/t1/thread-summary'
+        with patch.dict(os.environ, MAIL_STORED_TEXT_ENABLED='true', MAIL_CHINESE_READING_ENABLED='true'):
+            archive = mail_sync.store()
+            turns = [customer('first','Please reply by Friday.'),customer('second','Checking.',role='support')]
+            seed(archive,turns,state='replied')
+            archive.save_message_reading('t1',document_reading.ENGINE,
+                dict(message_id='first',index=0,filename='test.txt',status='read',text='SN: S123'))
+            client = TestClient(main.app,base_url=self.origin,headers={'origin':self.origin})
+            for method in (client.get,client.post):
+                self.assertIn(method(uri).status_code,(401,403))
+                self.assertEqual(method(uri,headers=test_api.HEADERS).status_code,403)
+            users = review_routes.users()
+            users.setup(users.grant_setup(),'reader','Reader','testing')
+            self.assertEqual(client.post('/review/connect',json={'username':'reader','password':'testing'}).status_code,200)
+            self.assertEqual(client.get(uri.replace('t1','absent')).status_code,404)
+            seed(archive,turns,state='notice',thread='notice')
+            self.assertEqual(client.post(uri.replace('t1','notice')).status_code,404)
+            self.assertEqual(client.get('/review/threads/notice').json()['thread_reading'],{'eligible':False})
+            for _ in range(2):
+                missing = client.get(uri).json()
+                self.assertEqual(missing['status'],'missing')
+                self.assertEqual(client.get('/review/threads/t1').json()['thread_reading']['status'],'missing')
+            with archive.connection() as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM mail_chinese_reading').fetchone()[0],0)
+            for _ in range(2):
+                self.assertEqual(client.post(uri).json()['status'],'pending')
+            provider = SimpleNamespace(generate_with_tools=AsyncMock(side_effect=answer))
+            self.assertTrue(asyncio.run(reading.process(archive,self.settings,provider)))
+            self.assertIn('SN: S123',provider.generate_with_tools.await_args.kwargs['user_prompt'])
+            result = client.get(uri).json()
+            self.assertEqual(result['mode'],'thread_summary')
+            self.assertEqual(result['summary'],summary())
+            self.assertEqual(result['source_revision'],missing['source_revision'])
+            self.assertEqual((result['turn_count'],result['customer_turns'],result['support_turns']),(2,1,1))
+            self.assertEqual(client.post(uri).json(),result)
+            cached = client.get('/review/threads/t1?message_id=first').json()['thread_reading']
+            self.assertTrue(cached['eligible'])
+            self.assertEqual(cached['status'],'ready')
+            self.assertEqual(cached['source_revision'],result['source_revision'])
+            self.assertEqual(cached['summary'],summary())
+            self.assertFalse(asyncio.run(reading.process(archive,self.settings,provider)))
+            with patch.object(reading,'lookup_thread',side_effect=ValueError):
+                detail=client.get('/review/threads/t1').json()
+                self.assertEqual(detail['turns'][0]['body'],turns[0]['body'])
+                self.assertEqual(detail['thread_reading']['status'],'failed')
+            seed(archive,[*turns,customer('3','We have checked.',is_support=True)],state='replied')
+            self.assertEqual(client.get(uri).json()['status'],'missing')
+            self.assertIsNone(reading.claim(archive))
 
     def test_history_switch_source_revision_and_manual_retry(self):
         with patch.dict(os.environ, MAIL_CHINESE_READING_ENABLED='true'), patch.object(
@@ -135,13 +351,13 @@ class ReadingAPI(unittest.TestCase):
             archive = mail_sync.store()
             seed(archive,[customer('m1','Microphone cuts out. Please reply by Friday.')])
             archive.update_state(inbound_arrivals=[('t1','m1')])
-            entry = reading.source(archive.get('t1'),archive.mailbox,'t1','m1')
+            entry = reading.archive_thread_source(archive,'t1')
             with TestClient(main.app):
                 for _ in range(40):
-                    if reading.lookup(archive,entry,'summary')['status']=='ready':
+                    if reading.lookup_thread(archive,entry)['status']=='ready':
                         break
                     time.sleep(.1)
-                self.assertEqual(reading.lookup(archive,entry,'summary')['status'],'ready')
+                self.assertEqual(reading.lookup_thread(archive,entry)['status'],'ready')
             provider.generate_with_tools.assert_awaited_once()
 
     def test_old_bookkeeping_and_passive_receipt_are_not_customer_content(self):
@@ -189,8 +405,16 @@ class MailboxBoundary(unittest.TestCase):
                 entry = reading.source(archive.get('t1'),archive.mailbox,'t1','m1')
                 reading.schedule(archive,entry,'summary')
                 reading.finish(archive,reading.claim(archive),entry,'ready', {'intent_label':text})
+                thread = reading.archive_thread_source(archive,'t1')
+                reading.schedule_thread(archive,thread)
+                reading.finish(archive,reading.claim(archive),thread,'ready',{'summary':summary(status_summary=text)})
             route = '/review/threads/t1/messages/m1/chinese-reading'
             self.assertEqual(self.admin.get(route,headers=self.h(self.first)).json()['intent_label'],'First inbox text')
             self.assertEqual(self.admin.get(route,headers=self.h()).json()['intent_label'],'Second inbox text')
             self.assertIn(self.staff.get(route,headers=self.h()).status_code,(403,409))
             self.assertEqual(self.admin.get(route,headers={**self.h(),'X-Workbench-Actor':'stale'}).status_code,403)
+            uri = '/review/threads/t1/thread-summary'
+            for headers, expected in ((self.h(self.first),'First inbox text'),(self.h(),'Second inbox text')):
+                self.assertEqual(self.admin.get(uri,headers=headers).json()['summary']['status_summary'], expected)
+            self.assertIn(self.staff.post(uri,headers=self.h()).status_code,(403,409))
+            self.assertEqual(self.admin.post(uri,headers={**self.h(),'X-Workbench-Actor':'stale'}).status_code,403)

@@ -200,6 +200,10 @@ class MailArchive:
                         0 if attempts>=3 else time.time()+60*2**attempts))
 
     def update_state(self, **values):
+        from app import chinese_reading
+        arrivals = tuple(values.pop('inbound_arrivals', ()))
+        summaries = (list(chinese_reading.arrival_jobs(self, arrivals))
+                     if arrivals and chinese_reading.enabled() else [])
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._guard(db)
@@ -213,14 +217,14 @@ class MailArchive:
                     db.execute("DELETE FROM mail_sync_page_done WHERE mailbox=? AND stage='delta' AND page=?",(self.mailbox,old_page))
             # Publish only new Gmail message-added events, atomically with the cursor.
             # Neither opening the mirror nor an initial/history sweep enters this outbox.
-            arrivals = values.pop('inbound_arrivals', ())
             db.executemany('INSERT OR IGNORE INTO mail_inbound_draft VALUES (?,?,?)',
                            ((self.mailbox,tid,mid) for tid,mid in arrivals))
-            from app import chinese_reading
-            if chinese_reading.enabled():
-                db.executemany(
-                    "INSERT OR IGNORE INTO mail_chinese_reading (mailbox,thread_id,message_id,mode) VALUES (?,?,?,'summary')",
-                    ((self.mailbox,tid,mid) for tid,mid in arrivals))
+            db.executemany("""INSERT INTO mail_chinese_reading (mailbox,thread_id,message_id,mode)
+                            VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET status='pending',attempts=0,
+                            due=0,lease='',priority=0,revision='',result=''
+                            WHERE status NOT IN ('ready','pending')
+                               OR (revision<>'' AND revision<>?)
+                               OR (lease='' AND (revision='' OR (status='pending' AND priority<0)))""", summaries)
             state.update(values,updated_at=time.time())
             db.execute('INSERT OR REPLACE INTO mail_sync VALUES (?,?)',(self.mailbox,json.dumps(state)))
         return state
