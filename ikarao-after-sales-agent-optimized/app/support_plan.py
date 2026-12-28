@@ -16,7 +16,15 @@ _GOALS = {
     "return_packing": r"return label|(?:include|pack|send back).{0,65}(?:accessories|microphones|mics|cables)|寄回.{0,20}(?:配件|麦克风|包装)",
     "accessory_purchase": r"(?:buy|sell|purchase|order|where.{0,15}get|link for).{0,65}(?:cable|cord|charger|adapter|microphone|mic\b)|(?:cable|cord).{0,35}(?:sold separately|for sale)|单买|单卖|购买配件",
     "device_registration": r"register(?:ing)? (?:my |the |a )?(?:device|speaker|machine|shell|break)|warranty registration|设备注册|注册设备|保修注册",
-    "membership": r"activat\w*.{0,45}(?:karafun|subscription|membership|vip)|(?:karafun|membership).{0,40}(?:redeem|activat|sign up|verification)|会员激活|兑换会员|收不到验证码",
+    "membership": (
+        r"activat\w*.{0,45}(?:karafun|subscription|membership|vip)"
+        r"|(?:karafun|membership).{0,40}(?:redeem|activat|sign up|verification)"
+        r"|\bset(?:ting)?[\s-]*up\s+(?:(?:my|a|the|free)\s+)*(?:karafun|vip)\b"
+        r"|\b(?:karafun|vip)\s+(?:account\s+)?setup\b"
+        r"|\bfree[\s-]+(?:trial|trail|6[\s-]+months?)\b"
+        r"|\b6[\s-]+months?[\s-]+(?:(?:subscription|membership)\s+)?free\b"
+        r"|会员激活|兑换会员|收不到验证码|免费试用|免费会员"
+    ),
     "software_update": r"(?:karafun|firmware|software|app|system).{0,45}(?:updat|upgrad|roll.?back)|(?:updat|upgrad|roll.?back).{0,45}(?:karafun|firmware|app|system)|回退版本|软件升级|系统更新",
     "microphone": r"(?:microphones?|\bmics?\b|麦克风|双麦)(?:(?!\b(?:and|but|speaker|unit|machine|device)\b|主机|音箱)[^.!?;。！？；\n]){0,45}(?:charg|connect|sound|pair|blink|充电|配对|闪灯|没声音)",
     "charging": r"(?:won't|wouldn't|will not|doesn't|not|cannot|can't|stopped) (?:hold a charge\b|take a charge\b|power on|turn on|charg(?:e|ing)\b)|no longer (?:holds?|takes?) a charge\b|无法开机|充不了电|无法充电|开不了机",

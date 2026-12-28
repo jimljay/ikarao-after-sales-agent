@@ -289,10 +289,14 @@ def verified_kind(summary,parent):
 def combine(summary,parent,code,rank):
     kind=verified_kind(summary,parent)
     # Exact policy signals, manual decisions (applied by the caller), and verified clocks win.
-    if code in ('promotion','test_notice','danger','away_receipt') or not rank:
+    if code in ('promotion','test_notice','danger','away_receipt'):
         return rank,False
     if kind=='outbound_pitch':
         kind=''  # Only the explicit campaign gate may suppress a customer action.
+    if not rank:
+        if kind in SCORES:
+            return SCORES[kind],kind=='resolved'
+        return rank,False
     if code=='closed' and kind not in ('active_danger','failed_action','delivery_dispute','claim_window','company_action','blocked_use','missed_commitment','return_decision','dispatch_decision'):
         return rank,False
     if kind=='resolved' and code in ('routine','company','impact') and rank<=3 and summary.get('priority_safety') in ('none',None):

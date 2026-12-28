@@ -28,7 +28,7 @@ def claim(store,now,*,after_gate=False):
               AND (?=0 OR json_extract(summary,'$.ad_input')='' OR
                 (coalesce(json_extract(summary,'$.ad_decision.status'),'') IN ('retry','ready','exhausted')
                  AND coalesce(json_extract(summary,'$.ad_decision.kind'),'') != 'pure_promotion'))
-              AND json_extract(summary,'$.priority_code') NOT IN ('promotion','test_notice','danger')
+              AND coalesce(json_extract(summary,'$.priority_code'),'') NOT IN ('promotion','test_notice','danger','away_receipt')
               AND json_extract(summary,'$.priority_override.priority') IS NULL
               AND coalesce(json_extract(summary,'$.ticket_triage.status'),'') NOT IN ('ready','exhausted')
               AND coalesce(json_extract(summary,'$.ticket_triage.next'),0)<=?

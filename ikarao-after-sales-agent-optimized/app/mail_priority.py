@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from app.priority_evidence import aging
@@ -49,7 +50,7 @@ def scoped_input(view, mid, mailbox):
 def projection(view, summary, mailbox):
     mid = summary.get('latest_customer_message_id')
     result = {'priority_version':VERSION, 'priority_message_id':mid, 'business_priority':None,
-              'ad_input':'','ad_can_suppress':False,'ad_prior_key':'',
+              'ad_input':'','ad_can_suppress':False,'ad_prior_key':'','triage_input_hash':'',
               'priority_waiting_ms':None,'priority_code':None,'priority_deadline_ms':None,
               'priority_day_end_ms':None,'priority_deadlines':[],'priority_deadline_kind':'','priority_safety':'none'}
     if not mid:
@@ -71,16 +72,21 @@ def projection(view, summary, mailbox):
         return result
     turns = context['turns']
     body = turns[-1].get('body') or ''
-    _, procedure, plan = assess_turn(turns, body, context['subject'], mailbox)
-    if procedure['disposition'] != 'no_reply' or plan.get('priority_code') in ('promotion','test_notice'):
+    subject = context['subject']
+    _, procedure, plan = assess_turn(turns, body, subject, mailbox)
+    code = plan.get('priority_code')
+    if procedure['disposition'] != 'no_reply' or code in ('promotion','test_notice'):
         result.update({k:v for k,v in plan.items() if k.startswith('priority_')})
         result['business_priority'] = plan.get('priority')
         from app import ticket_triage
         rows=ticket_triage.source_rows(context)
         machine=bool(turns[-1].get('is_auto_reply') or turns[-1].get('auto_reply') or
                      str(turns[-1].get('auto_submitted') or '').lower() not in ('','no'))
-        result['triage_input_hash']=ticket_triage.fingerprint(rows) if plan.get('priority_code') and not machine else ''
-        if plan.get('priority_code') in ('routine','company','impact') and ticket_triage.local_decision(rows):
+        if not machine and (code or (
+                code is None and not REPLY_PREFIX.search(subject)
+                and re.search(r'[A-Za-z]{3,}|[\u4e00-\u9fff]{2,}', subject))):
+            result['triage_input_hash'] = ticket_triage.fingerprint(rows)
+        if code in ('routine','company','impact') and ticket_triage.local_decision(rows):
             result['priority_code']='return_decision'
             result['business_priority']=fields({**summary,**result},mid)['business_priority']
         if summary.get('reply_state')!='pending':
@@ -120,11 +126,11 @@ def fields(summary, parent, now_ms=None):
     start=summary.get('priority_waiting_ms') if valid and summary.get('reply_state','pending')=='pending' else None
     if legacy_ad and summary.get('reply_state') == 'pending':
         start=summary.get('latest_customer_ms')
-    semantic_rank,semantic_closed=combine(summary,parent,code,rank)
+    semantic_rank,semantic_closed=combine(summary,parent,code,rank) if valid else (rank,False)
     if semantic_rank!=rank:
         reason=''
-    if code=='closed' and semantic_rank>1 and summary.get('reply_state')=='pending':
-        # A partial resolution can require another action even if local wording suggests closure.
+    if (code in (None,'closed') and semantic_rank is not None and semantic_rank>1
+            and summary.get('reply_state')=='pending' and not semantic_closed):
         start=summary.get('latest_customer_ms') or start
     rank=semantic_rank
     if rank and code not in ('promotion','test_notice') and active_danger:

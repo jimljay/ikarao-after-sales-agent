@@ -12,7 +12,7 @@ from app.priority_evidence import (aging, deadline_clauses, deadline_kind, low_p
 
 from app.shipping_priority import dispatch_cutoffs, shipping_action, timing_evidence
 
-VERSION = 8
+VERSION = 9
 HOUR = 3600000
 RETURN = re.compile(r'\b(?:return(?:ing)?|ship(?:ping)? (?:it|the unit) back|drop[ -]?off|prepaid|return label|rma|ups|fedex|courier|pack(?:ing)? (?:it|the|my)|box it up)\b|退运|退货|面单|寄回|交寄|取件|装箱|投递',re.I)
 PENDING = re.compile(r'\b(?:waiting|still need|not (?:yet )?(?:received|arrived)|any update|where is|checking in|following up|when will|status)\b|等(?:待|着)|未收到|没收到|进度|何时|催',re.I)
