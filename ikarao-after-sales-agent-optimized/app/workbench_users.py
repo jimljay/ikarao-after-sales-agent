@@ -51,9 +51,10 @@ def password_matches(password: str, stored: str) -> bool:
 
 
 class UserStore:
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, initialize: bool = True):
         self.path = path
-        self._schema(path)
+        if initialize:
+            self._schema(path)
 
     from app.stability_schema import once
 
@@ -188,11 +189,13 @@ class UserStore:
 
     def login(self, username: str, password: str, address: str, *, by_name=False):
         key=login_key(username)
-        now = time.time()
         # Serialize the check and counter update, including scrypt. This closes
         # the parallel-login loophole; small-team login volume is negligible.
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
+            # Record the issuance timestamp only after the writer lock is held
+            # so it is strictly ordered after any preceding revocation.
+            now = time.time()
             db.execute('DELETE FROM login_attempts WHERE expires<?', (now,))
             db.execute('DELETE FROM sessions WHERE expires<?', (now,))
             if by_name:
@@ -242,9 +245,120 @@ class UserStore:
                              'WHERE token=? AND expires>? AND active=1', (digest(token), time.time())).fetchone()
         return self.public(row) if row else None
 
+    # ------------------------------------------------------------------
+    # Read-only session/user metadata for forward_auth and Online Chat.
+    # These helpers never create/upgrade schema and never write the DB.
+    # ------------------------------------------------------------------
+
+    @contextmanager
+    def _read_connection(self):
+        if not self.path or not Path(self.path).is_file():
+            raise sqlite3.OperationalError('workbench users database missing')
+        db = sqlite3.connect(f'file:{Path(self.path)}?mode=ro', uri=True, timeout=5)
+        db.row_factory = sqlite3.Row
+        try:
+            yield db
+        finally:
+            db.close()
+
+    def _session_meta_from_row(self, row, session_hash: str):
+        if row is None:
+            return None
+        expires_at = float(row['expires'])
+        return {
+            'actor': self.public(row),
+            'session_id': session_hash,
+            'expires_at': expires_at,
+            'issued_at': expires_at - 43200.0,
+        }
+
+    def session_with_meta(self, raw_token: str):
+        if not raw_token or len(raw_token) > 128:
+            return None
+        return self.session_by_hash_with_meta(digest(raw_token))
+
+    def session_by_hash_with_meta(self, session_hash: str):
+        if not isinstance(session_hash, str) or len(session_hash) != 64:
+            return None
+        if any(ch not in '0123456789abcdef' for ch in session_hash):
+            return None
+        try:
+            with self._read_connection() as db:
+                row = db.execute(
+                    'SELECT users.*, sessions.expires AS session_expires '
+                    'FROM sessions JOIN users ON users.id=sessions.user_id '
+                    'WHERE sessions.token=? AND sessions.expires>? AND users.active=1',
+                    (session_hash, time.time()),
+                ).fetchone()
+        except (sqlite3.Error, OSError):
+            return None
+        if row is None:
+            return None
+        # Normalize 'expires' key expected by _session_meta_from_row.
+        data = dict(row)
+        data['expires'] = data.pop('session_expires')
+        return self._session_meta_from_row(data, session_hash)
+
+    def get_active_user(self, user_id: str):
+        if not isinstance(user_id, str) or not user_id or len(user_id) > 128:
+            return None
+        try:
+            with self._read_connection() as db:
+                row = db.execute(
+                    'SELECT * FROM users WHERE id=? AND active=1 LIMIT 1', (user_id,)
+                ).fetchone()
+        except (sqlite3.Error, OSError):
+            return None
+        return self.public(row) if row else None
+
+    def list_active_colleagues(self):
+        try:
+            with self._read_connection() as db:
+                rows = db.execute(
+                    "SELECT * FROM users WHERE active=1 AND role IN ('staff','admin') "
+                    "ORDER BY created_at, id"
+                ).fetchall()
+        except (sqlite3.Error, OSError):
+            return []
+        return [self.public(row) for row in rows]
+
+    def session_hashes_for_user(self, user_id: str):
+        if not isinstance(user_id, str) or not user_id:
+            return []
+        try:
+            with self._read_connection() as db:
+                rows = db.execute(
+                    'SELECT token FROM sessions WHERE user_id=? ORDER BY expires DESC',
+                    (user_id,),
+                ).fetchall()
+        except (sqlite3.Error, OSError):
+            return []
+        return [row['token'] for row in rows]
+
     def logout(self, token: str):
+        self.logout_with_revocation(token)
+
+    def logout_with_revocation(self, token: str):
         with self.connection() as db:
-            db.execute('DELETE FROM sessions WHERE token=?', (digest(token),))
+            db.execute('BEGIN IMMEDIATE')
+            revoked_at = time.time()
+            row = db.execute(
+                'SELECT token,user_id FROM sessions WHERE token=?', (digest(token),)
+            ).fetchone()
+            session_ids = []
+            user_id = None
+            if row:
+                session_ids = [row['token']]
+                user_id = row['user_id']
+                db.execute('DELETE FROM sessions WHERE token=?', (row['token'],))
+            db.commit()
+        return {
+            'user_id': user_id,
+            'session_ids': session_ids,
+            'revoked_at': revoked_at,
+            'revoke_user': False,
+            'reason': 'logout',
+        }
 
     def users(self):
         with self.connection() as db:
@@ -267,12 +381,25 @@ class UserStore:
             raise AccountError('该登录名称已被使用。') from None
 
     def update(self, actor: dict, uid: str, name: str, role: str, active: bool, password: str = '',username: str | None = None,revision: int | None = None):
+        self.update_with_revocation(
+            actor,
+            uid,
+            name,
+            role,
+            active,
+            password,
+            username,
+            revision,
+        )
+
+    def update_with_revocation(self, actor: dict, uid: str, name: str, role: str, active: bool, password: str = '',username: str | None = None,revision: int | None = None):
         if role not in ('staff', 'admin'):
             raise AccountError('无效角色。')
         hashed = password_hash(password) if password else ''
         try:
             with self.connection() as db:
                 db.execute('BEGIN IMMEDIATE')
+                revoked_at = time.time()
                 self.require_admin(db,actor)
                 old = db.execute('SELECT * FROM users WHERE id=?', (uid,)).fetchone()
                 if not old:raise AccountError('账号不存在。')
@@ -283,22 +410,44 @@ class UserStore:
                     if count <= 1:raise AccountError('至少保留一名启用的管理员。')
                 db.execute('UPDATE users SET username=?,name=?,role=?,active=?,password=?,name_login=?,revision=revision+1 WHERE id=?',
                            (new_username,name, role, int(active), hashed or old['password'],mode,uid))
+                session_ids = [
+                    row['token']
+                    for row in db.execute(
+                        'SELECT token FROM sessions WHERE user_id=? ORDER BY expires DESC',
+                        (uid,),
+                    ).fetchall()
+                ]
                 db.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
                 self._clear_username_attempts(db,old['username'],new_username)
                 self._clear_username_attempts(db,old['name'],name)
                 self.audit(db, actor['username'], 'account_updated_sessions_revoked', old['username'],actor['id'],uid,
                            {'old_username':old['username'],'new_username':new_username})
+                db.commit()
         except sqlite3.IntegrityError:raise AccountError('该用户名已存在，原账号和登录状态未修改。') from None
+        return {
+            'user_id': uid,
+            'session_ids': session_ids,
+            'revoked_at': revoked_at,
+            'revoke_user': True,
+            'reason': 'account_updated',
+        }
 
     @staticmethod
     def _clear_username_attempts(db,old,new):
         if old!=new:db.execute('DELETE FROM login_attempts WHERE bucket IN (?,?)',(digest('user:'+login_key(old)),digest('user:'+login_key(new))))
 
     def edit_profile(self,actor,revision,username,name,current_token):
+        result = self.edit_profile_with_revocation(
+            actor, revision, username, name, current_token
+        )
+        return result['token'], result['user']
+
+    def edit_profile_with_revocation(self,actor,revision,username,name,current_token):
         new_token=secrets.token_urlsafe(32)
         try:
             with self.connection() as db:
                 db.execute('BEGIN IMMEDIATE')
+                revoked_at = time.time()
                 old=db.execute('SELECT * FROM users WHERE id=? AND active=1',(actor['id'],)).fetchone()
                 session=db.execute('SELECT expires FROM sessions WHERE token=? AND user_id=? AND expires>?',
                     (digest(current_token),actor['id'],time.time())).fetchone()
@@ -308,6 +457,13 @@ class UserStore:
                 db.execute('UPDATE users SET username=?,name=?,name_login=?,revision=revision+1 WHERE id=?',(username,name,mode,actor['id']))
                 # Rotate the current authenticated session and revoke other
                 # copies without making the user abandon their open composer.
+                session_ids = [
+                    row['token']
+                    for row in db.execute(
+                        'SELECT token FROM sessions WHERE user_id=? ORDER BY expires DESC',
+                        (actor['id'],),
+                    ).fetchall()
+                ]
                 db.execute('DELETE FROM sessions WHERE user_id=?',(actor['id'],))
                 db.execute('INSERT INTO sessions VALUES (?,?,?)',(digest(new_token),actor['id'],session['expires']))
                 self._clear_username_attempts(db,old['username'],username)
@@ -315,19 +471,47 @@ class UserStore:
                 self.audit(db,old['username'],'own_profile_updated',username,actor['id'],actor['id'],
                     {'old_username':old['username'],'new_username':username,'old_name':old['name'],'new_name':name})
                 updated=db.execute('SELECT * FROM users WHERE id=?',(actor['id'],)).fetchone()
-            return new_token,self.public(updated)
+                db.commit()
+            return {
+                'token': new_token,
+                'user': self.public(updated),
+                'user_id': actor['id'],
+                'session_ids': session_ids,
+                'revoked_at': revoked_at,
+                'revoke_user': False,
+                'reason': 'profile_updated',
+            }
         except sqlite3.IntegrityError:raise AccountError('该用户名已存在，原账号和登录状态未修改。') from None
 
     def change_password(self, actor: dict, old_password: str, new_password: str):
+        self.change_password_with_revocation(actor, old_password, new_password)
+
+    def change_password_with_revocation(self, actor: dict, old_password: str, new_password: str):
         hashed = password_hash(new_password)
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
+            revoked_at = time.time()
             row = db.execute('SELECT username,password FROM users WHERE id=? AND active=1', (actor['id'],)).fetchone()
             if not row or not password_matches(old_password, row['password']):
                 raise AccountError('原密码不正确。')
             db.execute('UPDATE users SET password=?,revision=revision+1 WHERE id=?', (hashed, actor['id']))
+            session_ids = [
+                r['token']
+                for r in db.execute(
+                    'SELECT token FROM sessions WHERE user_id=? ORDER BY expires DESC',
+                    (actor['id'],),
+                ).fetchall()
+            ]
             db.execute('DELETE FROM sessions WHERE user_id=?', (actor['id'],))
             self.audit(db,row['username'],'password_changed',row['username'],actor['id'],actor['id'])
+            db.commit()
+        return {
+            'user_id': actor['id'],
+            'session_ids': session_ids,
+            'revoked_at': revoked_at,
+            'revoke_user': True,
+            'reason': 'password_changed',
+        }
 
     def audit_log(self, offset=0):
         with self.connection() as db:

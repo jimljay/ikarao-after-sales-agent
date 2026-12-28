@@ -1,0 +1,8 @@
+FROM python:3.12-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8090
+COPY requirements-chat.txt constraints-tested.txt ./
+RUN pip install --no-cache-dir --only-binary=:all: -r requirements-chat.txt -c constraints-tested.txt && pip check
+COPY app/ ./app/
+COPY scripts/start_chat_container.py ./scripts/start_chat_container.py
+CMD ["python3", "scripts/start_chat_container.py"]

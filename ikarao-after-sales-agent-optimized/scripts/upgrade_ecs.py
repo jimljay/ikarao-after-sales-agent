@@ -23,9 +23,23 @@ import time
 import urllib.request
 import uuid
 
+INTERNAL_NETWORK = 'ikarao-chat-internal'
+INTERNAL_SUBNET = '172.30.10.0/24'
+CHAT_CONTAINER = 'ikarao-chat-api'
+CHAT_VOLUME = 'ikarao-chat-data'
+CHAT_IP = '172.30.10.20'
+CADDY_IP = '172.30.10.2'
+AGENT_IPS = ('172.30.10.10', '172.30.10.11')
+AGENT_ALIAS = 'ikarao-agent'
+AGENT_CANDIDATE_ALIAS = 'ikarao-agent-candidate'
 
-def docker(*args, timeout=120, capture=True):
-    return subprocess.run(['docker',*args],check=True,text=True,capture_output=capture,timeout=timeout)
+
+class DeploymentPreflightError(RuntimeError):
+    """Deployment preflight failed before switching traffic."""
+
+
+def docker(*args, timeout=120, capture=True, input=None):
+    return subprocess.run(['docker',*args],check=True,text=True,capture_output=capture,timeout=timeout,input=input)
 
 
 def inspect(name):return json.loads(docker('inspect',name).stdout)[0]
@@ -195,7 +209,7 @@ def account_signature(root):
     return hashlib.sha256(repr(values).encode()).hexdigest(),len(values)
 
 
-def protected_https(domain,secret):
+def protected_https(domain,secret,expected_online_chat_enabled=False):
     def request(path,method='GET',payload=None,cookie=None,origin=None,cron=None):
         connection=http.client.HTTPSConnection(domain,443,context=ssl.create_default_context(),timeout=20)
         connection._create_connection=lambda *a,**kw:socket.create_connection(('127.0.0.1',443),20)
@@ -214,10 +228,13 @@ def protected_https(domain,secret):
     if request('/review/users')[0] != 401:
         raise RuntimeError('Account administration is accessible without a session')
     status,body,_=request('/workbench')
-    from pathlib import Path
     import re
-    source=(Path(__file__).parents[1]/'app/static/workbench.html').read_text()
-    source=source.replace('/*__FEATURES__*/',(Path(__file__).parents[1]/'app/static/workbench_features.js').read_text())
+    import sys
+    project_root = Path(__file__).resolve().parent.parent
+    if str(project_root) not in sys.path:
+        sys.path.insert(0, str(project_root))
+    from app.workbench_page import render_workbench_html
+    source=render_workbench_html(online_chat_enabled=bool(expected_online_chat_enabled))
     served=body.decode()
     nonce=re.search(r'<style nonce="([^"]+)"',served)
     if status!=200 or not nonce or served.replace(nonce.group(1),'__NONCE__')!=source:
@@ -397,8 +414,13 @@ def policy(old):
     return name
 
 
+PROBE_PORT = 8081
+
+
 def probe(route):
-    with urllib.request.urlopen('http://127.0.0.1:8081/'+route,timeout=3) as response:
+    with urllib.request.urlopen(
+        f'http://127.0.0.1:{PROBE_PORT}/' + route, timeout=3
+    ) as response:
         if response.status!=200:raise RuntimeError('probe error')
         return json.load(response)
 
@@ -433,6 +455,623 @@ def verify_idle(roots, extra_dbs=()):
                 raise RuntimeError('In-flight human send, retry upgrade later')
 
 
+def _parse_online_chat_bool(value, default=False):
+    if type(value) is bool:
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ('1', 'true', 'yes', 'on'):
+        return True
+    if text in ('0', 'false', 'no', 'off', ''):
+        return False
+    return default
+
+
+def _container_env(container):
+    if not isinstance(container, dict):
+        return {}
+    values = {}
+    for entry in (container.get('Config') or {}).get('Env') or []:
+        if isinstance(entry, str) and '=' in entry:
+            key, value = entry.split('=', 1)
+            values[key] = value
+    return values
+
+
+def _read_env_file(path):
+    path = Path(path)
+    if not path.is_file():
+        raise DeploymentPreflightError('Chat 环境文件不存在')
+    values = {}
+    for raw in path.read_text(encoding='utf-8').splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('export '):
+            line = line[7:].strip()
+        if '=' not in line:
+            continue
+        key, value = line.split('=', 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key:
+            values[key] = value
+    return values
+
+
+def read_agent_online_chat_enabled(agent_container_env):
+    if not agent_container_env:
+        return False
+    return _parse_online_chat_bool(agent_container_env.get('AGENT_ONLINE_CHAT_ENABLED', 'false'))
+
+
+def read_chat_api_online_chat_enabled(chat_container_env):
+    if not chat_container_env:
+        return False
+    return _parse_online_chat_bool(chat_container_env.get('CHAT_API_ONLINE_CHAT_ENABLED', 'false'))
+
+
+def resolve_online_chat_flags(agent_env, chat_env):
+    for forbidden in ('CHAT_API_ONLINE_CHAT_ENABLED', 'CHAT_INTERNAL_PROXY_SECRET'):
+        if forbidden in agent_env:
+            raise DeploymentPreflightError('严禁将 Chat API 专属变量写入 Agent 容器环境：' + forbidden)
+    agent_enabled = read_agent_online_chat_enabled(agent_env)
+    chat_enabled = read_chat_api_online_chat_enabled(chat_env)
+    if agent_enabled != chat_enabled:
+        raise DeploymentPreflightError('AGENT_ONLINE_CHAT_ENABLED 与 CHAT_API_ONLINE_CHAT_ENABLED 不一致，拒绝升级')
+    return bool(agent_enabled and chat_enabled)
+
+
+def discover_chat_container(name=CHAT_CONTAINER):
+    try:
+        return inspect(name)
+    except Exception:
+        return None
+
+
+def _chat_env_from_sources(chat_container, chat_env_file=None):
+    # The live container's Config.Env is authoritative. Never let a local
+    # env file override (and hide drift in) the running container config.
+    if chat_container is not None:
+        return _container_env(chat_container)
+    if chat_env_file is not None:
+        return _read_env_file(chat_env_file)
+    return {}
+
+
+def _trusted_list(env, key, expected):
+    raw = env.get(key, '')
+    entries = [part.strip() for part in str(raw).split(',') if part.strip()]
+    if not entries or any('/' in entry for entry in entries):
+        raise DeploymentPreflightError(f'{key} 必须只包含精确受信 IP')
+    if set(entries) != set(expected):
+        raise DeploymentPreflightError(f'{key} 与预批准精确 IP 列表不一致')
+    return set(entries)
+
+
+def _network_subnet_ok(network):
+    if not isinstance(network, dict):
+        return False
+    if 'Internal' in network and network.get('Internal') is not True:
+        return False
+    configs = (network.get('IPAM') or {}).get('Config') or []
+    subnets = {entry.get('Subnet') for entry in configs if isinstance(entry, dict)}
+    return INTERNAL_SUBNET in subnets
+
+
+def _choose_agent_ips(old):
+    networks = (old.get('NetworkSettings') or {}).get('Networks') or {}
+    attached = networks.get(INTERNAL_NETWORK) or {}
+    existing_ip = attached.get('IPAddress') or ''
+    if existing_ip in AGENT_IPS:
+        original = existing_ip
+        candidate = AGENT_IPS[1] if existing_ip == AGENT_IPS[0] else AGENT_IPS[0]
+    else:
+        if existing_ip:
+            raise DeploymentPreflightError('现有 Agent 内部网络 IP 不在预批准列表')
+        original = AGENT_IPS[1]
+        candidate = AGENT_IPS[0]
+    return original, candidate
+
+
+def _is_caddy_container(container):
+    name = str(container.get('Name') or '').lstrip('/').lower()
+    image = str(
+        container.get('Image')
+        or ((container.get('Config') or {}).get('Image'))
+        or ''
+    ).lower()
+    labels = (container.get('Config') or {}).get('Labels') or {}
+    return (
+        name in ('caddy', 'ikarao-caddy')
+        or 'caddy' in name
+        or 'caddy' in image
+        or labels.get('com.docker.compose.service') == 'caddy'
+    )
+
+
+def verify_caddy_network_identity(network):
+    """Verify any configured Caddy container owns the exact trusted IP."""
+    try:
+        all_containers = containers(True)
+    except Exception:
+        all_containers = []
+    caddy_containers = [c for c in all_containers if _is_caddy_container(c)]
+    if len(caddy_containers) > 1:
+        raise DeploymentPreflightError('检测到多个 Caddy 容器，无法确认受信代理身份')
+    if not caddy_containers:
+        raise DeploymentPreflightError('未找到已配置的 Caddy 容器，无法确认受信代理身份')
+    network_owner = None
+    net_containers = network.get('Containers') if isinstance(network, dict) else None
+    if isinstance(net_containers, dict):
+        for cid, entry in net_containers.items():
+            if not isinstance(entry, dict):
+                continue
+            address = str(entry.get('IPv4Address') or '').split('/')[0]
+            if address == CADDY_IP:
+                network_owner = (
+                    str(cid),
+                    str(entry.get('Name') or '').lstrip('/'),
+                )
+                break
+    if caddy_containers:
+        caddy = caddy_containers[0]
+        endpoint = (
+            ((caddy.get('NetworkSettings') or {}).get('Networks') or {})
+            .get(INTERNAL_NETWORK)
+        )
+        if not endpoint:
+            raise DeploymentPreflightError('Caddy 容器未接入 ikarao-chat-internal 网络')
+        ipam_ip = ((endpoint.get('IPAMConfig') or {}).get('IPv4Address') or '')
+        actual_ip = endpoint.get('IPAddress') or ''
+        if ipam_ip and ipam_ip != CADDY_IP:
+            raise DeploymentPreflightError('Caddy 内部网络静态 IP 不是预批准的 172.30.10.2')
+        if actual_ip and actual_ip != CADDY_IP:
+            raise DeploymentPreflightError('Caddy 内部网络运行 IP 不是预批准的 172.30.10.2')
+        if not ipam_ip and not actual_ip:
+            raise DeploymentPreflightError('Caddy 内部网络缺少静态 IP 配置')
+        if network_owner is None:
+            raise DeploymentPreflightError(
+                '未找到受信代理 IP 172.30.10.2 的持有容器，无法确认 Caddy 实际运行地址'
+            )
+        caddy_id = str(caddy.get('Id') or '')
+        caddy_name = str(caddy.get('Name') or '').lstrip('/')
+        if network_owner[0] != caddy_id and network_owner[1] != caddy_name:
+            raise DeploymentPreflightError('信任 IP 172.30.10.2 被其他容器占用')
+        return caddy
+    raise DeploymentPreflightError('未找到已配置的 Caddy 容器，无法确认受信代理身份')
+
+
+def preflight_chat_deployment(old, root, agent_env, chat_env, chat_container):
+    if chat_container is None:
+        raise DeploymentPreflightError('ikarao-chat-api 容器不存在')
+    if not (chat_container.get('Id') or chat_container.get('Image')):
+        raise DeploymentPreflightError('ikarao-chat-api 镜像/容器信息不完整')
+    for key in ('WORKBENCH_FORWARD_AUTH_SECRET', 'CHAT_SERVICE_SECRET'):
+        if not str(agent_env.get(key) or '').strip():
+            raise DeploymentPreflightError('Agent 内部密钥配置缺失：' + key)
+    for key in ('CHAT_INTERNAL_PROXY_SECRET', 'CHAT_SERVICE_SECRET'):
+        if not str(chat_env.get(key) or '').strip():
+            raise DeploymentPreflightError('Chat API 内部密钥配置缺失：' + key)
+    if str(agent_env.get('CHAT_SERVICE_SECRET')) != str(chat_env.get('CHAT_SERVICE_SECRET')):
+        raise DeploymentPreflightError('Agent 与 Chat API 的 CHAT_SERVICE_SECRET 不一致')
+    _trusted_list(agent_env, 'WORKBENCH_TRUSTED_PROXY_IPS', {CADDY_IP})
+    _trusted_list(agent_env, 'WORKBENCH_TRUSTED_INTERNAL_IPS', {CHAT_IP})
+    _trusted_list(chat_env, 'CHAT_TRUSTED_PROXY_IPS', {CADDY_IP})
+    _trusted_list(chat_env, 'CHAT_TRUSTED_INTERNAL_IPS', set(AGENT_IPS))
+    if chat_env.get('CHAT_API_ONLINE_CHAT_ENABLED') is not None:
+        if not read_chat_api_online_chat_enabled(chat_env):
+            raise DeploymentPreflightError('Chat API 在线聊天硬开关未开启')
+    mounts = chat_container.get('Mounts') or []
+    data_mount = next((m for m in mounts if m.get('Destination') == '/app/.data'), None)
+    if not data_mount or not data_mount.get('RW'):
+        raise DeploymentPreflightError('ikarao-chat-api 缺少独立 /app/.data 卷')
+    if data_mount.get('Type') not in (None, 'volume'):
+        raise DeploymentPreflightError('ikarao-chat-api /app/.data 必须使用独立卷')
+    volume_name = data_mount.get('Name') or ''
+    if volume_name and volume_name != CHAT_VOLUME:
+        raise DeploymentPreflightError('ikarao-chat-api 必须使用独立卷 ikarao-chat-data')
+    source = data_mount.get('Source')
+    if source:
+        try:
+            source_path = Path(source).resolve()
+            agent_root = Path(root).resolve()
+        except OSError as exc:
+            raise DeploymentPreflightError('无法解析 Chat 数据卷路径') from exc
+        if (source_path == agent_root or source_path in agent_root.parents
+                or agent_root in source_path.parents):
+            raise DeploymentPreflightError('Chat 数据卷路径与 Agent 数据卷重叠')
+    try:
+        volume_data = docker('volume', 'inspect', CHAT_VOLUME)
+        if not (volume_data.stdout or '').strip():
+            raise DeploymentPreflightError('ikarao-chat-data 卷不存在')
+        parsed_volume = json.loads(volume_data.stdout)
+        if not parsed_volume:
+            raise DeploymentPreflightError('ikarao-chat-data 卷不存在')
+    except DeploymentPreflightError:
+        raise
+    except Exception as exc:
+        raise DeploymentPreflightError('ikarao-chat-data 卷不存在') from exc
+    try:
+        network_data = json.loads(docker('network', 'inspect', INTERNAL_NETWORK).stdout)
+        if isinstance(network_data, list):
+            network = network_data[0] if network_data else None
+        else:
+            network = network_data
+        if not _network_subnet_ok(network):
+            raise DeploymentPreflightError('ikarao-chat-internal 网络/子网配置不符合要求')
+        verify_caddy_network_identity(network)
+    except DeploymentPreflightError:
+        raise
+    except Exception as exc:
+        raise DeploymentPreflightError('ikarao-chat-internal 内部网络不存在') from exc
+    chat_networks = ((chat_container.get('NetworkSettings') or {}).get('Networks') or {})
+    if set(chat_networks.keys()) != {INTERNAL_NETWORK}:
+        raise DeploymentPreflightError('ikarao-chat-api 存在预期之外的 Docker 网络')
+    chat_endpoint = chat_networks.get(INTERNAL_NETWORK) or {}
+    chat_ip = chat_endpoint.get('IPAddress') or ''
+    chat_ipam_ip = ((chat_endpoint.get('IPAMConfig') or {}).get('IPv4Address') or '')
+    if chat_ip and chat_ip != CHAT_IP:
+        raise DeploymentPreflightError('ikarao-chat-api 内部网络运行 IP 错误')
+    if chat_ipam_ip and chat_ipam_ip != CHAT_IP:
+        raise DeploymentPreflightError('ikarao-chat-api 内部网络静态 IP 错误')
+    if CHAT_IP not in (chat_ip, chat_ipam_ip):
+        raise DeploymentPreflightError('ikarao-chat-api 内部网络静态 IP 错误')
+    chat_aliases = chat_endpoint.get('Aliases') or []
+    if 'chat-api' not in chat_aliases:
+        raise DeploymentPreflightError('ikarao-chat-api 缺少 chat-api 服务别名')
+    host_config = chat_container.get('HostConfig') or {}
+    if host_config.get('PortBindings'):
+        raise DeploymentPreflightError('ikarao-chat-api 不应发布宿主机端口')
+    network_ports = ((chat_container.get('NetworkSettings') or {}).get('Ports') or {})
+    if any(bindings for bindings in network_ports.values()):
+        raise DeploymentPreflightError('ikarao-chat-api 存在意外端口映射')
+    exposed_ports = set(
+        ((chat_container.get('Config') or {}).get('ExposedPorts') or {}).keys()
+    )
+    if exposed_ports - {'8090/tcp'}:
+        raise DeploymentPreflightError('ikarao-chat-api 暴露了非预期端口')
+    extra_mounts = [m for m in mounts if m.get('Destination') != '/app/.data']
+    if extra_mounts:
+        raise DeploymentPreflightError('ikarao-chat-api 存在非预期挂载')
+    original_ip, candidate_ip = _choose_agent_ips(old)
+    return {
+        'chat_env': chat_env,
+        'chat_container_name': CHAT_CONTAINER,
+        'chat_container_id': chat_container.get('Id') or CHAT_CONTAINER,
+        'agent_original_ip': original_ip,
+        'agent_candidate_ip': candidate_ip,
+        'internal_network': INTERNAL_NETWORK,
+        'agent_alias': AGENT_ALIAS,
+        'service_secret': str(agent_env.get('CHAT_SERVICE_SECRET')),
+        'agent_env': dict(agent_env),
+        'chat_env': dict(chat_env),
+    }
+
+
+def connect_agent_internal_network(container_id, ip, alias=AGENT_ALIAS):
+    command = ['network', 'connect', '--ip', ip]
+    if alias:
+        command.extend(['--alias', alias])
+    command.extend([INTERNAL_NETWORK, container_id])
+    docker(*command)
+
+
+def _verify_agent_internal_aliases(aliases, alias, *, require_present):
+    """Enforce the strict single-role alias contract for the internal network."""
+    values = [str(item) for item in (aliases or [])]
+    if alias == AGENT_CANDIDATE_ALIAS:
+        if AGENT_ALIAS in values:
+            raise DeploymentPreflightError(
+                '候选 Agent 网络别名不得同时包含生产别名 ikarao-agent'
+            )
+        if alias not in values and (require_present or values):
+            raise DeploymentPreflightError(
+                '候选 Agent 缺少精确的 ikarao-agent-candidate 网络别名'
+            )
+    elif alias == AGENT_ALIAS:
+        if AGENT_CANDIDATE_ALIAS in values:
+            raise DeploymentPreflightError(
+                '生产 Agent 网络别名不得同时包含候选别名 ikarao-agent-candidate'
+            )
+        if alias not in values and (require_present or values):
+            raise DeploymentPreflightError(
+                'Agent internal network alias verification failed'
+            )
+    elif alias and alias not in values and (require_present or values):
+        raise DeploymentPreflightError(
+            'Agent internal network alias verification failed'
+        )
+    return True
+
+
+def verify_agent_internal_network_prestart(
+    container_id, expected_ip, alias=AGENT_ALIAS
+):
+    """Validate the requested static IP/alias before the container starts."""
+    container = inspect(container_id)
+    networks = (container.get('NetworkSettings') or {}).get('Networks') or {}
+    endpoint = networks.get(INTERNAL_NETWORK)
+    if not endpoint:
+        raise RuntimeError('Agent container is not attached to the internal chat network')
+    ipam_ip = ((endpoint.get('IPAMConfig') or {}).get('IPv4Address') or '')
+    actual_ip = endpoint.get('IPAddress') or ''
+    if ipam_ip and ipam_ip != expected_ip:
+        raise RuntimeError('Agent internal network IPAM IP verification failed')
+    if actual_ip and actual_ip != expected_ip:
+        raise RuntimeError('Agent internal network pre-start IP verification failed')
+    if not ipam_ip and not actual_ip:
+        raise RuntimeError('Agent internal network IPAM configuration missing')
+    aliases = endpoint.get('Aliases') or []
+    _verify_agent_internal_aliases(aliases, alias, require_present=False)
+    return True
+
+
+def verify_agent_internal_network_running(
+    container_id, expected_ip, alias=AGENT_ALIAS
+):
+    """Validate the actual running IPv4 address and service alias."""
+    container = inspect(container_id)
+    networks = (container.get('NetworkSettings') or {}).get('Networks') or {}
+    endpoint = networks.get(INTERNAL_NETWORK)
+    if not endpoint:
+        raise RuntimeError('Agent container is not attached to the internal chat network')
+    ip = endpoint.get('IPAddress') or ''
+    ipam_ip = ((endpoint.get('IPAMConfig') or {}).get('IPv4Address') or '')
+    if ip != expected_ip:
+        raise RuntimeError('Agent internal network running IP verification failed')
+    if ipam_ip and ipam_ip != expected_ip:
+        raise RuntimeError('Agent internal network IPAM IP verification failed')
+    aliases = endpoint.get('Aliases') or []
+    _verify_agent_internal_aliases(aliases, alias, require_present=True)
+    return True
+
+
+def verify_agent_internal_network(container_id, expected_ip, alias=AGENT_ALIAS):
+    return verify_agent_internal_network_running(container_id, expected_ip, alias=alias)
+
+
+def ensure_agent_internal_network(
+    container_id, expected_ip, *, started=None, alias=AGENT_ALIAS
+):
+    if started is None:
+        started = bool((inspect(container_id).get('State') or {}).get('Running'))
+    try:
+        connect_agent_internal_network(container_id, expected_ip, alias=alias)
+    except Exception:
+        pass
+    if started:
+        verify_agent_internal_network_running(container_id, expected_ip, alias=alias)
+    else:
+        verify_agent_internal_network_prestart(
+            container_id, expected_ip, alias=alias
+        )
+    return True
+
+
+_INTERNAL_PROBE_PROGRAM = """import json,sys,urllib.request,urllib.error
+cfg=json.load(sys.stdin)
+headers={'X-Chat-Service-Secret':cfg['secret']}
+method=cfg.get('method') or 'GET'
+data=None
+if method != 'GET':
+    data=json.dumps(cfg.get('json_body') or {}).encode('utf-8')
+    headers['Content-Type']='application/json'
+req=urllib.request.Request(cfg['url'],data=data,headers=headers,method=method)
+opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+status=0
+body={}
+try:
+    response=opener.open(req,timeout=4)
+    status=response.status
+    body=json.load(response)
+except urllib.error.HTTPError as exc:
+    status=exc.code
+except Exception:
+    status=0
+print(json.dumps({'status':status,'body':body if isinstance(body,dict) else {}}))
+"""
+
+
+def _docker_internal_probe(
+    container_id,
+    url,
+    secret,
+    expect_key=None,
+    *,
+    method='GET',
+    json_body=None,
+    expect_value=True,
+    validator=None,
+):
+    payload = json.dumps({
+        'url': url,
+        'secret': secret,
+        'method': method,
+        'json_body': json_body or {},
+    })
+    result = docker(
+        'exec', '-i', container_id,
+        'python', '-c', _INTERNAL_PROBE_PROGRAM,
+        input=payload,
+    )
+    lines = [line.strip() for line in (result.stdout or '').splitlines() if line.strip()]
+    if not lines:
+        raise RuntimeError('Internal auth probe returned no output')
+    try:
+        parsed = json.loads(lines[-1])
+    except Exception as exc:
+        raise RuntimeError('Internal auth probe returned invalid output') from exc
+    body = parsed.get('body') if isinstance(parsed, dict) else {}
+    status = parsed.get('status') if isinstance(parsed, dict) else None
+    if status != 200 or not isinstance(body, dict):
+        code = body.get('code') if isinstance(body, dict) else None
+        detail = f" status={status}" + (f" code={code}" if code else '')
+        raise RuntimeError('Internal auth probe failed:' + detail)
+    if expect_key is not None and body.get(expect_key) is not expect_value:
+        raise RuntimeError('Internal auth probe failed')
+    if validator is not None:
+        validator(body)
+    return body
+
+
+def validate_gate_refresh_payload(body):
+    """Require a fresh successful gate probe and an enabled deployment."""
+    if not isinstance(body, dict):
+        raise RuntimeError('Chat gate refresh probe failed: invalid payload')
+    if (
+        body.get('refreshed') is not True
+        or body.get('gate_state') != 'enabled'
+        or body.get('deploy_enabled') is not True
+    ):
+        error = body.get('refresh_error')
+        suffix = f" ({error})" if error else ''
+        raise RuntimeError(
+            'Chat gate refresh probe failed: fresh gate probe and enabled deployment not confirmed'
+            + suffix
+        )
+    return True
+
+
+def probe_agent_to_chat(
+    agent_container_id,
+    secret,
+    chat_url=None,
+    *,
+    agent_env=None,
+    expect_key='deploy_enabled',
+):
+    configured = None
+    if chat_url:
+        configured = chat_url
+    elif isinstance(agent_env, dict):
+        configured = agent_env.get('CHAT_API_INTERNAL_URL')
+    base = (configured or 'http://chat-api:8090').rstrip('/')
+    return _docker_internal_probe(
+        agent_container_id,
+        base + '/internal/chat/status',
+        secret,
+        expect_key,
+    )
+
+
+def probe_chat_to_agent(
+    chat_container_id,
+    secret,
+    agent_ip=None,
+    *,
+    chat_env=None,
+    agent_url=None,
+):
+    configured = None
+    if agent_url:
+        configured = agent_url
+    elif isinstance(chat_env, dict):
+        configured = chat_env.get('CHAT_AGENT_INTERNAL_URL')
+    if configured:
+        base = str(configured).rstrip('/')
+    elif agent_ip:
+        base = f'http://{agent_ip}:8080'
+    else:
+        base = 'http://ikarao-agent:8080'
+    return _docker_internal_probe(
+        chat_container_id,
+        base + '/internal/auth/chat-gate',
+        secret,
+        'enabled',
+    )
+
+
+def trigger_chat_gate_refresh(
+    agent_container_id,
+    secret,
+    *,
+    probe_url=None,
+    chat_url=None,
+    agent_env=None,
+):
+    """Trigger gate refresh from the trusted Agent container (never chat-api)."""
+    configured = None
+    if chat_url:
+        configured = chat_url
+    elif isinstance(agent_env, dict):
+        configured = agent_env.get('CHAT_API_INTERNAL_URL')
+    base = (configured or 'http://chat-api:8090').rstrip('/')
+    body = {}
+    if probe_url:
+        body['probe_url'] = probe_url
+    return _docker_internal_probe(
+        agent_container_id,
+        base + '/internal/chat/gate-refresh',
+        secret,
+        None,
+        method='POST',
+        json_body=body,
+        validator=validate_gate_refresh_payload,
+    )
+
+
+def trigger_rollback_chat_gate_refresh(
+    agent_container_id,
+    secret,
+    *,
+    attempts=3,
+    chat_url=None,
+    agent_env=None,
+):
+    """Refresh the rollback gate with bounded retries for startup transients."""
+    last_error = None
+    refresh_kwargs = {}
+    if chat_url is not None:
+        refresh_kwargs['chat_url'] = chat_url
+    if agent_env is not None:
+        refresh_kwargs['agent_env'] = agent_env
+    for attempt in range(attempts):
+        try:
+            return trigger_chat_gate_refresh(
+                agent_container_id, secret, **refresh_kwargs
+            )
+        except Exception as exc:
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(0.5 * (attempt + 1))
+    raise RuntimeError(
+        'Rollback failed: restored agent could not refresh chat deployment gate'
+    ) from last_error
+
+
+def verify_internal_auth_probes(
+    agent_container_id,
+    chat_container_id,
+    secret,
+    agent_ip=None,
+    *,
+    agent_env=None,
+    chat_env=None,
+    agent_url=None,
+    agent_to_chat_expect_key='deploy_enabled',
+):
+    probe_agent_to_chat(
+        agent_container_id,
+        secret,
+        agent_env=agent_env,
+        expect_key=agent_to_chat_expect_key,
+    )
+    probe_chat_to_agent(
+        chat_container_id,
+        secret,
+        agent_ip=agent_ip,
+        chat_env=chat_env,
+        agent_url=agent_url,
+    )
+    return {'agent_to_chat': True, 'chat_to_agent': True}
+
+
 def restore(backup):
     state=json.loads((backup/'upgrade.json').read_text())
     protected_roots = [Path(p) for p in state.get('roots') or [state['root']]]
@@ -440,7 +1079,25 @@ def restore(backup):
     old=inspect(state['original'])
     if old['Id']!=state['original'] or old['Name'].lstrip('/') not in (name,state['previous']):
         raise RuntimeError('Original identity changed; manual inspection required')
-    candidate=next((c for c in containers(True) if c['Name'].lstrip('/')==name),None)
+    candidate_ids = {
+        value
+        for value in (state.get('candidate_id'), state.get('candidate_container'))
+        if value
+    }
+    candidate=next(
+        (
+            c
+            for c in containers(True)
+            if c['Id'] != old['Id']
+            and c['Id'] != state.get('original')
+            and (
+                c['Name'].lstrip('/') == name
+                or (state.get('candidate_container') and c['Name'].lstrip('/') == state.get('candidate_container'))
+                or (state.get('candidate_id') and c['Id'] == state.get('candidate_id'))
+            )
+        ),
+        None,
+    )
     if candidate and candidate['Id']!=old['Id']:
         if (candidate['Config'].get('Labels') or {}).get(LABEL)!=state['release']:
             raise RuntimeError('Refusing to replace an unrelated container')
@@ -476,10 +1133,21 @@ def restore(backup):
         fsync_directory(manifest.parent)
     if old['Name'].lstrip('/')!=name:docker('rename',old['Id'],name)
     if policy(old)!=state['policy']:docker('update','--restart='+state['policy'],old['Id'])
-    if not old['State']['Running']:docker('start',old['Id'])
+    old_running = bool((inspect(old['Id']).get('State') or {}).get('Running'))
+    if state.get('chat_deploy_enabled'):
+        ensure_agent_internal_network(
+            old['Id'],
+            state.get('chat_agent_original_ip') or AGENT_IPS[1],
+            started=old_running,
+        )
+    if not old_running:docker('start',old['Id'])
     current=inspect(name)
     if current['Id']!=old['Id'] or not current['State']['Running']:
         raise RuntimeError('Rollback not verified')
+    if state.get('chat_deploy_enabled'):
+        verify_agent_internal_network_running(
+            old['Id'], state.get('chat_agent_original_ip') or AGENT_IPS[1]
+        )
     writers(protected_roots, old['Id'])
     for _ in range(40):
         try:
@@ -487,6 +1155,22 @@ def restore(backup):
         except Exception:pass
         time.sleep(1)
     else:raise RuntimeError('Original writer running but rollback health not verified')
+    if state.get('chat_deploy_enabled'):
+        # Restore the dual deployment gate against the rolled-back agent so
+        # Chat API does not keep a stale gate observation from the candidate.
+        # Wait until the restored old Agent is healthy first, then have that
+        # same container initiate the refresh; failures are rollback failures
+        # and must never be swallowed.
+        old_env = _container_env(old)
+        secret = str(old_env.get('CHAT_SERVICE_SECRET') or '')
+        chat_target = state.get('chat_container_id') or state.get('chat_container')
+        if not secret or not chat_target:
+            raise RuntimeError(
+                'Rollback failed: missing chat gate refresh secret or target'
+            )
+        trigger_rollback_chat_gate_refresh(
+            old['Id'], secret, agent_env=old_env
+        )
     if CURRENT.exists() and json.loads(CURRENT.read_text()).get('backup')==str(backup):
         if state.get('last') is not None:atomic_json(CURRENT,state['last'])
         else:CURRENT.unlink()
@@ -506,6 +1190,7 @@ def main():
 
 
 def upgrade():
+    global PROBE_PORT
     parser=argparse.ArgumentParser()
     parser.add_argument('--container',default='ikarao-agent')
     parser.add_argument('--image')
@@ -520,6 +1205,8 @@ def upgrade():
                         help='Validate the operator-confirmed existing setting without changing it.')
     parser.add_argument('--mail-priority-wait-cap-4', choices=('true','false'),
                         help='Set the waiting-only priority cap on the new container; otherwise retain its previous setting.')
+    parser.add_argument('--chat-container', default=CHAT_CONTAINER)
+    parser.add_argument('--chat-env-file', type=Path)
     parser.add_argument('--recover',action='store_true')
     args=parser.parse_args()
     args.backup_dir=args.backup_dir.resolve()
@@ -542,6 +1229,12 @@ def upgrade():
     if args.mail_priority_wait_cap_4 is not None:
         env['MAIL_PRIORITY_WAIT_CAP_4'] = args.mail_priority_wait_cap_4
     if not env.get('CRON_SHARED_SECRET'):raise RuntimeError('Existing private API credential is missing')
+    chat_container = discover_chat_container(args.chat_container)
+    chat_env = _chat_env_from_sources(chat_container, args.chat_env_file)
+    chat_deploy_enabled = resolve_online_chat_flags(env, chat_env)
+    chat_context = None
+    if chat_deploy_enabled:
+        chat_context = preflight_chat_deployment(old, root, env, chat_env, chat_container)
     if args.allow_no_paddle and (env.get('PADDLE_LOCAL_PYTHON') or env.get('PADDLE_LOCAL_MODELS')):
         raise RuntimeError('Refusing --allow-no-paddle while existing service has PaddleOCR configured')
     paddle_env, paddle_mounts = paddle_gate_config(env, mounts)
@@ -597,6 +1290,16 @@ def upgrade():
                roots=[str(r) for r in protected_roots], ops_db=str(host_ops_db),
                ops_triplet=[str(p) for p, _ in ops_triplet],
                release=uuid.uuid4().hex,last=json.loads(CURRENT.read_text()) if CURRENT.exists() else None)
+    state['chat_deploy_enabled'] = bool(chat_deploy_enabled)
+    if chat_context:
+        state.update({
+            'chat_internal_network': chat_context['internal_network'],
+            'chat_agent_original_ip': chat_context['agent_original_ip'],
+            'chat_agent_candidate_ip': chat_context['agent_candidate_ip'],
+            'chat_agent_alias': chat_context['agent_alias'],
+            'chat_container': chat_context['chat_container_name'],
+            'chat_container_id': chat_context['chat_container_id'],
+        })
     def phase(value):atomic_json(backup/'upgrade.json',{**state,'phase':value})
     phase('prepared')
     try:
@@ -713,41 +1416,173 @@ ops.close()
                                     recovery, timeout=60)
         if result.returncode:raise RuntimeError('Queue recovery failed; original data backup retained')
         print(result.stdout.strip(),flush=True)
-        command=['create','--name',args.container,'--env-file',str(env_file),'--restart',policy(old),'--label',LABEL+'='+state['release'],
-                 '--log-opt','max-size=10m','--log-opt','max-file=3']
         network=old['HostConfig']['NetworkMode']
-        if network not in ('default','bridge'):command+=['--network',network]
-        for port,bindings in (old['HostConfig']['PortBindings'] or {}).items():
-            for b in bindings or []:
-                ip=b.get('HostIp') or '0.0.0.0'
-                if ':' in ip:ip='['+ip+']'
-                command+=['-p',ip+':'+b['HostPort']+':'+port]
-        command.extend(mount_args(mounts))
-        command+=[args.image,*old['Config']['Cmd']]
-        writers(protected_roots)
-        new_id=docker(*command).stdout.strip()
-        phase('created')
-        if inspect(new_id)['Image']!=candidate_id:
-            raise RuntimeError('Candidate image changed after recognition verification')
-        writers(protected_roots)
-        state['offline_rollback_consumed'] = True
-        phase('starting')
-        docker('start',new_id)
-        writers(protected_roots, new_id)
-        phase('started')
-        ready=False
-        for _ in range(40):
+        port_bindings=old['HostConfig'].get('PortBindings') or {}
+
+        def base_create_command(name, extra_label=None, port_args=()):
+            command=['create','--name',name,'--env-file',str(env_file),'--restart',policy(old),'--label',LABEL+'='+state['release']]
+            if extra_label:
+                command+=['--label',extra_label]
+            command+=['--log-opt','max-size=10m','--log-opt','max-file=3']
+            if network not in ('default','bridge'):
+                command+=['--network',network]
+            command.extend(mount_args(mounts))
+            command.extend(port_args)
+            command+=[args.image,*old['Config']['Cmd']]
+            return command
+
+        def production_port_args():
+            args_list=[]
+            for port,bindings in port_bindings.items():
+                for b in bindings or []:
+                    ip=b.get('HostIp') or '0.0.0.0'
+                    if ':' in ip:ip='['+ip+']'
+                    args_list+=['-p',ip+':'+b['HostPort']+':'+port]
+            return args_list
+
+        def temporary_port_args():
+            args_list=[]
+            probe_port=8081
+            chosen=False
+            for port,bindings in port_bindings.items():
+                for b in bindings or []:
+                    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as sock:
+                        sock.bind(('127.0.0.1',0))
+                        temp_port=sock.getsockname()[1]
+                    args_list+=['-p',f'127.0.0.1:{temp_port}:{port}']
+                    if str(b.get('HostPort') or '')=='8081':
+                        probe_port=temp_port
+                        chosen=True
+            if not chosen and args_list:
+                # If no explicit 8081 binding existed, use the first temp port.
+                probe_port=int(args_list[1].split(':')[-2])
+            return args_list,probe_port
+
+        def start_candidate(name, port_args, *, stage):
+            global PROBE_PORT
+            writers(protected_roots)
+            command=base_create_command(
+                name,
+                extra_label='ikarao.upgrade.role=candidate' if stage else None,
+                port_args=port_args,
+            )
+            new_id=docker(*command).stdout.strip()
+            state['candidate_container']=name
+            state['candidate_id']=new_id
+            phase('created')
+            if inspect(new_id)['Image']!=candidate_id:
+                raise RuntimeError('Candidate image changed after recognition verification')
+            if chat_context:
+                candidate_alias = (
+                    AGENT_CANDIDATE_ALIAS
+                    if stage
+                    else (chat_context.get('agent_alias') or AGENT_ALIAS)
+                )
+                ensure_agent_internal_network(
+                    new_id,
+                    chat_context['agent_candidate_ip'],
+                    started=False,
+                    alias=candidate_alias,
+                )
+            writers(protected_roots)
+            if not stage:
+                state['offline_rollback_consumed'] = True
+            phase('starting')
+            docker('start',new_id)
+            writers(protected_roots, new_id)
+            phase('started')
+            if chat_context:
+                candidate_alias = (
+                    AGENT_CANDIDATE_ALIAS
+                    if stage
+                    else (chat_context.get('agent_alias') or AGENT_ALIAS)
+                )
+                verify_agent_internal_network_running(
+                    new_id,
+                    chat_context['agent_candidate_ip'],
+                    alias=candidate_alias,
+                )
+            return new_id
+
+        if chat_context:
+            # Stage the candidate on temporary loopback ports first; production
+            # host ports/name are only attached after readiness and probes pass.
+            stage_name=f"{args.container}-candidate-{state['release'][:12]}"
+            temp_args,staged_probe_port=temporary_port_args()
+            staged_id=start_candidate(stage_name,temp_args,stage=True)
+            old_probe_port=PROBE_PORT
             try:
-                if args.version!='1.7.11' and business_ready(args.version):ready=True;break
-            except Exception:pass
-            time.sleep(1)
-        if not ready:raise RuntimeError('New version did not become healthy')
-        protected_https(args.domain,env['CRON_SHARED_SECRET'])
+                PROBE_PORT=staged_probe_port
+                ready=False
+                for _ in range(40):
+                    try:
+                        if args.version!='1.7.11' and business_ready(args.version):ready=True;break
+                    except Exception:pass
+                    time.sleep(1)
+                if not ready:raise RuntimeError('Staged candidate did not become healthy')
+                candidate_env=_container_env(inspect(staged_id))
+                verify_internal_auth_probes(
+                    staged_id,
+                    chat_context['chat_container_id'],
+                    chat_context['service_secret'],
+                    agent_ip=chat_context['agent_candidate_ip'],
+                    agent_url=f"http://{AGENT_CANDIDATE_ALIAS}:8080",
+                    agent_env=candidate_env,
+                    chat_env=chat_context['chat_env'],
+                    agent_to_chat_expect_key='local_deploy_enabled',
+                )
+            finally:
+                PROBE_PORT=old_probe_port
+            docker('stop','--time','30',staged_id,timeout=40)
+            docker('rm',staged_id)
+            state['candidate_container']=None
+            state['candidate_id']=None
+            phase('created')
+            new_id=start_candidate(
+                args.container, production_port_args(), stage=False
+            )
+            writers(protected_roots, new_id)
+            ready=False
+            for _ in range(40):
+                try:
+                    if args.version!='1.7.11' and business_ready(args.version):ready=True;break
+                except Exception:pass
+                time.sleep(1)
+            if not ready:raise RuntimeError('New version did not become healthy')
+            trigger_chat_gate_refresh(
+                new_id,
+                chat_context['service_secret'],
+                agent_env=_container_env(inspect(new_id)),
+            )
+            verify_internal_auth_probes(
+                new_id,
+                chat_context['chat_container_id'],
+                chat_context['service_secret'],
+                agent_ip=chat_context['agent_candidate_ip'],
+                agent_url=(
+                    f"http://{chat_context.get('agent_alias') or AGENT_ALIAS}:8080"
+                ),
+                agent_env=_container_env(inspect(new_id)),
+                chat_env=chat_context['chat_env'],
+                agent_to_chat_expect_key='deploy_enabled',
+            )
+        else:
+            new_id=start_candidate(args.container, production_port_args(), stage=False)
+            writers(protected_roots, new_id)
+            ready=False
+            for _ in range(40):
+                try:
+                    if args.version!='1.7.11' and business_ready(args.version):ready=True;break
+                except Exception:pass
+                time.sleep(1)
+            if not ready:raise RuntimeError('New version did not become healthy')
+        protected_https(args.domain,env['CRON_SHARED_SECRET'],expected_online_chat_enabled=bool(chat_deploy_enabled))
         if account_signature(root)!=signature:raise RuntimeError('Account rows changed during deployment')
         record={'version':args.version,'image':args.image,'image_id':candidate_id,'container':args.container,'previous_container':old_name,
                 'backup':str(backup),'data_volume':data_mount.get('Name') or str(root),
                 'public_url':'https://'+args.domain+'/workbench','verified_at':time.time(),
-                'account_count':signature[1] if signature else 0}
+                'account_count':signature[1] if signature else 0,
+                'online_chat_enabled':bool(chat_deploy_enabled)}
         writers(protected_roots, new_id)
         atomic_json(backup/'deployment-result.json',record)
         atomic_json(CURRENT,record)

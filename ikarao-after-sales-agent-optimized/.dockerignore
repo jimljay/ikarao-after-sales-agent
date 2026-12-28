@@ -1,7 +1,10 @@
 .git
 .venv*
 .env
+.env.chat
+deploy/chat.env
 .data
+.data-chat/
 **/__pycache__
 **/*.pyc
 client_secret*.json

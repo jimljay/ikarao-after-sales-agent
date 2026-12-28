@@ -1,0 +1,23 @@
+{
+  "name": "IKARAO Online Chat",
+  "settings": [
+    {
+      "type": "checkbox",
+      "id": "ikarao_chat_enabled",
+      "label": "启用 IKARAO 在线客服",
+      "default": false
+    },
+    {
+      "type": "text",
+      "id": "ikarao_chat_base_url",
+      "label": "IKARAO Chat 服务地址",
+      "default": "https://chat.ikarao.com"
+    },
+    {
+      "type": "text",
+      "id": "ikarao_chat_token_endpoint",
+      "label": "Shopify 同源 App Proxy Token 端点（可选，相对路径）",
+      "default": ""
+    }
+  ]
+}
