@@ -52,20 +52,17 @@ def store():
 def parse_raw(client,raw):
     from app.review_mail import conversation_from_raw
     view=conversation_from_raw(client,raw,truncate=False)
-    from app.email_parser import should_skip_message
-    raw_by_id={m['id']:m for m in raw.get('messages',[])}
-    for turn in view.get('turns',[]):
-        msg=raw_by_id.get(turn.get('id'),{})
-        headers={h['name'].lower():h['value'] for h in msg.get('payload',{}).get('headers',[])}
-        turn['profile_eligible']=not should_skip_message(headers,client.support_email)[0] and not bool(set(msg.get('labelIds',[]))&{'DRAFT','SPAM','TRASH','SENT'})
+    aika_senders = {t['id']: t['sender'] for t in view['turns']
+                    if t.get('aika_feedback') and t.get('profile_eligible')}
     view.update(thread_id=raw['id'],subject=(view['turns'][-1].get('subject') or '') if view['turns'] else '')
-    summary=classify_thread(raw,client.support_email)
+    summary=classify_thread(raw,client.support_email,aika_senders=aika_senders)
     from app.away_receipt import receipt
     turns=view['turns']
     if turns and receipt(turns[-1]) and len(turns)>1:
         # Preserve the unanswered customer's actual message ID, clock and draft.
         receipt_ids={t['id'] for t in turns if receipt(t)}
-        previous=classify_thread({**raw,'messages':[m for m in raw['messages'] if m['id'] not in receipt_ids]},client.support_email)
+        previous=classify_thread({**raw,'messages':[m for m in raw['messages'] if m['id'] not in receipt_ids]},
+                                 client.support_email,aika_senders=aika_senders)
         if previous and previous['reply_state']=='pending':
             summary=previous
             for turn in turns:
@@ -79,7 +76,7 @@ def parse_raw(client,raw):
     summary['order_hints']=sorted({o for t in view['turns'] for o in extract_order_id_hints(t.get('body','')+' '+t.get('subject',''))})
     if all('TRASH' in m.get('labelIds',[]) or 'SPAM' in m.get('labelIds',[]) for m in raw.get('messages',[])):
         summary['reply_state']='notice'
-    people=[]
+    people=list(aika_senders.values())
     for msg in raw.get('messages',[]):
         h={x['name'].lower():x['value'] for x in msg.get('payload',{}).get('headers',[])}
         people.extend(addr.lower() for _,addr in getaddresses([h.get(k,'') for k in ('from','to','cc','reply-to')]) if '@' in addr)

@@ -18,7 +18,9 @@ from app.email_parser import (
     extract_external_media_links,
     extract_order_id_hints,
     html_to_plain_text,
+    is_aika_feedback_envelope,
     is_website_support_form,
+    parse_aika_feedback,
     parse_website_form_submission,
     should_skip_message,
     strip_quoted_reply,
@@ -279,7 +281,11 @@ class GmailServiceClient:
             for h in (latest_msg.get("payload", {}).get("headers") or [])
         }
 
-        skip, reason = should_skip_message(latest_headers, support_email=self.support_email)
+        latest_parts = None
+        if is_aika_feedback_envelope(latest_headers, self.support_email):
+            latest_parts = self._parse_parts(latest_msg["id"], latest_msg.get("payload", {}), collect_media=False)
+        skip, reason = should_skip_message(latest_headers, support_email=self.support_email,
+                                           body=latest_parts[0] if latest_parts else "")
         if skip:
             return {"skip": True, "reason": reason, "latest_message_id": latest_msg["id"]}
 
@@ -295,7 +301,9 @@ class GmailServiceClient:
                 for h in (msg.get("payload", {}).get("headers") or [])
             }
             is_latest = idx == len(messages) - 1
-            body_text, msg_files = self._parse_parts(msg["id"], msg.get("payload", {}), collect_media=False)
+            body_text, _ = (latest_parts if is_latest and latest_parts else
+                            self._parse_parts(msg["id"], msg.get("payload", {}), collect_media=False))
+            aika = parse_aika_feedback(msg_headers, body_text, self.support_email)
             if is_latest:
                 from app.away_receipt import receipt
                 from app.review_attachments import file_parts
@@ -310,8 +318,8 @@ class GmailServiceClient:
                 if link not in external_media_links:
                     external_media_links.append(link)
 
-            if is_website_support_form(msg_headers):
-                parsed_form = parse_website_form_submission(body_text)
+            if aika or is_website_support_form(msg_headers):
+                parsed_form = aika or parse_website_form_submission(body_text)
                 if parsed_form:
                     website_form.update(parsed_form)
                     if parsed_form.get("order_number"):
@@ -319,14 +327,15 @@ class GmailServiceClient:
                             order_hints.add(hint)
 
             sender_addr = extract_email_address(msg_headers.get("from", ""))
-            role = "support" if sender_addr == self.support_email or "SENT" in msg.get("labelIds", []) else "customer"
+            from_support = sender_addr == self.support_email or "SENT" in msg.get("labelIds", [])
+            role = "support" if from_support and not aika else "customer"
             turns.append(
                 {
                     "id": msg["id"],
                     "role": role,
-                    "human_reply": msg_headers.get("auto-submitted", "no").lower() in ("", "no"),
+                    "human_reply": bool(aika) or msg_headers.get("auto-submitted", "no").lower() in ("", "no"),
                     "to":msg_headers.get("to",""),
-                    "from": msg_headers.get("from", ""),
+                    "from": aika.get("customer_email") or msg_headers.get("from", ""),
                     "reply_to":msg_headers.get("reply-to",""),
                     "subject": msg_headers.get("subject", ""),
                     "date": msg_headers.get("date", ""),
@@ -350,7 +359,10 @@ class GmailServiceClient:
         reply_to_email = raw_sender
         customer_email = raw_sender_email
         manual_reason = ""
-        if is_website_support_form(latest_headers):
+        latest_aika = parse_aika_feedback(latest_headers, body_text, self.support_email) if latest_parts else {}
+        if latest_aika:
+            customer_email = reply_to_email = latest_aika["customer_email"]
+        elif is_website_support_form(latest_headers):
             # Only the latest trusted gateway message may override To. Old
             # form fields must never override a customer's subsequent reply.
             latest_form = parse_website_form_submission(body_text)
@@ -361,6 +373,9 @@ class GmailServiceClient:
                 manual_reason = "website_form_missing_customer_email"
                 reply_to_email = ""
 
+        excluded = {"TRASH", "SPAM", "DRAFT", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL"}
+        if not latest_aika:
+            excluded.add("SENT")
         from app.stability_scope import scope_context
         return scope_context({
             "skip": False,
@@ -368,8 +383,7 @@ class GmailServiceClient:
             "latest_message_id": latest_msg["id"],
             "latest_received_ms": int(latest_msg.get("internalDate") or 0),
             "automatic_inbox_eligible": ("INBOX" in latest_msg.get("labelIds",[]) and
-                not set(latest_msg.get("labelIds",[])).intersection({"TRASH","SPAM","DRAFT","SENT",
-                                                                    "CATEGORY_PROMOTIONS","CATEGORY_SOCIAL"})),
+                not set(latest_msg.get("labelIds",[])).intersection(excluded)),
             "rfc_message_id": latest_headers.get("message-id", ""),
             "subject": subject,
             "sender": reply_to_email,

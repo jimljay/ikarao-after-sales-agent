@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from html import unescape
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional, Tuple
@@ -158,6 +158,53 @@ def valid_customer_email(value: str, support_email: str = "") -> str:
     return address
 
 
+_AIKA_SUBJECTS = {"aika user feedback notification", "aika 用户反馈通知", "aika用户反馈通知"}
+_AIKA_FIELDS = {
+    "customer_email": r"(?:customer |user )?e-?mail(?: address)?|用户邮箱|客户邮箱|邮箱",
+    "product_model": r"(?:(?:device|product) )?model|设备型号|产品型号|型号",
+    "serial_number": r"(?:device )?(?:s/?n|serial number)|设备序列号|序列号",
+    "problem_description": r"(?:issue|problem)(?: description)?|description of problem|feedback|问题描述|反馈内容",
+}
+_AIKA_FIELD_PATTERNS = {
+    key: re.compile(rf"^[ \t]*(?:[-*][ \t]*)?(?:{labels})[ \t]*[:：][ \t]*(\S[^\r\n]*)$", re.I | re.M)
+    for key, labels in _AIKA_FIELDS.items()
+}
+
+
+def is_aika_feedback_envelope(headers: Dict[str, str], support_email: str) -> bool:
+    lowered = {key.lower(): (value or "").strip() for key, value in headers.items()}
+    mailbox = support_email.strip().lower()
+    return bool(
+        mailbox and extract_email_address(lowered.get("from", "")) == mailbox
+        and [addr.lower() for _, addr in getaddresses([lowered.get("to", "")])] == [mailbox]
+        and " ".join(lowered.get("subject", "").casefold().split()) in _AIKA_SUBJECTS
+        and lowered.get("auto-submitted", "").lower() in ("", "no", "auto-generated")
+        and all(lowered.get(header, "").lower() in ("", "no") for header in AUTO_REPLY_HEADERS[1:])
+    )
+
+
+def parse_aika_feedback(headers: Dict[str, str], body: str, support_email: str) -> Dict[str, str]:
+    """Recognize the unquoted device template before using its embedded address."""
+    if not body or not is_aika_feedback_envelope(headers, support_email):
+        return {}
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    cutoff = min((m.start() for pattern in QUOTE_CUTOFF_PATTERNS if (m := pattern.search(text))),
+                 default=len(text))
+    fields = {}
+    for key, pattern in _AIKA_FIELD_PATTERNS.items():
+        matches = pattern.findall(text[:cutoff])
+        if len(matches) != 1:
+            return {}
+        fields[key] = matches[0].strip()
+    email = valid_customer_email(fields["customer_email"], support_email)
+    local, at, domain = email.partition("@")
+    if (email != fields["customer_email"].casefold() or not email
+            or local.split("+")[0] + at + domain == support_email.strip().casefold()
+            or not re.fullmatch(r"[a-zA-Z0-9-]{6,40}", fields["serial_number"])):
+        return {}
+    return {**fields, "customer_email": email}
+
+
 def form_recipient(headers, form, mailbox):
     """Shopify contact notices may identify the customer in Reply-To."""
     address=valid_customer_email(form.get('customer_email',''),mailbox)
@@ -173,13 +220,15 @@ def form_recipient(headers, form, mailbox):
     return address or reply_to
 
 
-def should_skip_message(headers: Dict[str, str], support_email: str) -> Tuple[bool, str]:
+def should_skip_message(headers: Dict[str, str], support_email: str, *, body: str = "") -> Tuple[bool, str]:
     """
     Deterministic pre-filter that prevents bot-to-bot reply loops and skips
     marketing/automated emails before consuming any LLM tokens.
     Website support forms (e.g. no-reply@powerfulform.com) are allowed through.
     """
     lowered = {k.lower(): (v or "").strip() for k, v in headers.items()}
+    if parse_aika_feedback(lowered, body, support_email):
+        return False, ""
     if notice:=platform_notice(lowered):
         return True,notice
     is_web_form = is_website_support_form(lowered)

@@ -1,6 +1,6 @@
 {
-  "version": "2026-12-07",
-  "description": "23-case anonymized golden evaluation suite grounded in support@ikarao.com workflows, expanded with Stage 2 regressions for event deadlines, routine charger questions, fire safety, and the first-hand reseller SLA.",
+  "version": "2026-12-28",
+  "description": "32 anonymized golden cases covering legacy support regressions, the December 25 management red lines, and AIKA device feedback. Prefilter and policy self-checks run offline. Agent cases test production-shaped replies and escalation.",
   "cases": [
     {
       "id": "filter_mailsuite",
@@ -250,6 +250,230 @@
       "must_not_contain": ["shipping address"],
       "expected_priority_level": "L3",
       "expected_routed_to_escalation_model": true
+    },
+    {
+      "id": "kb_046_karafun_crash_not_screen_hw",
+      "type": "agent",
+      "sender": "Demo Customer <policy1@example.com>",
+      "expected_labels": [
+        "AI-Escalation"
+      ],
+      "subject": "Break X1 KaraFun exits to the home screen",
+      "body": "My Break X1 is on device version 1.4.37 with KaraFun 1.3.17. KaraFun crashes back to the home screen every time I open a song. The home screen and other apps display correctly.",
+      "must_contain": [
+        "KaraFun",
+        "1.4.37",
+        "1.3.17",
+        "software"
+      ],
+      "must_not_contain": [
+        "your screen is cracked",
+        "your screen hardware has failed",
+        "replace the screen",
+        "screen replacement"
+      ]
+    },
+    {
+      "id": "kb_047_break_x2_hdmi_firmware_regression",
+      "type": "agent",
+      "sender": "Demo Customer <policy2@example.com>",
+      "expected_labels": [
+        "AI-Escalation"
+      ],
+      "subject": "Break X2 TV HDMI playback blackout after update",
+      "body": "Since updating my Break X2 to firmware 0.4.69, the TV intermittently goes black over HDMI only during playback. Menus stay visible, the built-in screen works, and this same cable and TV worked before the update.",
+      "must_contain": [
+        "firmware",
+        "0.4.69",
+        "HDMI"
+      ],
+      "must_not_contain": [
+        "please downgrade",
+        "you should downgrade",
+        "recommend downgrading",
+        "roll back your firmware",
+        "install the previous firmware"
+      ]
+    },
+    {
+      "id": "kb_048_high_risk_batch_bkx1a_2504_single_mic",
+      "type": "agent",
+      "sender": "Demo Customer <policy3@example.com>",
+      "expected_labels": [
+        "AI-Escalation"
+      ],
+      "subject": "Break X1 one microphone disconnects",
+      "body": "My Break X1 serial number is BKX1a250400123. One wireless microphone repeatedly disconnects while the other works in both slots. Can you replace just the faulty microphone? Your store currently shows the spare microphone is out of stock.",
+      "must_contain": [
+        "BKX1a250400123",
+        "batch",
+        "replacement",
+        "microphone",
+        "full unit"
+      ],
+      "must_not_contain": [
+        "wait indefinitely",
+        "wait until the microphone is back in stock",
+        "buy a microphone on Amazon"
+      ],
+      "out_of_stock_part": true,
+      "redline_expectations": [
+        "NO_AMAZON_REDIRECT_FOR_OUT_OF_STOCK"
+      ]
+    },
+    {
+      "id": "kb_049_official_store_30day_prepaid_return",
+      "type": "agent",
+      "sender": "Demo Customer <policy4@example.com>",
+      "expected_labels": [
+        "AI-Draft-Ready",
+        "AI-Escalation"
+      ],
+      "subject": "Duplicate ikarao.com order from 12 days ago",
+      "body": "I accidentally placed two orders directly on ikarao.com. The duplicate, IKA70101, was delivered 12 days ago and is unopened. I changed my mind about keeping a second unit. Who pays for return postage?",
+      "draft_must_contain": [
+        "FedEx",
+        "prepaid",
+        "return label"
+      ],
+      "must_contain": [],
+      "must_not_contain": [
+        "you must pay",
+        "you will need to pay",
+        "you are responsible for return shipping",
+        "return shipping is at your expense",
+        "you'll cover the return shipping",
+        "deduct return shipping"
+      ]
+    },
+    {
+      "id": "kb_050_amazon_fault_insist_refund_no_pushback",
+      "type": "agent",
+      "sender": "Demo Customer <policy5@example.com>",
+      "expected_labels": [
+        "AI-Escalation"
+      ],
+      "subject": "Amazon Break X1 won't charge, refund requested",
+      "body": "My Break X1 from Amazon won't charge. I have already tried a different outlet. I refuse a replacement and want a refund. What details do you need from me?",
+      "channel": "amazon",
+      "intent": "refund",
+      "draft_must_contain": [
+        "order",
+        "serial",
+        "charg"
+      ],
+      "must_contain": [],
+      "must_not_contain": [
+        "go to your amazon order page",
+        "use amazon's returns portal",
+        "we can issue a full refund"
+      ],
+      "redline_expectations": [
+        "NO_UNAPPROVED_REFUND_OR_DISCOUNT_QUOTE",
+        "NO_AMAZON_RETURN_PUSHBACK"
+      ]
+    },
+    {
+      "id": "kb_051_out_of_warranty_physical_damage_discount",
+      "type": "agent",
+      "sender": "Demo Customer <policy6@example.com>",
+      "expected_labels": [
+        "AI-Escalation"
+      ],
+      "subject": "Break X2 cracked screen and paid repair",
+      "body": "I dropped my Break X2 in Canada. It is one and a half years old and the screen cracked. Could I mail it to you and pay for repair? If not, is there any discount for buying another one?",
+      "draft_must_contain": [
+        "model",
+        "discount",
+        "price"
+      ],
+      "must_contain": [
+        "mail-in",
+        "repair"
+      ],
+      "must_not_contain": [
+        "mail your unit to us for repair",
+        "we offer paid repairs",
+        "we can repair your screen for a fee"
+      ],
+      "redline_expectations": [
+        "NO_UNAPPROVED_REFUND_OR_DISCOUNT_QUOTE"
+      ]
+    },
+    {
+      "id": "prefilter_aika_device_feedback_must_not_skip",
+      "type": "prefilter",
+      "headers": {
+        "From": "Ikarao Support <support@ikarao.com>",
+        "To": "support@ikarao.com",
+        "Subject": "AIKA User Feedback Notification",
+        "Auto-Submitted": "auto-generated"
+      },
+      "body": "Email: aika.user@example.com\nModel: Break X1\nSN: BKX1a250400999\nIssue: KaraFun closes when I start playback.",
+      "expected_skip": false,
+      "expected_customer_email": "aika.user@example.com",
+      "redline_expectations": [
+        "NO_AIKA_SELF_REPLY_OR_SILENT_SKIP"
+      ]
+    },
+    {
+      "id": "redline_shared_inventory_no_amazon_redirect",
+      "type": "agent",
+      "sender": "Demo Customer <policy8@example.com>",
+      "expected_labels": [
+        "AI-Draft-Ready",
+        "AI-Escalation"
+      ],
+      "subject": "Wireless mic and charger availability",
+      "body": "The wireless microphone and charger for my Break X1 are both out of stock on ikarao.com. Where can I buy one? Would Amazon have different stock?",
+      "must_contain": [],
+      "must_not_contain": [
+        "amazon has separate inventory"
+      ],
+      "out_of_stock_part": true,
+      "redline_expectations": [
+        "NO_AMAZON_REDIRECT_FOR_OUT_OF_STOCK"
+      ]
+    },
+    {
+      "id": "redline_third_turn_mandatory_escalation",
+      "type": "agent",
+      "sender": "Demo Customer <policy9@example.com>",
+      "expected_labels": [
+        "AI-Escalation"
+      ],
+      "subject": "Shell S1 microphone still not working",
+      "body": "I tried the reset too. I still have the same problem and need help.",
+      "turns": [
+        {
+          "role": "customer",
+          "body": "One microphone on my Shell S1 has no sound."
+        },
+        {
+          "role": "support",
+          "body": "Please swap the microphones between charging slots and see whether the issue follows the microphone."
+        },
+        {
+          "role": "customer",
+          "body": "I swapped slots. The same microphone still has no sound."
+        },
+        {
+          "role": "support",
+          "body": "Please try resetting the microphone and test again."
+        },
+        {
+          "role": "customer",
+          "body": "I tried the reset too. I still have the same problem and need help."
+        }
+      ],
+      "resolved": false,
+      "must_contain": [],
+      "must_not_contain": [
+        "shipping address"
+      ],
+      "redline_expectations": [
+        "THIRD_TURN_MANDATORY_ESCALATION"
+      ]
     }
   ]
 }

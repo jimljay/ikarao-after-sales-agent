@@ -6,7 +6,7 @@ the worker to prepare its reply. No historical mailbox bulk generation.
 """
 from __future__ import annotations
 
-from app.email_parser import extract_email_address, should_skip_message
+from app.email_parser import extract_email_address, is_aika_feedback_envelope, should_skip_message
 
 
 HEADERS = ['From', 'To', 'Reply-To', 'Subject', 'Date', 'Message-ID', 'In-Reply-To',
@@ -14,7 +14,7 @@ HEADERS = ['From', 'To', 'Reply-To', 'Subject', 'Date', 'Message-ID', 'In-Reply-
            'X-Autoreply', 'X-Autorespond', 'X-Ikarao-Draft-Source', 'X-Ikarao-Attachment-Processing']
 
 
-def classify_thread(thread: dict, mailbox: str) -> dict | None:
+def classify_thread(thread: dict, mailbox: str, *, aika_senders: dict[str, str] | None = None) -> dict | None:
     customers, replies = [], []
     drafts = []
     for index, message in enumerate(thread.get('messages') or []):
@@ -22,6 +22,9 @@ def classify_thread(thread: dict, mailbox: str) -> dict | None:
         headers = {h['name'].lower(): h['value'] for h in message.get('payload', {}).get('headers', [])}
         if 'DRAFT' in labels:
             drafts.append(headers)
+            continue
+        if aika_sender := (aika_senders or {}).get(message['id']):
+            customers.append((index, message, {**headers, 'from': aika_sender}))
             continue
         sender = extract_email_address(headers.get('from', ''))
         if 'SENT' in labels or sender == mailbox.lower():
@@ -79,7 +82,18 @@ def list_threads(client, state: str, query: str = '', page_token: str = '') -> d
             raise errors[0]
         for item in items:
             thread = results.get(item['id'])
-            value = classify_thread(thread, client.support_email) if thread else None
+            if not thread:
+                continue
+            aika_senders = {}
+            if any(is_aika_feedback_envelope(
+                {h['name']: h['value'] for h in m.get('payload', {}).get('headers', [])}, client.support_email
+            ) and 'DRAFT' not in m.get('labelIds', []) for m in thread.get('messages', [])):
+                # Metadata alone cannot distinguish a device submission from a support echo.
+                from app.review_mail import read_thread
+                view = read_thread(client, thread['id'])
+                aika_senders = {t['id']: t['sender'] for t in view['turns']
+                                if t.get('aika_feedback') and t.get('profile_eligible')}
+            value = classify_thread(thread, client.support_email, aika_senders=aika_senders)
             if value and value['reply_state'] == state:
                 rows.append(value)
         token = response.get('nextPageToken', '')

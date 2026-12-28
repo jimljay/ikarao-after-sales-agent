@@ -155,18 +155,22 @@ def conversation_from_raw(client, thread: dict, truncate: bool = True) -> dict:
         from app.review_attachments import file_parts
         file_metadata=[{'filename':p['filename'],'mime_type':p.get('mimeType',''),
                         'size':(p.get('body') or {}).get('size',0)} for p in file_parts(payload)]
-        from app.email_parser import should_skip_message
+        from app.email_parser import parse_aika_feedback, should_skip_message
         labels=set(message.get('labelIds',[]))
         mailbox=getattr(client,'support_email','')
-        turns.append({'id': message['id'], 'attachments': file_metadata, 'sender': headers.get('from', ''),
-                      'human_reply':headers.get('auto-submitted','no').lower() in ('','no'),
-                      'profile_eligible':not labels.intersection({'SPAM','TRASH','SENT'}) and not should_skip_message(headers,mailbox)[0],
+        aika = parse_aika_feedback(headers, body, mailbox)
+        excluded = {'SPAM', 'TRASH'} if aika else {'SPAM', 'TRASH', 'SENT'}
+        turns.append({'id': message['id'], 'attachments': file_metadata,
+                      'sender': aika.get('customer_email') or headers.get('from', ''),
+                      **({'aika_feedback': True} if aika else {}),
+                      'human_reply':bool(aika) or headers.get('auto-submitted','no').lower() in ('','no'),
+                      'profile_eligible':not labels.intersection(excluded) and (bool(aika) or not should_skip_message(headers,mailbox)[0]),
                       'to':headers.get('to',''),'delivered_to':headers.get('delivered-to',''),
-                      'reply_to':headers.get('reply-to',''), 'date': headers.get('date', ''), 'subject': headers.get('subject', ''),
+                      'reply_to':aika.get('customer_email') or headers.get('reply-to',''), 'date': headers.get('date', ''), 'subject': headers.get('subject', ''),
                       'body': body[:100000] if truncate else body, 'truncated': truncate and len(body) > 100000,
                       'received_ms': int(message.get('internalDate') or 0),
-                      'is_support': 'SENT' in message.get('labelIds', []) or
-                          extract_email_address(headers.get('from','')) == getattr(client,'support_email','')})
+                      'is_support': not aika and ('SENT' in labels or
+                          extract_email_address(headers.get('from','')) == mailbox)})
     return with_display_fields({'turns': turns, 'thread_revision': _thread_revision(messages),
                                 'latest_rfc_id': latest_rfc_id})
 

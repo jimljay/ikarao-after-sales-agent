@@ -1,109 +1,68 @@
 #!/usr/bin/env python3
-"""
-Batch evaluation runner for Ikarao After-Sales AI Agent.
-Runs 4 deterministic pre-filter cases + 12 live LLM/Lingxing agent cases
-from `evals/golden_cases.json`.
-
-Usage:
-  python3 scripts/run_eval.py
-  python3 scripts/run_eval.py --only filter_website_form,live_amazon_power_failure
-"""
+"""Run golden agent evaluations or the network-free policy checks."""
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
-import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
-def _load_dotenv(env_path: Path) -> None:
-    if not env_path.exists():
-        return
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        key = k.strip()
-        val = v.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = val
+from app.email_parser import extract_email_address, extract_external_media_links, extract_order_id_hints, parse_aika_feedback
+from app.eval_redlines import check_redlines, evaluate_prefilter_case, load_suite, run_offline_redline_suite
 
+if TYPE_CHECKING:
+    from app.agent_runner import AfterSalesAgentRunner
 
-_load_dotenv(PROJECT_ROOT / ".env")
-
-from app.agent_runner import AfterSalesAgentRunner
-from app.config import Settings
-from app.email_parser import (
-    extract_email_address,
-    extract_external_media_links,
-    extract_order_id_hints,
-    is_website_support_form,
-    parse_website_form_submission,
-    should_skip_message,
-)
-
-
-def evaluate_prefilter_case(case: Dict[str, Any], support_email: str) -> Dict[str, Any]:
-    headers = case.get("headers") or {}
-    body = case.get("body") or ""
-    skip, reason = should_skip_message(headers, support_email=support_email)
-    failures: List[str] = []
-
-    if skip != bool(case.get("expected_skip")):
-        failures.append(f"expected skip={case.get('expected_skip')}, got skip={skip} ({reason})")
-
-    parsed_form = parse_website_form_submission(body) if is_website_support_form(headers) else {}
-    hints = extract_order_id_hints(f"{headers.get('Subject', '')}\n{body}")
-
-    exp_email = case.get("expected_customer_email")
-    if exp_email and parsed_form.get("customer_email") != exp_email:
-        failures.append(f"expected customer_email={exp_email}, got {parsed_form.get('customer_email')}")
-
-    exp_hint = case.get("expected_order_hint")
-    if exp_hint and exp_hint not in hints:
-        failures.append(f"expected order_hint={exp_hint}, got {hints}")
-
-    return {
-        "id": case["id"],
-        "type": "prefilter",
-        "passed": len(failures) == 0,
-        "status_label": f"skip={skip} ({reason or 'allowed'})",
-        "tool_calls": [],
-        "latency_s": 0.0,
-        "failures": failures,
-    }
+SUITE_PATH = PROJECT_ROOT / "evals" / "golden_cases.json"
+REPORT_PATH = PROJECT_ROOT / "evals" / "last_eval_report.json"
 
 
 async def evaluate_agent_case(
-    case: Dict[str, Any], runner: AfterSalesAgentRunner, sem: asyncio.Semaphore
+    case: Dict[str, Any], runner: AfterSalesAgentRunner, sem: asyncio.Semaphore,
+    support_email: str = "support@ikarao.com",
 ) -> Dict[str, Any]:
     sender = case.get("sender", "Customer <customer@example.com>")
     subject = case.get("subject", "Support Inquiry")
-    body = case.get("body", "")
+    message_id = f"eval-msg-{case['id']}"
+    headers = case.get("headers") or {"From": sender, "To": case.get("to", ""), "Subject": subject}
+    aika = parse_aika_feedback(headers, case.get("body", ""), support_email)
+    if aika:
+        sender = aika["customer_email"]
 
-    external_links = extract_external_media_links(body)
-    hints = extract_order_id_hints(f"{subject}\n{body}")
+    raw_turns = case.get("turns", [{"role": "customer", "body": case.get("body", "")}])
+    turns = []
+    for index, raw in enumerate(raw_turns, 1):
+        role = raw.get("role", "customer")
+        turns.append({
+            **raw,
+            "id": raw.get("id") or (message_id if index == len(raw_turns) else f"{message_id}-{index}"),
+            "role": role,
+            "from": (sender if aika and index == len(raw_turns) else
+                     raw.get("from") or raw.get("sender") or (sender if role == "customer" else support_email)),
+            "date": raw.get("date", "now"),
+        })
 
+    sender = turns[-1]["from"]
+    history = "\n".join(turn["body"] for turn in turns if turn["role"] == "customer")
     ctx = {
         "thread_id": f"eval-{case['id']}",
-        "latest_message_id": f"eval-msg-{case['id']}",
+        "latest_message_id": turns[-1]["id"],
         "rfc_message_id": f"<{case['id']}@eval.local>",
         "subject": subject,
         "sender": sender,
         "sender_email": extract_email_address(sender),
-        "order_id_hints": hints,
-        "website_form": {},
-        "external_media_links": external_links,
-        "turns": [{"role": "customer", "from": sender, "date": "now", "body": body}],
+        "order_id_hints": extract_order_id_hints(f"{subject}\n{history}"),
+        "website_form": aika,
+        "external_media_links": extract_external_media_links(history),
+        "turns": turns,
         "attachments": [],
     }
 
@@ -114,7 +73,7 @@ async def evaluate_agent_case(
 
     failures: List[str] = []
     label = res.get("status_label", "")
-    draft = res.get("draft_reply", "")
+    draft = res.get("draft_reply") or ""
     draft_l = draft.lower()
     summary = (res.get("internal_summary") or "").strip()
     combined_l = f"{summary.lower()}\n{draft_l}"
@@ -134,6 +93,10 @@ async def evaluate_agent_case(
         if needle.lower() not in combined_l:
             failures.append(f"missing expected text {needle!r}")
 
+    for needle in case.get("draft_must_contain", []):
+        if needle.lower() not in draft_l:
+            failures.append(f"draft missing expected text {needle!r}")
+
     for banned in case.get("must_not_contain") or []:
         if banned.lower() in draft_l:
             failures.append(f"draft contains banned text {banned!r}")
@@ -142,6 +105,8 @@ async def evaluate_agent_case(
     if must_tool and must_tool not in called_names:
         failures.append(f"expected tool call {must_tool!r}, got {called_names}")
 
+    violations = check_redlines(case, {"sender_email": ctx["sender_email"], **res}, support_email=support_email)
+    failures.extend(f"{v['severity']} {v['rule_id']}: {v['matched_snippet']}" for v in violations)
     return {
         "id": case["id"],
         "type": "agent",
@@ -151,17 +116,22 @@ async def evaluate_agent_case(
         "tool_calls": called_names,
         "latency_s": elapsed,
         "failures": failures,
+        "redline_violations": violations,
         "internal_summary": res.get("internal_summary", ""),
         "draft_preview": draft[:240],
     }
 
 
 async def main_async(only_ids: set[str]) -> int:
-    eval_path = PROJECT_ROOT / "evals" / "golden_cases.json"
-    suite = json.loads(eval_path.read_text(encoding="utf-8"))
-    cases = [c for c in suite["cases"] if not only_ids or c["id"] in only_ids]
+    from app.agent_runner import AfterSalesAgentRunner
+    from app.config import Settings
 
     settings = Settings.from_env()
+    suite = load_suite(SUITE_PATH, settings.support_email)
+    cases = [case for case in suite["cases"] if not only_ids or case["id"] in only_ids]
+    if not cases:
+        print("No matching golden cases.")
+        return 1
     runner = AfterSalesAgentRunner(settings)
     sem = asyncio.Semaphore(4)
 
@@ -176,7 +146,7 @@ async def main_async(only_ids: set[str]) -> int:
         if case.get("type") == "prefilter":
             results.append(evaluate_prefilter_case(case, settings.support_email))
         else:
-            agent_tasks.append(evaluate_agent_case(case, runner, sem))
+            agent_tasks.append(evaluate_agent_case(case, runner, sem, settings.support_email))
 
     if agent_tasks:
         agent_results = await asyncio.gather(*agent_tasks)
@@ -198,31 +168,37 @@ async def main_async(only_ids: set[str]) -> int:
             f"{tools_str} | {r['latency_s']}s | {notes} |"
         )
 
-    report_path = PROJECT_ROOT / "evals" / "last_eval_report.json"
-    report_path.write_text(
-        json.dumps(
-            {
-                "passed": passed_count,
-                "total": len(results),
-                "provider": settings.llm_provider,
-                "model": settings.llm_model,
-                "lingxing_mode": settings.lingxing_mode,
-                "results": results,
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    print(f"\nSummary: {passed_count}/{len(results)} passed. Detailed report saved to {report_path}")
-    return 0 if passed_count == len(results) else 1
+    return write_report({
+        "mode": "live",
+        "passed": passed_count,
+        "total": len(results),
+        "provider": settings.llm_provider,
+        "model": settings.llm_model,
+        "lingxing_mode": settings.lingxing_mode,
+        "results": results,
+    })
+
+
+def write_report(report: dict) -> int:
+    REPORT_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"Summary: {report['passed']}/{report['total']} passed. Detailed report saved to {REPORT_PATH}")
+    return int(report["passed"] != report["total"])
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Ikarao golden evaluation suite.")
-    parser.add_argument("--only", default="", help="Comma-separated list of case IDs to run.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--only", default="", help="Comma-separated list of live case IDs to run.")
+    mode.add_argument("--offline-redlines", action="store_true", help="Check schema, prefilters and P0 fixtures without external services.")
     args = parser.parse_args()
-    only_ids = {x.strip() for x in args.only.split(",") if x.strip()}
+    if args.offline_redlines:
+        report = run_offline_redline_suite(SUITE_PATH)
+        for row in report["results"]:
+            if not row["passed"]:
+                print(f"FAIL {row['id']}: {', '.join(row['failures'])}")
+        print(f"Offline checks. Live agent cases excluded: {report['agent_cases_not_run']}.")
+        sys.exit(write_report(report))
+    only_ids = {item.strip() for item in args.only.split(",") if item.strip()}
     sys.exit(asyncio.run(main_async(only_ids)))
 
 
