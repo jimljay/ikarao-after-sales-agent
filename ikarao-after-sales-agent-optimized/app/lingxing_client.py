@@ -239,14 +239,24 @@ class LingxingClient:
             return resp.json()
 
     def search_after_sales_kb(self, topic: str) -> Dict[str, Any]:
-        """Search local Markdown rules and skills SOPs by keyword."""
+        """Search approved KB cards first, followed by local Markdown SOPs."""
+        matches: List[Dict[str, Any]] = []
+        try:
+            from app.structured_kb import retrieve_kb
+            result = retrieve_kb(topic, top_k=5)
+            matches = [
+                {"source": f"knowledge-base/{m['path']} ({m['id']})", "title": m["title"],
+                 "domain": m["domain"], "score": m["score"], "content": m["snippet"]}
+                for m in result["matches"]
+            ]
+        except Exception:
+            pass
         topic_l = (topic or "").strip().lower()
         search_roots = [p for p in (self.skills_dir, self.rules_dir) if p and p.exists()]
-        if not search_roots:
+        if not matches and not search_roots:
             return {"status": "empty", "matches": []}
 
         keywords = [w for w in topic_l.split() if len(w) >= 2]
-        matches: List[Dict[str, str]] = []
         for root in search_roots:
             for md_file in sorted(root.rglob("*.md")):
                 text = md_file.read_text(encoding="utf-8")
