@@ -735,7 +735,8 @@ async def link_erp(thread_id:str,candidate_id:str,payload:ERPLink,request:Reques
     view,email=await customer_view(thread_id)
     if email!=payload.email.strip().lower():raise HTTPException(409,detail='客户邮箱已变化，请重新打开资料。')
     from app.customer_erp import store as erp_store,inputs,ERPConflict,public,merge_profile
-    s=erp_store();_,scope,_,_,_=await asyncio.to_thread(inputs,view,s)
+    from app import main, erp_order_queue
+    s=erp_store();_,scope,_,_,_=await asyncio.to_thread(inputs,view,s,all_orders=erp_order_queue.enabled(main.get_settings()))
     try:value=await asyncio.to_thread(s.decide,email,scope,candidate_id,payload.revision,payload.action,payload.reason,actor(request))
     except ERPConflict as exc:raise HTTPException(409,detail=str(exc)) from None
     if payload.action=='confirm':
@@ -744,6 +745,8 @@ async def link_erp(thread_id:str,candidate_id:str,payload:ERPLink,request:Reques
         from app.mail_sync import store as mail_store
         if stored_mail.enabled():
             await asyncio.to_thread(stored_mail.requeue_profile,mail_store(),thread_id)
+        if erp_order_queue.enabled(main.get_settings()):
+            await asyncio.to_thread(erp_order_queue.Queue(s).manually_requested,s,thread_id,stored_mail.revision(view))
 
     return public(value)
 

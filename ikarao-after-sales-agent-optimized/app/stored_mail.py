@@ -255,7 +255,8 @@ async def enrich_profile(archive):
         return
     if await asyncio.to_thread(activation_pending.foreground_due,binding.box['id'],time.time()):
         return
-    order_authority = authorization_scope(binding.settings)
+    from app import erp_order_queue
+    order_authority = "" if erp_order_queue.enabled(binding.settings) else authorization_scope(binding.settings)
     granted = await asyncio.to_thread(claim_profile,archive,prepare_orders=bool(order_authority))
     if not granted:
         await asyncio.to_thread(activation_recovery.run,archive)

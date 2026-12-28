@@ -448,7 +448,7 @@ def _order_token(text,m):
                          r'[\s#:=：-]*(?:is\s*)?$',text[max(0,m.start()-65):m.start()])
 
 
-def extract_candidates(view):
+def extract_candidates(view, *, limit=100):
     """Conservative facts with message and (when unambiguous) order provenance."""
     result=[];seen=set()
     patterns={
@@ -561,4 +561,4 @@ def extract_candidates(view):
                                **({'attachment':t['profile_file']} if t.get('profile_file') else {})})
                 if t.get('profile_file') and t.get('profile_reading_status')=='read':result[-1]['reading_status']='read'
                 if t.get('profile_file'):result[-1]['reading_reliability']=t.get('profile_reading_reliability','needs_review')
-    return result[:100]
+    return result if limit is None else result[:limit]

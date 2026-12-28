@@ -129,6 +129,7 @@ class OrderProfileEndToEnd(unittest.TestCase):
     tearDown=test_workbench.TestWorkbench.tearDown
     ready=test_workbench.TestWorkbench.ready
 
+    @patch.dict(os.environ,LINGXING_ORDER_QUEUE_ENABLED='false')
     def test_background_order_to_profile_no_network_on_open_reopen_and_activation(self):
         settings = replace(self.settings,lingxing_mcp_key='synthetic',
                            lingxing_mcp_url='https://example.test/mcp')
@@ -202,6 +203,7 @@ class OrderProfileEndToEnd(unittest.TestCase):
             self.assertEqual(rows,{'order':1,'no-order':stored_mail.PROFILE_MAX_ATTEMPTS,
                                    'old-order':stored_mail.PROFILE_MAX_ATTEMPTS})
 
+    @patch.dict(os.environ,LINGXING_ORDER_QUEUE_ENABLED='false')
     def test_reliable_customer_sn_and_manual_product_channel_phone_stay(self):
         settings=replace(self.settings,lingxing_mcp_key='synthetic',
                          lingxing_mcp_url='https://example.test/mcp')

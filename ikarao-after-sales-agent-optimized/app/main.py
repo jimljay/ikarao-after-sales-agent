@@ -984,6 +984,8 @@ async def lifespan(app):
     mail_text_task = (asyncio.create_task(stored_mail.loop())
                       if s.worker_enabled and s.state_backend == 'sqlite' and stored_mail.enabled() else None)
     mail_profile_task = asyncio.create_task(stored_mail.profile_loop()) if mail_text_task else None
+    from app import erp_order_queue
+    erp_queue_task = asyncio.create_task(erp_order_queue.loop()) if mail_text_task and erp_order_queue.enabled(s) else None
     from app import zoom_call_summary
     zoom_summary_task = None
     if s.worker_enabled and s.state_backend == 'sqlite' and zoom_call_summary.enabled():
@@ -999,6 +1001,10 @@ async def lifespan(app):
         social_text_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await social_text_task
+    if erp_queue_task:
+        erp_queue_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await erp_queue_task
     if mail_profile_task:
         mail_profile_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

@@ -144,7 +144,7 @@ class ERPStore:
         return self.read(email,scope)
 
 
-def inputs(context,s):
+def inputs(context,s, *, all_orders=False):
     from app.customer_history import identity
     from app.customer_profiles import scoped_view
     from app.erp_compact_profile import order_key
@@ -152,8 +152,9 @@ def inputs(context,s):
 
     email=identity(context,s.mailbox)
     scoped=scoped_view(context,email,s.mailbox) if email else {**context,'turns':[]}
-    candidates=extract_candidates(scoped)
-    orders={order_key(row['value']) for row in candidates if row['field']=='order_number'}
+    candidates=extract_candidates(scoped,limit=None) if all_orders else extract_candidates(scoped)
+    discovered=[order_key(row['value']) for row in candidates if row['field']=='order_number']
+    orders=set(discovered)
     platforms={row['value'].lower() for row in candidates if row['field']=='channel'}
     turns=scoped.get('turns', [])
     mid=turns[-1].get('id') if turns else None
@@ -163,12 +164,16 @@ def inputs(context,s):
     try:
         from app.customer_profiles import store as profiles
         profile=profiles().customer(email) if email else {}
-        orders.update(order_key(row['order_number']) for row in profile.get('purchases', [])
-                      if row.get('order_number') and row.get('source_thread')==context.get('thread_id'))
+        existing=[order_key(row['order_number']) for row in profile.get('purchases', [])
+                  if row.get('order_number') and row.get('source_thread')==context.get('thread_id')]
+        orders.update(existing)
+        discovered.extend(existing)
         if profile.get('fields',{}).get('order_number'):
             manual=order_key(profile['fields']['order_number'])
-            orders.add(manual)
             origin=profile.get('sources',{}).get('order_number',{})
+            if not all_orders or origin.get('thread_id')==context.get('thread_id'):
+                orders.add(manual)
+                discovered.append(manual)
             if origin.get('method')=='manual' and origin.get('thread_id')==context.get('thread_id'):
                 priority.insert(0,manual)
     except Exception:
@@ -177,8 +182,8 @@ def inputs(context,s):
     if s.authority:
         material.append(s.authority)
     key=hashlib.sha256(json.dumps(material,ensure_ascii=False).encode()).hexdigest()
-    hints=list(dict.fromkeys(priority+sorted(orders)))
-    return email,key,hints[:5],platforms,len(hints)>5
+    hints=list(dict.fromkeys(discovered if all_orders else priority+sorted(orders)))
+    return email,key,hints if all_orders else hints[:5],platforms,False if all_orders else len(hints)>5
 
 
 def sn_summary(orders,baseline=None):
@@ -268,13 +273,24 @@ async def prepare(context,settings=None,s=None,service=None,force=False,kb=None,
     if settings is None:
         from app import main
         settings=main.get_settings()
-    s=s or store(settings);email,scope,hints,platforms,limited=await asyncio.to_thread(inputs,context,s)
+    from app import erp_order_queue, stored_mail
+    s=s or store(settings)
+    queued=service is None and erp_order_queue.enabled(settings)
+    email,scope,hints,platforms,limited=await asyncio.to_thread(inputs,context,s,all_orders=queued)
     if not email:return {'status':'no_identity','identity_email':'','orders':[],'candidates':[],'capabilities':CAPABILITIES,'sn':{'status':'unknown','message':'无法确认客户身份，未查询ERP。'}}
     if check_access and not await asyncio.to_thread(check_access):
         return {'status':'discarded'}
     if service is None and not s.authority:
         return {'status':'not_configured','orders':[],'candidates':[],
                 'message':'领星只读接口未配置，未核实订单。'}
+    if queued:
+        if hints and context.get('thread_id'):
+            queue=erp_order_queue.Queue(s)
+            await asyncio.to_thread(queue.manually_requested,s,context['thread_id'],stored_mail.revision(context))
+        result=await current(context,settings)
+        if hints and result.get('status')=='idle':
+            result.update(status='loading',message='领星订单已提交后台队列。')
+        return result
     token=await asyncio.to_thread(s.claim,email,scope,force)
     if token is None:
         # A model must wait for another worker's bounded preparation rather
@@ -583,7 +599,8 @@ async def current(context,settings=None,*,stored_only=False):
     s=store(settings)
     if not s.authority:
         return {'status':'not_configured','orders':[],'candidates':[]}
-    email,scope,hints,platforms,_=await asyncio.to_thread(inputs,context,s)
+    from app import main, erp_order_queue
+    email,scope,hints,platforms,_=await asyncio.to_thread(inputs,context,s,all_orders=erp_order_queue.enabled(settings or main.get_settings()))
     value=await asyncio.to_thread(s.read,email,scope)
     return await asyncio.to_thread(display_result,s,email,hints,platforms,value)
 

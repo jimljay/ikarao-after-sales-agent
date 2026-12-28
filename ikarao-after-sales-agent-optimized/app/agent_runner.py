@@ -119,11 +119,13 @@ def _cached_order_evidence(context, settings):
         cache = store(settings)
         if not cache.authority:
             return pending
-        email, scope, hints, platforms, _ = inputs(context, cache)
+        from app import erp_order_queue
+        queued=erp_order_queue.enabled(settings)
+        email, scope, hints, platforms, _ = inputs(context, cache, all_orders=queued)
         if not email:
             return pending
         snapshot = cache.read(email, scope)
-        if snapshot.get('status') == 'loading' or snapshot.get('expires_at',0) <= time.time():
+        if not queued and (snapshot.get('status') == 'loading' or snapshot.get('expires_at',0) <= time.time()):
             return pending
         visible = display_result(cache, email, hints, platforms, snapshot)
         orders = [order for order in visible['orders'] if order.get('match_status') in {'confirmed', 'manual_confirmed'}]

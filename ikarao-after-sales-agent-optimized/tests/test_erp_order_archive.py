@@ -290,6 +290,7 @@ class DurableERP(unittest.TestCase):
             self.assertEqual(_cached_order_evidence(view,settings)['orders'],[])
             self.assertIsNotNone(OrderArchive(customer_erp.store(settings),EMAIL).read(ORDER))
 
+    @patch.dict(os.environ,LINGXING_ORDER_QUEUE_ENABLED='false')
     def test_background_attempt_waits_for_account_backoff(self):
         settings=self.settings_for_orders()
         source=ExactSource(exact())
