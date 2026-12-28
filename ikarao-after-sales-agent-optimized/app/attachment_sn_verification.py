@@ -4,9 +4,9 @@ from app import sn_device
 
 def observation(view, inquiry, profile, turns):
     """Return (one source-bound serial, conflict). OCR quality is not a field admission rule."""
-    from app.customer_inquiry import clean, presales_inquiry
+    from app.customer_inquiry import clean, owned_support_turn, presales_inquiry
     from app.company_device_lookup import registry_key
-    from app.image_evidence import INSTRUCTION, is_image
+    from app.image_evidence import INSTRUCTION, bound_images
 
     mid = inquiry.get('latest_message_id')
     if not turns or not mid or turns[-1].get('id') != mid:
@@ -21,27 +21,16 @@ def observation(view, inquiry, profile, turns):
     if not source and (manual is True or 'serial_number' in profile.get('locked_fields', [])):
         return None, False
     turn = turns[-1]
-    if presales_inquiry(turn):
+    if presales_inquiry(turn) and not owned_support_turn(turn):
         return None, False
     models = inquiry.get('models', [])
     if (len(models) > 1 or inquiry.get('sn_conflict') or inquiry.get('status') == 'comparison'
             or sn_device.multiple_devices(clean(turn.get('body','')))):
         return None, False
 
-    files = turn.get('attachments') or []
     observed = {}
-    for row in view.get('attachment_readings') or []:
-        index = row.get('index')
-        if (row.get('thread_id',view['thread_id']) != view['thread_id'] or row.get('message_id') != mid or
-                row.get('status') != 'read' or type(index) is not int or not 0 <= index < len(files)):
-            continue
-        file = files[index]
-        if not isinstance(file,dict) or not is_image(file) or not file.get('filename') or file['filename'] != row.get('filename'):
-            continue
-        item = row.get('image_evidence') or {}
-        if (item.get('message_id',mid) != mid or item.get('index',index) != index or
-                item.get('filename',file['filename']) != file['filename']):
-            continue
+    for row,item in bound_images(view,turn):
+        index = row['index']
         if row.get('barcode_conflict') or row.get('serial_conflict'):
             return None, True
         facts = [*item.get('facts',[]), *item.get('candidates',[])]
@@ -59,7 +48,7 @@ def observation(view, inquiry, profile, turns):
             if models and hints and not sn_device.compatible(models[0], hints[0]['model']):
                 return None, True
             observed.setdefault(registry_key(value), dict(value=value, message_id=mid, index=index,
-                                attachment=file['filename'], thread_id=view['thread_id'], method='attachment_format',
+                                attachment=row['filename'], thread_id=view['thread_id'], method='attachment_format',
                                 reading_status='read', evidence_method=fact.get('method')))
     if len(observed)==1:
         return next(iter(observed.values())), False

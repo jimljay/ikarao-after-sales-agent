@@ -506,12 +506,17 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     assert full.inner_text()=='SLX1-DEMO002' and chips.inner_text()=='Break X1'
     page.evaluate("""()=>{
       const previous=window.fetch;
-      fixture.restoreActivationFetch=()=>{window.fetch=previous;delete fixture.profiles.alpha.activation_queue};
-      fixture.profiles.alpha.activation_queue=true;
+      fixture.restoreActivationFetch=()=>{window.fetch=previous;delete fixture.profiles.alpha.activation_open};
+      fixture.profiles.alpha.activation_open=true;
       fixture.activationTrace=[];
       window.fetch=(path,opt)=>{
-        if(!String(path).endsWith('/activation-status'))return previous(path,opt);
-        const focus=opt?.method==='POST';fixture.activationTrace.push(focus?'priority':'poll');
+        if(!new URL(path,location.href).pathname.endsWith('/activation-status'))return previous(path,opt);
+        const focus=opt?.method==='POST';
+        const ids=focus?JSON.parse(opt.body):Object.fromEntries(new URL(path,location.href).searchParams);
+        if(ids.message_id!=='demo-current'||!ids.open_id)throw Error('missing opening or message identity');
+        if(!focus&&fixture.activationOpeningId!==ids.open_id)throw Error('poll changed opening identity');
+        if(focus)fixture.activationOpeningId=ids.open_id;
+        fixture.activationTrace.push(focus?'priority':'poll');
         const activation={status:focus?'pending':'found',first_activated_at:focus?null:'2026-10-11 13:43:10',
                           serial_number:'SLX1-DEMO002',message_id:'demo-current',environment:'production'};
         return Promise.resolve(new Response(JSON.stringify({waiting:focus,activation}),{headers:{'content-type':'application/json'}}));
@@ -522,6 +527,27 @@ with synthetic_page(out, viewport={'width':1440,'height':980}, device_scale_fact
     page.wait_for_function("document.getElementById('activation-time').textContent==='2026-10-11 13:43:10'")
     page.evaluate("fixture.restoreActivationFetch()")
     passed('Opened pending device claims priority asynchronously and paints its stored activation without reopening')
+    page.evaluate("""()=>{
+      const row=fixture.profiles.alpha, sn='BKS2a25120801856';
+      row.profile.product_summary.serial_number=sn;
+      row.profile.product_summary_sources.serial_number={method:'corroborated_prior_serial',value:sn,
+        message_id:'demo-past',current_message_id:'demo-current',thread_id:'alpha'};
+      return document.getElementById('customer-retry').onclick();
+    }""")
+    assert full.inner_text()=='BKS2a25120801856'
+    page.evaluate("""()=>{
+      const row=fixture.profiles.alpha,sn='BKS3b25120800024',mid='demo-current';
+      row.profile.product_summary.serial_number=sn;
+      row.profile.product_summary_sources.serial_number={method:'stored_activation_binding',
+        value:sn,message_id:mid,thread_id:'alpha'};
+      row.activation={status:'found',serial_number:sn,message_id:mid,first_activated_at:'2026-06-01 08:22:33',
+        environment:'production',restored_subject_snapshot:true};
+      return document.getElementById('customer-retry').onclick();
+    }""")
+    assert full.inner_text()=='BKS3b25120800024'
+    assert page.locator('#activation-time').inner_text()=='2026-06-01 08:22:33'
+    page.evaluate("delete fixture.profiles.alpha.activation")
+    passed('Corroborated historical SN and the exact previously saved activation both render in the original fields')
     sn_reply('BKX2-DEMO003',[])
     assert chips.inner_text()=='—' and full.inner_text()=='BKX2-DEMO003'
     sn_reply('',[],sn_conflict=True)

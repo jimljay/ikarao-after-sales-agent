@@ -26,7 +26,7 @@ MAX_PAGES=80
 MAX_CHARS=160000
 MAX_IMAGE_PIXELS=30_000_000
 ENGINE='document-ocr-v1'
-IMAGE_ENGINE='image-observations-v8' + ('-dual-local-row4' if paddle_evidence.enabled() else '-label2')
+IMAGE_ENGINE='image-observations-v9' + ('-dual-local-row5' if paddle_evidence.enabled() else '-label3')
 IMAGE_UPGRADE_RETRY_SECONDS=300
 _compile_lock=threading.Lock()
 
@@ -119,7 +119,7 @@ def _ocr_result(rows,engine):
 
 
 _SERIAL_LABEL = re.compile(
-    r'(?:serial\s*(?:number|no\.?)|s\s*/?\s*n|序\s*列\s*[号號])\s*[:：#]?\s*$', re.I)
+    r'(?:serial\s*(?:number|no\.?)|s\s*/?\s*n|序\s*列\s*[号號])\s*[:：#/]?\s*$', re.I)
 
 
 def _confirm_serial(png, box, token, executable):
@@ -425,20 +425,26 @@ def _with_barcode(image,reading):
     # Repair only an OCR truncation physically located at this same printed line. The
     # independent label crop AND the checksum have already agreed, including case.
     extras = existing - decoded
-    if token and decoded == {token} and len(extras) == 1:
+    if len(decoded) == 1 and len(extras) == 1:
+        barcode = next(iter(decoded))
         short = next(iter(extras))
-        if (token.startswith(short) and reading['text'].count(short) == 1 and
-                _same_printed_line(image, token, reading.get('_serial_centres', {}).get(short, []))):
-            reading = {**reading, 'text':reading['text'].replace(short,token,1),
-                       'barcode_short_read':short}
-            existing = {token}
+        if (barcode.startswith(short) and reading['text'].count(short) == 1 and
+                _same_printed_line(image, barcode, reading.get('_serial_centres', {}).get(short, []))):
+            if token == barcode:
+                reading = {**reading, 'text':reading['text'].replace(short,barcode,1),
+                           'barcode_short_read':short}
+                existing = {barcode}
+            elif sn_device._SHIPPED_SERIAL.fullmatch(barcode):
+                # The native crop may miss this line entirely. Keep the conflict
+                # unless an independent text pass reads the exact labelled code.
+                reading = {**reading, '_barcode_short_read_pending':(short,barcode)}
     if len(decoded)>1 or existing-decoded:
         # A conflicting code must not become the single selected device.
         return {**reading,'barcode_conflict':True,'sn_scores':{}}
     if not token and len(decoded)==1 and existing==decoded:
         # Full-frame OCR may read the label better than the crop under a tilted code.
         value=next(iter(decoded))
-        if re.search(r'(?i:\b(?:S\s*/?\s*N|Serial\s*(?:Number|No\.?))|序列[号號])\s*[:：#]?\s*'
+        if re.search(r'(?i:\b(?:S\s*/?\s*N|Serial\s*(?:Number|No\.?))|序列[号號])\s*[:：#/]?\s*'
                      +re.escape(value)+r'(?![a-zA-Z0-9-])',reading['text']):
             token=value
     if not token:return {**reading,'unverified_code128':next(iter(decoded))}
@@ -512,7 +518,7 @@ def _read_local(data,filename,mime):
             offset+=frame['text'].count('\n')+2
         if frames[0].get('verified_code128'):
             result['barcode_line']=frames[0]['text'].count('\n')
-        for key in ('verified_code128','unverified_code128','barcode_conflict','barcode_short_read'):
+        for key in ('verified_code128','unverified_code128','barcode_conflict','barcode_short_read','_barcode_short_read_pending'):
             if frames[0].get(key):result[key]=frames[0][key]
         result['image_engine']=IMAGE_ENGINE
         return {**result,'kind':'image','unit':'frame','pages':count,'pages_read':count,'status':'read',
@@ -790,6 +796,36 @@ def inspect_files(context,files,*,archive=None):
         included.append(block)
     return {**context,'attachment_readings':readings,'attachment_text':'\n\n'.join(included),'attachments':[]}
 
+
+
+def repair_cached_photo(view, turns, file):
+    # Explicitly scoped archive repair. No Gmail, vision, company lookup or
+    # profile mutation can run from this path.
+    from fastapi import HTTPException
+    from app import mailboxes
+    from app.image_evidence import is_image
+    from app.mail_sync import store
+    from app.review_attachments import local_attachment
+
+    if not is_image(file):
+        raise HTTPException(422,detail='仅支持重新读取已存的图片。')
+    archive=store()
+    thread,message,index=view['thread_id'],file['message_id'],file['index']
+    mailboxes.recheck()
+    value=local_attachment(archive.mailbox,thread,message,index)
+    if (not value or not value.get('data') or value.get('filename')!=file['filename']
+            or value.get('mime_type')!=file['mime_type']):
+        raise HTTPException(409,detail='此附件没有可核对的已存原图。')
+    if not worker.BATCHES.acquire(blocking=False):
+        raise HTTPException(429,detail='图片识别正在处理其他任务，请稍后重试。')
+    try:
+        context={**view,'turns':turns,'refresh_image_readings':True}
+        mailboxes.recheck()
+        result=inspect_files(context,[{**file,'data':value['data']}],archive=archive)
+        mailboxes.recheck()
+        return result['attachment_readings']
+    finally:
+        worker.BATCHES.release()
 
 
 async def enrich(context):
