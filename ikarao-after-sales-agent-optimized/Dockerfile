@@ -9,5 +9,7 @@ COPY app/ ./app/
 COPY mcp_servers/ ./mcp_servers/
 COPY skills/ ./skills/
 COPY rules/ ./rules/
+COPY knowledge-base/index/kb_index.json ./knowledge-base/index/kb_index.json
+COPY knowledge-base/scripts/query_kb.py ./knowledge-base/scripts/query_kb.py
 COPY scripts/sync_zoom_user_history.py ./scripts/sync_zoom_user_history.py
 CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080}"]

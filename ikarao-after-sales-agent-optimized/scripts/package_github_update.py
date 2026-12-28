@@ -35,6 +35,8 @@ def build(output: Path):
         for directory, dirs, files in os.walk(ROOT):
             dirs[:] = sorted(d for d in dirs if d not in BLOCKED and not d.startswith('.venv')
                              and not (Path(directory)/d).is_symlink())
+            if Path(directory).relative_to(ROOT).as_posix() == 'ikarao-after-sales-agent-optimized':
+                dirs[:] = [d for d in dirs if d != 'knowledge-base']
             for name in sorted(files):
                 path = Path(directory)/name
                 if not included(path):

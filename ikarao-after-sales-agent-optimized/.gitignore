@@ -25,3 +25,5 @@ service_account*.json
 .pytest_cache/
 .DS_Store
 evals/last_eval_report.json
+
+/knowledge-base/

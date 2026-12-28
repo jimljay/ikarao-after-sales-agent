@@ -21,6 +21,17 @@ class StructuredKBTests(unittest.TestCase):
         self.assertTrue(status["content_digest"])
         self.assertTrue(status["latest_updated_at"])
 
+    def test_source_checkout_prefers_current_index_over_staged_copy(self):
+        with TemporaryDirectory() as folder:
+            project = Path(folder) / 'app-source'
+            canonical = Path(folder) / 'knowledge-base' / 'index'
+            staged = project / 'knowledge-base' / 'index'
+            for directory in (canonical, staged):
+                directory.mkdir(parents=True)
+                (directory / 'kb_index.json').write_text('{}')
+            with patch.object(structured_kb, 'PROJECT_ROOT', project), patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(structured_kb._paths()[0], canonical / 'kb_index.json')
+
     def test_break_x2_battery(self):
         result = retrieve_kb("Break X2 续航多久", model="Break X2")
         self.assertEqual(result["status"], "found")

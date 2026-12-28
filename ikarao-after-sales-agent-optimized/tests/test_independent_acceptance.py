@@ -295,6 +295,20 @@ class IndependentERPEndToEnd(unittest.TestCase):
         self.assertEqual(saved['purchases'][0]['serial_number'],'EXPLICIT-MACHINE-SN-123')
         self.assertEqual(saved['purchases'][0]['sources']['serial_number']['method'],'lingxing_readonly')
 
+    def test_structured_knowledge_reaches_normal_reply_prompt(self):
+        import json
+        from app.structured_kb import kb_status
+        context=self.prepare_context()
+        context['subject']='Break X2 battery life'
+        context['turns'][0]['body']='How long will the Break X2 battery last?'
+        prompt=self.agent_run(context,self.service(matching=False))
+        section=prompt.split('Structured after-sales KB references',1)[1].split('\n',2)[1]
+        result=json.loads(section)
+        self.assertEqual(result['status'],'found')
+        self.assertEqual(result['index_digest'],kb_status()['content_digest'])
+        self.assertIn('products-break-x2',[card['id'] for card in result['matches']])
+        self.assertTrue(all(card['status']=='ready' for card in result['matches']))
+
     def test_order_number_without_buyer_match_is_redacted_from_ui_and_model(self):
         import asyncio,json
         from app import main,customer_erp,feature_routes

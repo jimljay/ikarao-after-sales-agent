@@ -6,6 +6,11 @@ import hashlib
 from pathlib import Path
 import zipfile
 
+if __package__:
+    from .stage_structured_kb import runtime_assets
+else:
+    from stage_structured_kb import runtime_assets
+
 ROOT = Path(__file__).resolve().parent.parent
 BLOCKED_DIRS = {".git", ".data", ".qa", "__pycache__", ".pytest_cache", "node_modules"}
 PRIVATE_DOCUMENTS = {'emotion_factor_calibration_audit_v2.md', 'emotion_factor_supplement_v2.csv', 'emotion_factor_analysis_1000_v3.md',
@@ -14,6 +19,8 @@ PRIVATE_DOCUMENTS = {'emotion_factor_calibration_audit_v2.md', 'emotion_factor_s
 
 def included(path: Path) -> bool:
     relative = path.relative_to(ROOT)
+    if relative.parts[0] == "knowledge-base":
+        return False
     if path.is_symlink() or not path.is_file():
         return False
     if any(part in BLOCKED_DIRS or part.startswith(".venv") for part in relative.parts):
@@ -34,11 +41,11 @@ def included(path: Path) -> bool:
 
 def build(output: Path | None = None) -> Path:
     output = output or ROOT.parent / "ikarao-after-sales-agent-v1.8.0-optimized.zip"
-    files = sorted(path for path in ROOT.rglob("*") if included(path))
+    files = {path.relative_to(ROOT).as_posix(): path for path in ROOT.rglob("*") if included(path)}
+    files.update(runtime_assets(ROOT))
     manifest = []
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path in files:
-            relative = path.relative_to(ROOT).as_posix()
+        for relative, path in sorted(files.items()):
             archive.write(path, ROOT.name + "/" + relative)
             manifest.append(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + relative)
         archive.writestr(ROOT.name + "/MANIFEST.sha256", "\n".join(manifest) + "\n")

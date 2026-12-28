@@ -54,6 +54,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
+      - name: Stage approved knowledge base
+        run: python3 ikarao-after-sales-agent-optimized/scripts/stage_structured_kb.py
       - name: Build actual deployment image
         uses: docker/build-push-action@v6
         with:
@@ -64,7 +66,7 @@ jobs:
           tags: ikarao-agent:ci
       - name: Verify cloud dependencies and run image health check
         run: |
-          docker run --rm --platform ${{ matrix.platform }} ikarao-agent:ci python -c "from google.cloud import firestore; import app.main"
+          docker run --rm --platform ${{ matrix.platform }} ikarao-agent:ci python -c "from google.cloud import firestore; import app.main; from app.structured_kb import kb_status; status = kb_status(); assert status['available'] and status['ready_count'] > 0, status"
           docker run -d --name agent-ci --platform ${{ matrix.platform }} -p 8080:8080 ikarao-agent:ci
           trap 'docker logs agent-ci; docker rm -f agent-ci' EXIT
           for attempt in $(seq 1 30); do

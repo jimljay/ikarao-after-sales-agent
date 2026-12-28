@@ -16,7 +16,7 @@ _load_lock = threading.Lock()
 
 
 def _paths() -> Tuple[Path, Path]:
-    roots = (PROJECT_ROOT / "knowledge-base", PROJECT_ROOT.parent / "knowledge-base")
+    roots = (PROJECT_ROOT.parent / "knowledge-base", PROJECT_ROOT / "knowledge-base")
     override = os.environ.get("STRUCTURED_KB_INDEX_PATH")
     if override:
         index = Path(override).resolve()
