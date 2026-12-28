@@ -1184,11 +1184,61 @@ function syncTime(epoch){
   const d=new Date(epoch*1000),today=d.toDateString()===new Date().toDateString();
   return (today?'':d.toLocaleDateString('zh-CN')+' ')+d.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
 }
+function unifiedAbnormalSources(){
+  if(!isUnified())return [];
+  if(!mailSync?.sources?.length){
+    return (mailSync?.paused||[]).map(note=>({email:note.split(' ')[0],sync:{sync_paused:true}}));
+  }
+  return mailSync.sources.filter(({sync})=>sync&&(sync.sync_paused||sync.older_paused||sync.older_error||
+    sync.auto_recovering||sync.error||sync.sync_error||sync.can_retry===true));
+}
+function unifiedRetryTargets(sources=unifiedAbnormalSources()){
+  return sources.filter(({sync})=>sync.can_retry===true||(sync.can_retry===undefined&&
+    sync.error!=='gmail_rate_limited'&&sync.sync_error!=='gmail_rate_limited'&&
+    (sync.sync_paused||sync.older_paused||sync.auto_recovering)));
+}
+function applySyncResults(results){
+  if(!Array.isArray(results)||!mailSync.sources)return;
+  const byId=new Map(results.map(row=>[row.id,row]));
+  for(const {id,sync} of mailSync.sources){
+    const row=byId.get(id);
+    if(!row||row.status==='failed'||!sync)continue;
+    for(const key of ['sync_error','can_retry','sync_paused','auto_recovering','older_paused','older_error','next_sync']){
+      if(Object.hasOwn(row,key))sync[key]=row[key];
+    }
+    sync.error=sync.sync_error;
+  }
+  mailSync.paused=pausedMailboxNotes(mailSync.sources);
+  if(!paging&&!pageFailed)showListProgress(mailboxTotal);
+  renderOperational();
+}
 function operationStatus(){
   const m=statusBox(),active=currentBox(),h=active?automation.health:null;
   const notes=[],warn=(title,impact,action='',label='')=>notes.push({title,impact,action,label});
   const needsAuth=['revoked','mismatch'].includes(m?.auth_state);
   const aiFailed=automation.last_status==='failed'||automation.last_failed>0;
+  const probeCopy='网络瞬断，系统将自动低频探测恢复，也可手动立即重试。';
+  const retryAction=h?.can_retry?(isUnified()?'sync_all':'sync'):'';
+  const cooling=h?.sync_phase_status==='rate_limited_cooling';
+  const abnormal=unifiedAbnormalSources();
+  if(retryAction==='sync_all'&&m&&!healthReadFailed&&!abnormal.some(box=>box.email===m.email)){
+    abnormal.push({email:m.email,sync:{can_retry:true,auto_recovering:h.auto_recovering,
+      sync_paused:h.sync_error==='retries_exhausted',older_paused:h.older_paused}});
+  }
+  const retryTargets=unifiedRetryTargets(abnormal).filter(box=>!(cooling&&box.email===m?.email));
+  if(abnormal.length){
+    const impact=abnormal.map(box=>{
+      const {email,sync}=box;
+      const retry=retryTargets.includes(box);
+      const next=!retry&&sync.next_sync?' 下次检查 '+syncTime(sync.next_sync)+'。':'';
+      if(sync.sync_paused)return email+' 自动同步已暂停。'+next;
+      if(sync.error==='gmail_rate_limited'||sync.sync_error==='gmail_rate_limited')return email+' 邮件同步限流冷却中。'+next;
+      if(sync.older_paused||sync.older_error)return email+' 历史邮件补同步异常。'+next;
+      if(sync.auto_recovering&&retry)return email+' '+probeCopy;
+      return email+' 同步异常。'+next;
+    }).join(' ');
+    warn('邮件同步异常',impact,retryTargets.length?'sync_all':'',retryTargets.length>1?'全部立即重试':'立即重试');
+  }
   if(!active){
     if(canCheck(m)){
       const auth=needsAuth&&mailboxDirectory.oauth_configured;
@@ -1197,14 +1247,17 @@ function operationStatus(){
     }else warn('邮箱不可用',mbAdmin()?'请检查邮箱配置或选择可用的收件箱。':'请选择可用收件箱或联系管理员核对权限。',mbAdmin()?'manage':'', '邮箱管理');
   }else if(healthReadFailed)warn('状态更新失败','暂时无法核实同步和起草状态。','refresh','重新检查');
   else{
-    if(h?.sync_error!=='retries_exhausted'&&h?.sync_phase_status==='rate_limited_cooling'&&h.retry_at){
+    if(h?.sync_error!=='retries_exhausted'&&cooling&&h.retry_at){
       const left=Math.max(0,Math.ceil(h.retry_at-Date.now()/1000));
       warn('邮件同步冷却中',left?'预计 '+syncTime(h.retry_at)+' 后自动探测（约 '+left+' 秒）。':'等待后台探测，仍可查看已有邮件。');
+    }else if(h?.auto_recovering&&!cooling&&(!h.sync_error||h.sync_error==='sync_failed')){
+      if(!retryTargets.some(box=>box.email===m?.email&&box.sync.auto_recovering))
+        warn('邮件同步异常',probeCopy,retryAction,'立即重试');
     }else if(h?.sync_error){
       const impact=({retries_exhausted:'已连续重试 3 次仍失败，自动同步已暂停。请检查邮箱连接后手动重试。',gmail_rate_limited:'邮箱服务限流，新邮件可能延迟。请等待自动重试。',storage_low:'存储空间不足，邮件同步已暂停。请联系管理员。',unavailable:'无法读取同步记录，请联系管理员检查服务。',history_expired:'同步记录已过期，部分邮件可能延迟。'})[h.sync_error]||'新邮件可能延迟，仍可查看已载入的邮件。';
-      warn('邮件同步异常',impact,h.can_retry?'sync':'', '立即重试');
+      warn('邮件同步异常',impact,retryAction,'立即重试');
     }
-    if(h?.older_paused)warn('历史邮件补同步已暂停','已连续重试 3 次仍失败，请检查邮箱连接后手动重试。',h.can_retry?'sync':'','立即重试');
+    if(h?.older_paused)warn('历史邮件补同步已暂停','已连续重试 3 次仍失败，请检查邮箱连接后手动重试。',retryAction,'立即重试');
     else if(h?.recovery_required||h?.repair_pending||h?.older_error)warn('部分邮件待同步',h.recovery_required?'部分邮件可能缺失，请管理员核对同步记录。':'部分历史邮件或附件尚未同步完整。');
     if(h?.ai_paused||automation.enabled&&automation.ready===false||aiFailed){
       const paused=h?.ai_paused||automation.enabled&&!automation.ready;
@@ -1227,7 +1280,8 @@ renderOperational=()=>{
   $('health-strip').classList.toggle('hidden',!first);
   $('health-title').textContent=first?.title||'';
   $('health-last').textContent=time?'上次同步成功 '+time:'';
-  $('health-last').classList.toggle('hidden',!time);
+  // The timestamp belongs to the selected account only.
+  $('health-last').classList.toggle('hidden',!time||isUnified());
   $('health-impact').textContent=first?.impact||'';
   $('health-account').textContent=m?.email||'未选择可用邮箱';
   $('health-auth').textContent=active?'已连接':needsAuth?'需要重新授权':canCheck(m)?'待核实':m?mbStatus(m):'不可用';
@@ -1269,6 +1323,8 @@ async function runHealth(action,m,fromEditor=false){
     return;
   }
   if(fromEditor&&boxChanged())return mbMessage('请先保存邮箱设置，再检测连接。',true);
+  const actorId=status?.user?.id||null;
+  const staleRetry=()=>action==='sync_all'&&(!isUnified()||(actorId&&status?.user?.id!==actorId));
   healthBusy=true;healthMessage='';renderOperational();$('mb-recheck').disabled=true;
   try{
     if(action==='check'&&canCheck(m)){
@@ -1283,6 +1339,27 @@ async function runHealth(action,m,fromEditor=false){
       else if(!inbox&&!protectEditor()&&!hasNewChanges()&&!busy&&!navigating){
         const url=new URL(location.href);url.searchParams.set('inbox',m.id);location.replace(url.href);return;
       }
+    }else if(action==='sync_all'&&isUnified()){
+      ++healthVersion;
+      let result;
+      try{
+        result=await api('/review/sync-retry-all','POST',{},null,actorId);
+      }finally{
+        ++healthVersion;
+      }
+      if(staleRetry())return;
+      ++mailSyncVersion;
+      applySyncResults(result.results);
+      await refreshAutomation();
+      if(staleRetry())return;
+      if(!protectEditor()&&!busy&&!navigating&&!$('draft-list').scrollTop)await load(false,false,true);
+      if(staleRetry())return;
+      const unresolved=healthReadFailed||result.failed_count||unifiedAbnormalSources().length||
+        (currentBox()&&(automation.health?.sync_error||automation.health?.older_paused||automation.health?.older_error))||
+        result.results?.some(row=>row.status==='skipped'&&(row.sync_error||row.older_error||row.older_paused));
+      healthMessage=result.updated_count>0&&result.updated_count===result.retryable&&!unresolved?'全部异常邮箱同步已恢复。':
+        result.updated_count>0?`已恢复 ${result.updated_count}/${result.retryable} 个可重试邮箱的同步，请查看其余邮箱状态。`:
+        '已请求重试，尚未确认同步成功，请稍后查看状态。';
     }else if(action==='sync'&&boxEqual(m,inbox)&&currentBox()){
       ++healthVersion;
       const result=await api('/review/sync-retry','POST',{},m);
@@ -1293,10 +1370,11 @@ async function runHealth(action,m,fromEditor=false){
     }else if(action==='refresh')await refreshAutomation();
     if(healthMessage&&!$('health-panel').open&&!fromEditor)notify(healthMessage);
   }catch(e){
+    if(staleRetry())return;
     healthMessage=e.message;
     if(fromEditor)mbMessage(healthMessage,true);
     else if(!$('health-panel').open)notify(healthMessage);
-    if(action==='sync'&&currentBox())await refreshAutomation();
+    if((action==='sync'||action==='sync_all'&&e.status!==403)&&currentBox())await refreshAutomation();
   }finally{
     if(fromEditor){mbBusy=false;$('mb-editor').inert=false;$('mb-authorize').disabled=!mailboxDirectory.oauth_configured||!!oauth}
     healthBusy=false;$('mb-recheck').disabled=false;renderOperational();

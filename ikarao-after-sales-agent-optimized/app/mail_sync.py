@@ -1,6 +1,9 @@
 """Bounded Gmail synchronization. No LLM calls, labels, drafts or sends."""
 from __future__ import annotations
 import asyncio
+import errno
+import socket
+import ssl
 from contextvars import ContextVar
 from contextlib import suppress
 from app.stability import alert, beat
@@ -314,6 +317,45 @@ def retry_one(client,tid):
     save_raw(client,row,isolate=True,retry=True)
 
 
+_TRANSIENT_ERRNOS = {
+    errno.EPIPE, errno.ECONNRESET, errno.ETIMEDOUT, errno.EHOSTUNREACH,
+    errno.ENETUNREACH, errno.ECONNREFUSED, errno.ECONNABORTED,
+}
+_TRANSPORT_ERRORS = {
+    'TransportError', 'ReadTimeout', 'ConnectTimeout', 'WriteTimeout', 'PoolTimeout',
+    'RemoteProtocolError', 'ConnectError', 'ReadError', 'WriteError', 'NetworkError',
+    'TimeoutException', 'ServerNotFoundError', 'SSLEOFError', 'IncompleteRead',
+}
+
+
+def _rate_limited(code, reasons):
+    return code == 429 or (code == 403 and any(
+        reason in ('rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded') for reason in reasons))
+
+
+def _is_transient_sync_error(exc, code=None, reasons=None) -> bool:
+    if code is None:
+        code = getattr(getattr(exc, 'resp', None), 'status', None)
+    if code == 403 and reasons is None:
+        from app.gmail_quota import error_details
+        reasons, _ = error_details(exc)
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    if (code in (400, 401, 404) or isinstance(exc, (LostLease, ssl.SSLCertVerificationError))
+            or any('RefreshError' in name or 'CertVerificationError' in name or 'CertificateError' in name
+                   for name in names)
+            or 'invalid_grant' in str(exc).lower()
+            or 'invalid_grant' in str(getattr(exc, 'content', '')).lower()):
+        return False
+    if code in (403, 429):
+        return _rate_limited(code, reasons)
+    if isinstance(code, int) and 500 <= code < 600:
+        return True
+    return (isinstance(exc, (TimeoutError, ConnectionError, ssl.SSLError))
+            or isinstance(exc, socket.gaierror) and exc.errno == socket.EAI_AGAIN
+            or isinstance(exc, OSError) and exc.errno in _TRANSIENT_ERRNOS
+            or bool(names & _TRANSPORT_ERRORS))
+
+
 def recovery(state,phase,exc,shared_delay=0):
     from app.gmail_quota import CoolingDown, retry_after
     if isinstance(exc, CoolingDown):
@@ -333,6 +375,8 @@ def recovery(state,phase,exc,shared_delay=0):
     if phase=='incremental' and code==404:
         return dict(phase='recent',token='',initial_history='',next_sync=time.time()+30,
                     error='history_expired',recovery_required=True,recovery_pending=None,
+                    auto_recovering=False,sync_paused=False,sync_retry_delay=0,failure_count=0,
+                    history_retry_wait=True,
                     recovery_sweep_complete=False)
     older = phase == 'older'
     count_key = 'older_failures' if older else 'failure_count'
@@ -343,16 +387,22 @@ def recovery(state,phase,exc,shared_delay=0):
     delay_key = 'older_retry_delay' if older else 'sync_retry_delay'
     previous_delay = state.get(delay_key, 0) if count > 1 else 0
     delay = max(minimum, 60 * 2 ** min(count - 1, MAX_SYNC_RETRIES - 1), previous_delay * 2)
-    limited = code == 429 or (code == 403 and any(
-        reason in ('rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded') for reason in reasons))
+    limited = _rate_limited(code, reasons)
+    probing = not older and exhausted and not limited and _is_transient_sync_error(exc, code, reasons)
+    paused = exhausted and not probing
+    if probing:
+        probe = gmail_scheduler.setting('GMAIL_SYNC_TRANSIENT_PROBE_INTERVAL_SEC', 900, 60, 3600)
+        delay = max(minimum, probe)
     error = 'gmail_rate_limited' if limited else type(exc).__name__
     result = {
         count_key: count,
-        delay_key: 0 if exhausted else delay,
+        delay_key: 0 if paused else delay,
         ('older_error' if older else 'error'): error,
-        ('older_paused' if older else 'sync_paused'): exhausted,
-        ('older_next' if older else 'next_sync'): now + (minimum if exhausted else delay),
+        ('older_paused' if older else 'sync_paused'): paused,
+        ('older_next' if older else 'next_sync'): now + (minimum if paused else delay),
     }
+    if not older:
+        result['auto_recovering'] = probing
     if older and (bad_token or code == 404) and state.get('older_token') and not state.get('older_reset'):
         result.update(older_token='', older_reset=True)
     if not older and (bad_token or (code == 404 and phase == 'recent')) and state.get('token') and not state.get('token_reset'):
@@ -371,6 +421,10 @@ def next_idle():
 def sync_deferred(state, force):
     if state.get('sync_paused') and not force:
         return True
+    if state.get('error') == 'history_expired' and state.get('history_retry_wait'):
+        return time.time() < state.get('next_sync', 0)
+    if force and state.get('auto_recovering') and state.get('error') != 'gmail_rate_limited':
+        return False
     waiting = time.time() < state.get('next_sync', 0)
     return waiting and (not force or bool(state.get('failure_count')) or state.get('error') == 'gmail_rate_limited')
 
@@ -402,6 +456,9 @@ async def tick(force=False):
     async def recover(phase,exc,**progress):
         delay=await asyncio.to_thread(gmail_quota.remaining) if gmail_quota.scope(exc) else 0
         values = recovery(state,phase,exc,delay)
+        # Preserve explicit continuation of a manually initiated history rebuild.
+        if values.get('history_retry_wait') and force and not previous.get('auto_recovering'):
+            values['history_retry_wait'] = False
         older = phase == 'older'
         category = values.get('older_error' if older else 'error')
         count = values.get('older_failures' if older else 'failure_count', 1)
@@ -425,8 +482,9 @@ async def tick(force=False):
             # Enable once per mailbox, before consuming history. A pre-deployment
             # backlog or an imported old message must not start a new draft run.
             state=await commit(inbound_draft_since_ms=int(time.time()*1000))
-        if force and state.get('sync_paused'):
-            state = await commit(sync_paused=False, failure_count=0)
+        if force and (state.get('sync_paused') or
+                      (state.get('auto_recovering') and state.get('error') != 'gmail_rate_limited')):
+            state = await commit(sync_paused=False, auto_recovering=False, failure_count=0)
         if force and state.get('older_paused') and time.time() >= state.get('older_next', 0):
             state = await commit(older_paused=False, older_failures=0)
         free=(await asyncio.to_thread(shutil.disk_usage,Path(archive.path).parent)).free
@@ -438,6 +496,7 @@ async def tick(force=False):
         profile=await main.verify_mailbox(background=True)
         phase=state.get('phase','recent')
         stage.set(phase)
+        success = dict(error=None, failure_count=0, auto_recovering=False, sync_paused=False, sync_retry_delay=0)
         if phase=='recent' and not state.get('recovery_sweep_complete'):
             checkpoint={}
             if not state.get('initial_history'):
@@ -456,7 +515,7 @@ async def tick(force=False):
                 reconcile=bool(pending and not more)
                 recovery_progress.update(recovery_required=bool(more or pending),recovery_pending=pending,
                                          recovery_sweep_complete=reconcile)
-            state=await commit(token=more,error=None,failure_count=0,last_success=time.time(),
+            state=await commit(token=more,**success,last_success=time.time(),
                  pages=state.get('pages',0)+1,synced_threads=state.get('synced_threads',0)+result['count'],
                  phase='recent' if more or reconcile else 'incremental',next_sync=next_page() if more or reconcile else 0,
                  token_reset=bool(more and state.get('token_reset')),history_id=state['initial_history'],
@@ -464,20 +523,20 @@ async def tick(force=False):
         elif (phase=='incremental' and not force and not state.get('token') and state.get('history_id')
               and profile.get('historyId')==state['history_id']):
             # The authenticated profile is already a fresh mailbox high-water mark.
-            state=await commit(error=None,failure_count=0,last_success=time.time(),next_sync=next_idle())
+            state=await commit(**success,last_success=time.time(),next_sync=next_idle())
         elif phase!='recent':
             result=await main.gmail_call('archive_history_changes',state['history_id'],state.get('token',''))
             more=result['token']
             if not more and int(result['history_id'])<int(state['history_id']):
                 raise RuntimeError('history_regression')
-            state=await commit(token=more,error=None,failure_count=0,last_success=time.time(),
+            state=await commit(token=more,**success,last_success=time.time(),
                 inbound_arrivals=result.get('inbound_arrivals',()),
                 history_id=state['history_id'] if more else result['history_id'],
                 token_reset=bool(more and state.get('token_reset')),next_sync=next_page() if more else next_idle())
         if state.get('recovery_sweep_complete'):
             pending=state['recovery_pending']
             completed=0
-            outcome=dict(error=None,failure_count=0,next_sync=0)
+            outcome=dict(**success,next_sync=0)
             for tid in pending[:RECOVERY_BATCH]:
                 try:
                     await main.gmail_call('archive_retry_one',tid)

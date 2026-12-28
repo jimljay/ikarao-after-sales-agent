@@ -1,7 +1,10 @@
 """Mailbox mirror and cutoff tests, synthetic mail only."""
 import asyncio
 import base64
+import errno
 import json
+import socket
+import ssl
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -12,9 +15,20 @@ from unittest.mock import MagicMock, call, patch
 import test_api
 import test_workbench
 from app import main
+from app.customer_history import identity
 from app.mail_archive import MailArchive,CUTOFF_MS
 from app.mail_sync import RECOVERY_BATCH,save_raw,store,tick
-from app.customer_history import identity
+
+
+class TransportError(Exception):
+    pass
+
+
+def http_error(status, reason=''):
+    exc = TransportError()
+    exc.resp = SimpleNamespace(status=status)
+    exc.content = json.dumps({'error':{'errors':[{'reason':reason}]}}).encode()
+    return exc
 
 class TestHistoryStore(unittest.TestCase):
     def setUp(self):
@@ -292,13 +306,14 @@ class TestCustomerArchiveFallback(TestHistoryAPI):
     def test_sync_stops_after_three_retries_and_resumes_only_on_request(self):
         from app.review_routes import _workbench_health
         clock_start = time.time()
-        self.gmail.archive_sync_page = MagicMock(side_effect=TimeoutError('private detail'))
+        self.gmail.archive_sync_page = MagicMock(side_effect=RuntimeError('private detail'))
         with patch('time.time', return_value=clock_start) as clock, self.assertLogs('ikarao.mail_sync') as logs:
             for invocation, wait in enumerate([60, 120, 240, 0], start=1):
                 asyncio.run(tick())
                 state = store().state()
                 self.assertEqual(self.gmail.archive_sync_page.call_count, invocation)
                 self.assertEqual(state['sync_paused'], invocation == 4)
+                self.assertFalse(state['auto_recovering'])
                 self.assertEqual(state['next_sync'] - clock.return_value, wait)
                 if wait:
                     clock.return_value += wait - 1
@@ -322,8 +337,134 @@ class TestCustomerArchiveFallback(TestHistoryAPI):
         for phase, key in [('incremental', 'sync_retry_delay'), ('older', 'older_retry_delay')]:
             state = {}
             for wait, expected in [(300, 300), (0, 600), (0, 1200), (0, 0)]:
-                state.update(recovery(state, phase, TimeoutError(), wait))
+                state.update(recovery(state, phase, RuntimeError(), wait))
                 self.assertEqual(state[key], expected)
+
+    def test_transient_sync_probes_and_recovers_automatically_or_on_request(self):
+        from app.review_routes import _workbench_health
+        archive = store()
+        for exc in (TimeoutError(), BrokenPipeError(), TransportError(), http_error(503)):
+            for manual in (False, True):
+                with self.subTest(exc=exc, manual=manual), patch('time.time', return_value=time.time()) as clock, \
+                        patch.dict('os.environ', {'MAIL_SYNC_ENABLED':'true'}), patch('app.mail_sync.alert') as alert:
+                    archive.update_state(phase='recent', next_sync=0, failure_count=0, auto_recovering=False)
+                    # gmail_call retries a broken pipe once inside each idempotent page read.
+                    reads = 2 if isinstance(exc, BrokenPipeError) else 1
+                    page = self.gmail.archive_sync_page = MagicMock(side_effect=exc)
+                    for attempt, wait in enumerate((60, 120, 240, 900), 1):
+                        asyncio.run(tick())
+                        state = archive.state()
+                        self.assertEqual(page.call_count, attempt * reads)
+                        self.assertEqual(state['failure_count'], attempt)
+                        self.assertEqual(state['next_sync'], clock.return_value + wait)
+                        self.assertEqual(state['sync_retry_delay'], wait)
+                        self.assertFalse(state['sync_paused'])
+                        self.assertEqual(state['auto_recovering'], attempt == 4)
+                        if attempt < 4:
+                            asyncio.run(tick(force=True))
+                            self.assertEqual(page.call_count, attempt * reads)
+                            clock.return_value += wait
+                    self.assertNotIn(call('mail_sync_retries_exhausted'), alert.call_args_list)
+                    health = _workbench_health(main.get_settings())
+                    self.assertTrue(health['can_retry'] and health['auto_recovering'])
+                    self.assertEqual(health['sync_error'], 'sync_failed')
+                    page.side_effect = None
+                    page.return_value = {'next_page_token':'', 'count':0}
+                    if not manual:
+                        clock.return_value += 899
+                        asyncio.run(tick())
+                        self.assertEqual(page.call_count, 4 * reads)
+                        clock.return_value += 1
+                    asyncio.run(tick(force=manual))
+                    self.assertEqual(page.call_count, 4 * reads + 1)
+                    state = archive.state()
+                    self.assertEqual(state['last_success'], clock.return_value)
+                    self.assertIsNone(state['error'])
+                    self.assertFalse(state['sync_paused'] or state['auto_recovering'])
+                    self.assertEqual((state['failure_count'], state['sync_retry_delay']), (0, 0))
+
+    def test_hard_errors_override_transport_class(self):
+        from app.mail_sync import LostLease, recovery
+        class OAuthRefreshError(TransportError):
+            pass
+        invalid = TransportError()
+        invalid.content = b'{"error":"invalid_grant"}'
+        for exc in (http_error(400), http_error(401), http_error(403,'forbidden'), http_error(404),
+                    OAuthRefreshError(), invalid, TransportError('invalid_grant'), LostLease(),
+                    RuntimeError(), ValueError(), OSError(errno.ENOSPC, 'full'),
+                    FileNotFoundError(errno.ENOENT, 'missing'), ssl.SSLCertVerificationError(),
+                    type('PeerCertificateError', (TransportError,), {})()):
+            with self.subTest(error=exc):
+                state = {}
+                for _ in range(4):
+                    state.update(recovery(state, 'recent', exc))
+                self.assertTrue(state['sync_paused'])
+                self.assertFalse(state['auto_recovering'])
+                self.assertEqual(state['sync_retry_delay'], 0)
+
+    def test_probe_classification_and_interval_bounds(self):
+        from app.mail_sync import _is_transient_sync_error, recovery
+        class WrappedError(TransportError):
+            pass
+        for exc in (WrappedError(), ConnectionResetError(), ssl.SSLError(), socket.gaierror(socket.EAI_AGAIN, 'dns'),
+                    OSError(errno.EHOSTUNREACH, 'offline'), OSError(errno.ENETUNREACH, 'offline')):
+            self.assertTrue(_is_transient_sync_error(exc))
+        for code in (499, 500, 503, 599, 600):
+            self.assertEqual(_is_transient_sync_error(Exception(), code), 500 <= code < 600)
+        for configured, minimum, expected in [('1',0,60), ('125',0,125), ('9999',0,3600), ('900',1500,1500)]:
+            with patch.dict('os.environ', {'GMAIL_SYNC_TRANSIENT_PROBE_INTERVAL_SEC':configured}):
+                result = recovery(dict(failure_count=5,sync_retry_delay=900), 'incremental', TimeoutError(), minimum)
+                self.assertEqual(result['sync_retry_delay'], expected)
+
+    def test_quota_exhaustion_requires_manual_retry_after_cooldown(self):
+        from app.mail_sync import recovery, sync_deferred
+        for code, reason in [(429,''), (403,'quotaExceeded'), (403,'rateLimitExceeded'), (403,'userRateLimitExceeded')]:
+            state = recovery(dict(failure_count=3), 'incremental', http_error(code,reason), 120)
+            self.assertFalse(state['auto_recovering'])
+            self.assertTrue(state['sync_paused'])
+            self.assertEqual(state['error'], 'gmail_rate_limited')
+            self.assertTrue(sync_deferred(state, force=True))
+            self.assertEqual(state['sync_retry_delay'], 0)
+            with patch('time.time', return_value=state['next_sync']):
+                self.assertTrue(sync_deferred(state, force=False))
+                self.assertFalse(sync_deferred(state, force=True))
+
+    def test_expired_history_during_probe_enforces_transition_wait(self):
+        archive = store()
+        archive.update_state(phase='incremental', history_id='90', failure_count=4,
+                             sync_retry_delay=900, auto_recovering=True, error='TimeoutError')
+        self.gmail.archive_history_changes = MagicMock(side_effect=http_error(404))
+        self.gmail.archive_sync_page = MagicMock(return_value={'count':0, 'next_page_token':''})
+        with patch('time.time', return_value=time.time()) as clock:
+            asyncio.run(tick())
+            state = archive.state()
+            self.assertEqual(state['error'], 'history_expired')
+            self.assertEqual(state['next_sync'], clock.return_value + 30)
+            self.assertFalse(state['auto_recovering'] or state['sync_paused'])
+            self.assertEqual((state['failure_count'], state['sync_retry_delay']), (0, 0))
+            clock.return_value += 29
+            asyncio.run(tick(force=True))
+            self.gmail.archive_sync_page.assert_not_called()
+            clock.return_value += 1
+            asyncio.run(tick(force=True))
+            self.gmail.archive_sync_page.assert_called_once()
+
+    def test_tick_cannot_commit_or_release_after_lease_takeover(self):
+        archive = store()
+        before = archive.update_state(phase='incremental', history_id='90', inbound_draft_since_ms=1,
+                                      failure_count=4, auto_recovering=True, error='TimeoutError')
+        key = 'mail-archive-sync'
+        def take_over(*args):
+            owner = self.ops.get('lease:'+key)['owner']
+            self.ops.release(key, owner)
+            self.assertTrue(self.ops.acquire(key, 'replacement', 120))
+            return {'history_id':'101', 'token':''}
+        self.gmail.archive_history_changes = MagicMock(side_effect=take_over)
+        with patch('app.mail_sync.alert') as alert:
+            asyncio.run(tick())
+        alert.assert_called_once_with('sync_lease_lost')
+        self.assertEqual(archive.state(), before)
+        self.assertEqual(self.ops.get('lease:'+key)['owner'], 'replacement')
 
     def test_older_pause_does_not_block_new_mail(self):
         from app.mail_sync import recovery

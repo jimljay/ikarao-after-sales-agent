@@ -91,6 +91,143 @@ function holdFetch(){
   return pending;
 }
 const response=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers});
+async function checkUnifiedRecovery(){
+  // The basic editor checks run without optional features. Install the actual
+  // feature script here to exercise its status strip and button handlers.
+  run(fs.readFileSync(path.join(__dirname,'../app/static/workbench_features.js'),'utf8'));
+  const boxes=['primary','secondary'].map(id=>({id,email:id+'@example.test',channel:id,revision:1,enabled:true,available:true}));
+  context.boxes=boxes;
+  const healthy={sync_enabled:true,last_success:1700000000,can_retry:false};
+  context.healthy=healthy;
+  run(`status.user.id="operator-a";mailboxDirectory={unified_inbox:true,mailboxes:boxes};inbox=boxes[0];automation={health:healthy};
+       rows=[];tab='drafts';selected=null;busy=false;navigating=false;healthReadFailed=false`);
+  element('draft-list').scrollTop=0;
+  const requests=[];
+  let states=[{}, {sync_paused:true}], result={updated_count:1,retryable:1};
+  context.fetch=async(url,options)=>{
+    requests.push({url,...options});
+    if(url==='/review/sync-retry-all'){
+      if(result.status)return response({detail:'已请求同步，请稍后查看结果。'},result.status);
+      states=[{},{}];
+      return response(result);
+    }
+    if(url==='/review/sync-retry')return response({updated:true});
+    if(url==='/review/automation')return response({health:healthy});
+    if(url.startsWith('/review/mailboxes/unified?'))return response({
+      threads:[],total:0,sources:boxes.map((box,i)=>({...box,sync:states[i]}))
+    });
+    throw Error('Unexpected request '+url);
+  };
+  const load=()=>run('load(false,false,true)');
+  await load();
+  assert.deepEqual(Object.keys(run('mailSync.sources[1]')).sort(),['channel','email','id','sync']);
+  assert.equal(hidden('health-strip'),false);
+  assert.equal(element('auto-status').textContent,'运行异常');
+  assert.match(element('health-impact').textContent,/secondary@example\.test/);
+  for(const id of ['health-action','health-panel-action']){
+    assert.equal(hidden(id),false);
+    assert.equal(element(id).textContent,'立即重试');
+  }
+  const retry=element('health-action').onclick;
+  await Promise.all([retry(),retry()]);
+  const posts=requests.filter(r=>r.method==='POST');
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].url,'/review/sync-retry-all');
+  assert.equal('X-Mailbox-Id' in posts[0].headers,false);
+  assert.equal(posts[0].headers['X-Workbench-Actor'],'operator-a');
+  assert.equal(element('health-feedback').textContent,'全部异常邮箱同步已恢复。');
+  assert.equal(hidden('health-strip'),true);
+  assert.equal(element('auto-status').textContent,'运行正常');
+  states=[{},{error:'gmail_rate_limited',sync_error:'gmail_rate_limited',can_retry:false,next_sync:1900000000}];
+  await load();
+  assert.equal(element('auto-status').textContent,'运行异常');
+  assert.equal(hidden('health-strip'),false);
+  assert.match(element('health-impact').textContent,/secondary@example\.test.*冷却.*下次检查.*\d{2}:\d{2}/);
+  assert.ok(hidden('health-action')&&hidden('health-panel-action'));
+  states=[{},{error:'TimeoutError',sync_error:'sync_failed',can_retry:false,next_sync:1900000000}];
+  await load();
+  assert.equal(hidden('health-strip'),false);
+  assert.ok(hidden('health-action'));
+  states[1].can_retry=true;
+  await load();
+  assert.equal(hidden('health-action'),false);
+  const probe={auto_recovering:true,error:'TransportError',can_retry:true};
+  states=[{},probe];await load();
+  const copy='网络瞬断，系统将自动低频探测恢复，也可手动立即重试。';
+  assert.ok(element('health-impact').textContent.includes(copy));
+  assert.equal(element('health-action').textContent,'立即重试');
+  states=[{older_paused:true},probe];await load();
+  assert.equal(element('health-action').textContent,'全部立即重试');
+  assert.match(element('health-impact').textContent,/primary@example\.test.*secondary@example\.test/);
+  result={updated_count:1,retryable:2};
+  element('draft-list').scrollTop=120;
+  await element('health-panel-action').onclick();
+  assert.match(element('health-feedback').textContent,/已恢复 1\/2/);
+  assert.equal(requests.at(-1).url,'/review/automation');
+  // A background automation poll starts during POST and finishes after the fresh read.
+  const normalFetch=context.fetch;
+  const pending=holdFetch();
+  const staleList=load(),listRequest=pending.shift();
+  assert.match(listRequest.url,/^\/review\/mailboxes\/unified\?/);
+  const done=element('health-action').onclick();
+  assert.equal(pending[0].url,'/review/sync-retry-all');
+  const stale=run('refreshAutomation()');
+  assert.equal(pending[1].url,'/review/automation');
+  const recovered={status:'updated',sync_error:null,sync_paused:false,auto_recovering:false,
+                   older_paused:false,older_error:false,can_retry:false};
+  pending[0].resolve(response({updated_count:2,retryable:2,results:boxes.map(b=>({...recovered,id:b.id}))}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pending.length,3);
+  assert.equal(pending[2].url,'/review/automation');
+  pending[2].resolve(response({health:healthy}));
+  await done;
+  pending[1].resolve(response({health:{...healthy,sync_error:'sync_failed',can_retry:true}}));
+  await stale;
+  assert.equal(run('automation.health.sync_error'),undefined);
+  assert.equal(run('mailSync.sources[1].sync.auto_recovering'),false);
+  assert.equal(run('mailSync.paused.length'),0);
+  assert.equal(element('draft-list').scrollTop,120);
+  assert.equal(hidden('health-strip'),true);
+  assert.equal(element('health-feedback').textContent,'全部异常邮箱同步已恢复。');
+  // An older list may still update rows, but must not restore the paused banner.
+  listRequest.resolve(response({total:1,threads:[{thread_id:'late-row',mailbox_id:boxes[1].id,
+    mailbox_email:boxes[1].email,mailbox_revision:1}],
+    sources:boxes.map((box,i)=>({...box,sync:i?{sync_paused:true,can_retry:true}:{}}))}));
+  await staleList;
+  assert.equal(run('rows[0].thread_id'),'late-row');
+  assert.equal(run('mailSync.sources[1].sync.sync_paused'),false);
+  assert.equal(hidden('health-strip'),true);
+  assert.equal(element('auto-status').textContent,'运行正常');
+  // Ignore a late result after another tab changes the active operator.
+  run("mailSync.sources[1].sync={sync_paused:true,can_retry:true};renderOperational()");
+  const switched=element('health-action').onclick();
+  run("status.user.id='operator-b'");
+  pending[3].resolve(response({updated_count:1,retryable:1,results:[{...recovered,id:'secondary'}]}));
+  await switched;
+  assert.equal(pending.length,4);
+  assert.equal(run('mailSync.sources[1].sync.sync_paused'),true);
+  assert.equal(element('health-feedback').textContent,'');
+  context.fetch=normalFetch;
+  element('draft-list').scrollTop=0;
+  states=[{error:'storage_low'},{auto_recovering:true,error:'gmail_rate_limited'}];await load();
+  assert.ok(hidden('health-action'));
+  run("setMailSync({paused:['secondary@example.test 邮件同步已重试 3 次，已暂停']})");
+  assert.equal(hidden('health-action'),false);
+  result={status:429};
+  await element('health-action').onclick();
+  assert.match(element('health-feedback').textContent,/已请求同步/);
+  assert.equal(element('health-action').disabled,false);
+  result={updated_count:0,retryable:1};
+  run("mailSync={};automation.health={...healthy,sync_error:'sync_failed',auto_recovering:true,can_retry:true};renderOperational()");
+  assert.ok(element('health-impact').textContent.includes(copy));
+  await element('health-action').onclick();
+  assert.equal(requests.filter(r=>r.method==='POST').at(-1).url,'/review/sync-retry-all');
+  assert.match(element('health-feedback').textContent,/尚未确认同步成功/);
+  run("mailboxDirectory.unified_inbox=false;automation.health={...healthy,sync_error:'sync_failed',auto_recovering:true,can_retry:true};renderOperational()");
+  assert.equal(element('health-impact').textContent,copy);
+  await element('health-action').onclick();
+  assert.equal(requests.filter(r=>r.method==='POST').at(-1).url,'/review/sync-retry');
+}
 async function checkApi(){
   const api=run('api'),bar='global-loading-bar',pending=holdFetch();
   assert.ok(hidden(bar));
@@ -386,5 +523,6 @@ assert.equal(element('final-send').disabled, false);
   await element('learning-form').onsubmit({preventDefault(){}});
   assert.equal(caseWrites,2);
   assert.equal(run('learningEditing.active'),false);
-  console.log('Workbench UI checks passed: escaped mail, folded quotes, manual save, discard on switch, automatic selected-thread preparation, send consent.');
+  await checkUnifiedRecovery();
+  console.log('Workbench UI checks passed: escaped mail, folded quotes, manual save, discard on switch, automatic selected-thread preparation, send consent, unified sync recovery.');
 })().catch(error=>{console.error(error);process.exitCode=1});

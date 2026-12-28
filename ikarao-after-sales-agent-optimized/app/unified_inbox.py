@@ -12,7 +12,7 @@ from typing import Literal
 
 from fastapi import Depends, HTTPException, Query, Request
 
-from app import mailboxes, mail_disposition, mail_sync, review_routes
+from app import gmail_quota, mailboxes, mail_disposition, mail_sync, review_routes
 import time
 from pathlib import Path
 from app.mail_priority import fields as rating_fields
@@ -24,7 +24,7 @@ from app.workbench_users import digest
 MISSING = 9223372036854775807
 
 
-def eligible(actor, sid, source):
+def eligible(actor, sid, source, *, quota_keys=None):
     with mailboxes.init().connection() as db:
         role = mailboxes.check_actor(db, actor['id'], sid)
         boxes = [mailboxes.load(db, 'default')]
@@ -43,6 +43,8 @@ def eligible(actor, sid, source):
                 raise
             unavailable += 1
             continue
+        if quota_keys is not None:
+            quota_keys[box['id']] = gmail_quota.identity_keys(settings.gmail_client_id, settings.support_email)
         selected.append({k:box[k] for k in ('id','email','revision','channel')})
     if source!='all' and not selected:
         raise HTTPException(403, '当前邮箱不存在或无权访问。')
@@ -157,7 +159,9 @@ def rows_for_box(db, archive, box, state, scope, q, draft_filter, sort, cursor, 
 
 
 def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
-    boxes,unavailable=eligible(actor,sid,source)
+    quota_keys={}
+    boxes,unavailable=eligible(actor,sid,source,quota_keys=quota_keys)
+    enabled=review_routes._sync_enabled(mailboxes.base())
     signature=hashlib.sha256(json.dumps([1,actor['id'],stamp(boxes),source,state,scope,q,draft_filter,sort],
                                         separators=(',',':')).encode()).hexdigest()
     cursor, previous_health=cursor_decode(page_token,signature)
@@ -207,10 +211,15 @@ def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
                         pending=db.execute('SELECT count(*) FROM mail_threads t WHERE '+w,args).fetchone()[0]
                         row=db.execute('SELECT state FROM mail_sync WHERE mailbox=?',(box['email'],)).fetchone()
                         sync=json.loads(row[0]) if row else {}
+                        with gmail_quota.identity(quota_keys[box['id']]):
+                            health=review_routes._sync_health(sync, enabled)
                         sources.append({**box,'sync':dict(total_threads=count,recent_threads=recent,pending_recent=pending,
                                         last_success=sync.get('last_success'),phase=sync.get('phase','recent'),
+                                        can_retry=health['can_retry'],sync_error=health['sync_error'],
                                         error=sync.get('error'),sync_paused=bool(sync.get('sync_paused')),
-                                        older_paused=bool(sync.get('older_paused')),older_complete=bool(sync.get('older_complete')))})
+                                        auto_recovering=bool(sync.get('auto_recovering')),next_sync=sync.get('next_sync'),
+                                        older_paused=health['older_paused'],older_error=health['older_error'],
+                                        older_complete=bool(sync.get('older_complete')))})
                         total+=n
                         unscored_total+=unscored or 0
                         if rank_revision:
@@ -220,7 +229,7 @@ def collect(actor,sid,source,state,scope,q,draft_filter,sort,limit,page_token):
                         if source!='all':raise
                         unavailable+=1
                         failed.append(box['id'])
-                        sources.append({**box,'sync':{'error':'mirror_unavailable'}})
+                        sources.append({**box,'sync':{'error':'mirror_unavailable','sync_error':'unavailable','can_retry':False}})
         except (sqlite3.DatabaseError,ValueError,TypeError,OSError):
             raise HTTPException(503,'邮箱镜像暂时不可读取，请稍后重试。') from None
     # Recheck membership, grant and revision after the mirror transaction. Never return

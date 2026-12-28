@@ -169,7 +169,7 @@ async def access(request: Request, response: Response):
     response.headers['Cache-Control'] = 'no-store'
     from app import mailboxes
     account=(request.method=='GET' and (path=='/review/phone-sync' or path.startswith('/review/phone-sync/'))) or path.startswith(('/review/mailboxes','/review/users','/review/social/')) or path in {
-        '/review/start-link','/review/password','/review/account','/review/account-audit'}
+        '/review/start-link','/review/password','/review/account','/review/account-audit','/review/sync-retry-all'}
     if request.method=='PUT' and path.startswith('/review/phone-sync/') and path.endswith('/recognition/profile'):
         account=True
     if path in ('/review/status','/review/profile') and 'x-mailbox-id' not in request.headers and 'mailbox_id' not in request.query_params:
@@ -778,16 +778,28 @@ def _workbench_health(settings):
     with stability._guard:
         circuit=stability._circuits.get(key)
         ai_paused=bool(circuit and (circuit.probing or circuit.until>time.monotonic()))
-    enabled=bool(settings.worker_enabled and os.getenv('MAIL_SYNC_ENABLED','').lower()=='true'
-                 and settings.state_backend=='sqlite')
+    enabled=_sync_enabled(settings)
     try:
         mirror=mail_sync.store()
         state=mirror.state()
         repair=bool(mirror.failures(limit=1))
     except Exception:
-        return dict(sync_error='unavailable',sync_enabled=enabled,ai_paused=ai_paused,can_retry=False)
+        return dict(sync_error='unavailable',sync_enabled=enabled,ai_paused=ai_paused,can_retry=False,auto_recovering=False)
+    return dict(_sync_health(state, enabled), repair_pending=repair, ai_paused=ai_paused,
+                ai_configured=bool(settings.llm_api_key))
+
+
+def _sync_enabled(settings):
+    return bool(settings.worker_enabled and os.getenv('MAIL_SYNC_ENABLED','').lower()=='true'
+                 and settings.state_backend=='sqlite')
+
+
+def _sync_health(state, enabled):
+    """Evaluate the manual retry gate against a snapshot and the bound mailbox quota."""
+    from app import gmail_quota, mail_sync, stability
     error=state.get('error')
-    if error and error not in ('storage_low','gmail_rate_limited','history_expired'):
+    auto_recovering=bool(state.get('auto_recovering'))
+    if (error or auto_recovering) and error not in ('storage_low','gmail_rate_limited','history_expired'):
         error='sync_failed'
     if state.get('sync_paused'):
         error='retries_exhausted'
@@ -797,22 +809,27 @@ def _workbench_health(settings):
     if enabled and not error and (missing or (last and time.time()-last>900)):
         error='delayed'
     now=time.time()
-    main_due=not state.get('failure_count') or now>=state.get('next_sync',0)
+    main_due=not mail_sync.sync_deferred(state, force=True)
     older_due=not state.get('older_paused') or now>=state.get('older_next',0)
     retryable=error in ('sync_failed','delayed','history_expired','retries_exhausted') or state.get('older_paused')
-    from app import gmail_quota
     gate=gmail_quota.gate_status()
-    cooling=gate['delay']>0 or error=='gmail_rate_limited' and state.get('next_sync',0)>now
+    cooling=gate['delay']>0 or state.get('error')=='gmail_rate_limited' and state.get('next_sync',0)>now
     catching=bool(state.get('token') or state.get('recovery_required') or state.get('phase')=='recent')
     phase=('rate_limited_cooling' if cooling else 'degraded' if error or gate['factor']<1
            else 'catching_up' if catching else 'healthy')
     retry=max(gate['delay'],int(max(0,(state.get('next_sync') or 0)-now)) if cooling else 0)
-    return dict(sync_phase_status=phase,retry_after_seconds=retry,
+    return dict(sync_phase_status=phase,retry_after_seconds=retry,auto_recovering=auto_recovering,
                 retry_at=now+retry if cooling else None,scheduler_rate_factor=gate['factor'],
                 low_rate_protection=gate['protected'],sync_error=error,sync_enabled=enabled,last_success=last,next_sync=state.get('next_sync'),
                 older_error=bool(state.get('older_error')),older_paused=bool(state.get('older_paused')),recovery_required=bool(state.get('recovery_required')),
-                repair_pending=repair,ai_paused=ai_paused,ai_configured=bool(settings.llm_api_key),
+                sync_paused=bool(state.get('sync_paused')),
                 can_retry=bool(enabled and retryable and main_due and older_due and not cooling))
+
+
+def _sync_recovered(before, after):
+    return bool(after.get('last_success') and after['last_success'] != before.get('last_success')
+                and not after.get('sync_error')
+                and not (before.get('older_paused') and (after.get('older_paused') or after.get('older_error'))))
 
 
 @api.post('/sync-retry')
@@ -836,8 +853,87 @@ async def retry_workbench_sync(request: Request):
     await mail_sync.tick(force=True)
     await asyncio.to_thread(mailboxes.recheck)
     result=await asyncio.to_thread(_workbench_health,main.get_settings())
-    return {'updated':bool(result.get('last_success') and result['last_success']!=health.get('last_success')
-                           and not result['sync_error']),'health':result}
+    return {'updated':_sync_recovered(health, result),'health':result}
+
+
+def _retry_binding(summary, uid, sid):
+    from app import mailboxes
+    # Unified listings omit credentials. Reload and validate the same revision
+    # because earlier mailboxes may have taken time to sync.
+    with mailboxes.init().connection() as db:
+        role = mailboxes.check_actor(db, uid, sid, require_session=True)
+        box = mailboxes.load(db, summary['id'])
+        mailboxes.check(box, summary['revision'], uid, role)
+    return mailboxes.bind(box, uid, sid, require_session=True)
+
+
+@api.post('/sync-retry-all')
+async def retry_all_workbench_sync(request: Request):
+    from app import mail_sync, mailboxes, unified_inbox
+    from app.workbench_users import digest
+    actor = request.state.actor
+    if actor['id'] == 'operator':
+        raise HTTPException(403, detail='请以有效的工作台账号重新登录。')
+    session = request.cookies.get(COOKIE, '')
+    sid = digest(session) if session else ''
+    boxes, _ = await asyncio.to_thread(unified_inbox.eligible, actor, sid, 'all')
+    main = services()
+    entries = {}
+    retryable_ids, retried_ids = set(), set()
+    fields = ('sync_error', 'can_retry', 'sync_paused', 'auto_recovering', 'older_paused', 'older_error', 'next_sync')
+    for box in boxes:
+        key = (box['id'], box['revision'])
+        item = dict(id=box['id'], email=box['email'], channel=box['channel'],
+                    status='failed', sync_error=None, updated=False)
+        try:
+            binding = await asyncio.to_thread(_retry_binding, box, actor['id'], sid)
+        except HTTPException:
+            continue
+        except Exception:
+            entries[key] = item
+            continue
+        entries[key] = item
+        token = mailboxes.current.set(binding)
+        try:
+            before = await asyncio.to_thread(_workbench_health, main.get_settings())
+            item.update({field: before.get(field) for field in fields})
+            if not before['can_retry']:
+                item['status'] = 'skipped'
+                continue
+            retryable_ids.add(key)
+            ops = await asyncio.to_thread(main.get_operations)
+            if not await asyncio.to_thread(ops.acquire, 'manual-sync:'+box['id'], uuid.uuid4().hex, 30):
+                item['status'] = 'cooldown'
+                continue
+            await asyncio.to_thread(mailboxes.recheck)
+            retried_ids.add(key)
+            await mail_sync.tick(force=True)
+            await asyncio.to_thread(mailboxes.recheck)
+            after = await asyncio.to_thread(_workbench_health, main.get_settings())
+            updated = _sync_recovered(before, after)
+            item.update({field: after.get(field) for field in fields})
+            item.update(status='updated' if updated else 'attempted', updated=updated)
+        except Exception:
+            item['status'] = 'failed'
+        finally:
+            mailboxes.current.reset(token)
+    # A later retry can outlive the session or a grant for an earlier result.
+    fresh, _ = await asyncio.to_thread(unified_inbox.eligible, actor, sid, 'all')
+    visible = {(box['id'], box['revision']) for box in fresh}
+    results = [item for key, item in entries.items() if key in visible]
+    retryable = len(retryable_ids & visible)
+    retried_count = len(retried_ids & visible)
+    failed_count = sum(row['status'] == 'failed' for row in results)
+    if not retryable and not failed_count:
+        raise HTTPException(409, detail='当前没有需要手动重试的邮箱。')
+    cooldown_count = sum(row['status'] == 'cooldown' for row in results)
+    if not failed_count and not retried_count and cooldown_count == retryable:
+        raise HTTPException(429, detail='已请求同步，请稍后查看结果。')
+    updated_count = sum(row['updated'] for row in results)
+    return dict(updated=updated_count > 0, total_mailboxes=len(results), retryable=retryable,
+                retried_count=retried_count, updated_count=updated_count, cooldown_count=cooldown_count,
+                skipped_count=sum(row['status'] == 'skipped' for row in results),
+                failed_count=failed_count, results=results)
 
 
 @api.get('/automation')

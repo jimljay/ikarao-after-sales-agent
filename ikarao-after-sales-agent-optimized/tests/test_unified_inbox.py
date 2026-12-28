@@ -1,6 +1,7 @@
 """Aggregate reads and real-mailbox follow-through. All data and transports are synthetic."""
 import json
 import sqlite3
+import time
 import unittest
 from unittest.mock import patch
 
@@ -73,6 +74,33 @@ class UnifiedInbox(unittest.TestCase):
         db.save(view,dict(reply_state='notice',subject='Weekly statement'),[])
         self.assertEqual(self.page(state='notice')['threads'][0]['customer_received_ms'],CUTOFF_MS+3)
         self.assertEqual(self.page()['total'],0)
+
+    def test_sources_include_probe_state_and_deadline_without_cursors(self):
+        a,b=self.boxes()
+        self.seed(a,'a',CUTOFF_MS+1)
+        mirror,_=self.seed(b,'b',CUTOFF_MS+2)
+        mirror.update_state(error='BrokenPipeError',auto_recovering=True,next_sync=123456,token='private')
+        sources={row['id']:row['sync'] for row in self.page()['sources']}
+        self.assertEqual((sources[a['id']]['auto_recovering'],sources[a['id']]['next_sync']),(False,None))
+        self.assertEqual((sources[b['id']]['auto_recovering'],sources[b['id']]['next_sync']),(True,123456))
+        self.assertNotIn('token',sources[b['id']])
+
+    @patch.dict('os.environ', {'MAIL_SYNC_ENABLED':'true'})
+    def test_sources_use_same_retry_gate_as_mailbox_health(self):
+        a,b=self.boxes()
+        self.seed(a,'a',CUTOFF_MS+1)
+        mirror,_=self.seed(b,'b',CUTOFF_MS+2)
+        for error,probe,paused,delay,expected,category in [
+                ('TimeoutError',False,False,60,False,'sync_failed'),
+                ('TimeoutError',True,False,900,True,'sync_failed'),
+                ('gmail_rate_limited',False,True,120,False,'retries_exhausted'),
+                ('gmail_rate_limited',False,True,0,True,'retries_exhausted')]:
+            mirror.update_state(error=error,failure_count=4 if probe or paused else 1,auto_recovering=probe,
+                                sync_paused=paused,next_sync=time.time()+delay)
+            sync=next(row['sync'] for row in self.page()['sources'] if row['id']==b['id'])
+            health=self.admin.get('/review/automation',headers=self.h(b)).json()['health']
+            for snapshot in (sync,health):
+                self.assertEqual((snapshot['can_retry'],snapshot['sync_error']),(expected,category))
 
     def test_counts_filters_and_zero_pending_is_distinct_from_empty(self):
         a,b=self.boxes()

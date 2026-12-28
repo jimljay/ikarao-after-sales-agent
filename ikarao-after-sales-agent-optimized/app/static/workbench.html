@@ -338,6 +338,7 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 .health-heading,.health-actions,.health-controls{display:flex;align-items:center;gap:9px}
 .health-heading strong{white-space:nowrap;font-size:14px}
 .health-heading svg{width:18px;height:18px;stroke:#ae6714;stroke-width:1.8;fill:none;flex:none}
+#health-impact,#health-explain{overflow-wrap:anywhere}
 #health-last{white-space:nowrap;border-left:1px solid #e8d5b4;padding-left:12px}
 .health-actions{margin-left:auto;flex:none}
 .health-actions .button,#health-panel .button{font-size:13px;min-height:32px;padding:6px 11px;white-space:nowrap}
@@ -982,7 +983,7 @@ function mailboxUrl(path,box=inbox){
   url.searchParams.set('mailbox_revision',box.revision);
   return url.pathname+url.search;
 }
-const unscopedPath=(path,method)=>path.startsWith('/review/social/')||path.startsWith('/api/chat/agent/')||path.startsWith('/review/online-chat/')||(/^\/review\/phone-sync\/[^/]+\/recognition\/profile$/.test(path))||(method==='GET'&&(path==='/review/phone-sync'||path.startsWith('/review/phone-sync/')))||/^\/review\/(?:mailboxes|connect|disconnect|auth-state|setup|users|account-audit|account|password|start-link)(?:[/?]|$)/.test(path);
+const unscopedPath=(path,method)=>path.startsWith('/review/social/')||path.startsWith('/api/chat/agent/')||path.startsWith('/review/online-chat/')||(/^\/review\/phone-sync\/[^/]+\/recognition\/profile$/.test(path))||(method==='GET'&&(path==='/review/phone-sync'||path.startsWith('/review/phone-sync/')))||/^\/review\/(?:mailboxes|connect|disconnect|auth-state|setup|users|account-audit|account|password|start-link|sync-retry-all)(?:[/?]|$)/.test(path);
 async function api(path,method='GET',body,box=inbox,expectedActor=null){
   const epoch=inboxEpoch,implicit=arguments.length<4;
   const scoped=!unscopedPath(path,method)&&!(['/review/status','/review/profile'].includes(path)&&!liveBox(box));
@@ -1105,13 +1106,16 @@ async function listRequest(path){
   if(!Array.isArray(result.threads)||result.threads.some(row=>!row.thread_id||!row.mailbox_id||!row.mailbox_email||!Number.isInteger(row.mailbox_revision)))
     throw Error('邮件来源未能核实，请刷新列表。');
   if(result.threads.some(row=>!rowMailbox(row)))throw Error('邮箱权限或版本已变化，请刷新。');
-  const own=result.sources?.find(box=>box.id===sourceFilter());
-  const paused=(result.sources||[]).flatMap(box=>{
+  const sources=result.sources.map(({id,email,channel,sync={}})=>({id,email,channel,sync}));
+  const own=sources.find(box=>box.id===sourceFilter());
+  result.sync={sources,paused:pausedMailboxNotes(sources),partial:result.partial===true,sourceId:own?.id,sourceSync:own?.sync,unscored:result.unscored_total};
+  return result;
+}
+function pausedMailboxNotes(sources){
+  return sources.flatMap(box=>{
     const status=box.sync?.sync_paused?'邮件同步':box.sync?.older_paused?'历史邮件补同步':'';
     return status?[(box.email||'所选邮箱')+' '+status+'已重试 3 次，已暂停']:[];
   });
-  result.sync={paused,partial:result.partial===true,sourceId:own?.id,sourceSync:own?.sync,unscored:result.unscored_total};
-  return result;
 }
 function rowKey(row){
   if(isUnified())return JSON.stringify([row.mailbox_id||(row===selected?inbox?.id:null),row.thread_id||row.id,row.disposition?.active?row.disposition.message_id:null]);
@@ -1655,11 +1659,12 @@ async function load(more=false,force=false,background=false,restarted=false){
   const vt=showViewLoading('正在加载列表…');
   try{
     if(demo){rows=(tab==='drafts'?demoData:[]).map(d=>({id:d.id,thread_id:d.id,customer:d.name,subject:d.subject,has_agent_draft:true}));next='';mailboxTotal=rows.length;renderList();showListProgress(mailboxTotal);clearFailure('list');return}
+    const syncVersion=mailSyncVersion;
     const data=await listRequest('/review/mailbox?state='+state+'&q='+encodeURIComponent(q)+'&refresh='+force+scope+(token?'&page_token='+encodeURIComponent(token):''));
     if(version!==listVersion||wanted!==tab)return;
     if(deep&&$('draft-list').scrollTop>0)return;
     if(deep&&data.total===mailboxTotal&&data.threads.length===100&&data.threads.every((r,i)=>rowKey(r)===rowKey(rows[i]))){
-      rows.splice(0,100,...data.threads);mailSync=data.sync||{};syncPriorityPanel();renderList();showListProgress(mailboxTotal);clearFailure('list');return;
+      rows.splice(0,100,...data.threads);setMailSync(data.sync||{},syncVersion);syncPriorityPanel();renderList();showListProgress(mailboxTotal);clearFailure('list');return;
     }
     // Rebuild the loaded prefix with fresh cursors, then swap it in one render.
     if(pageCount>1&&data.next_page_token){
@@ -1671,6 +1676,7 @@ async function load(more=false,force=false,background=false,restarted=false){
         const page=await listRequest('/review/mailbox?state='+state+'&q='+encodeURIComponent(q)+scope+'&page_token='+encodeURIComponent(cursor));
         if(version!==listVersion||wanted!==tab||deep&&$('draft-list').scrollTop>0)return;
         for(const item of page.threads)combined.set(rowKey(item),item);
+        data.sync=page.sync||data.sync;
         data.next_page_token=page.next_page_token;
         if(used.has(data.next_page_token))throw Error('分页未前进，请刷新');
       }
@@ -1678,7 +1684,7 @@ async function load(more=false,force=false,background=false,restarted=false){
     }
     if(token&&token===data.next_page_token)throw Error('分页未前进，请刷新');
     if(wanted==='archive')displayArchiveExport(state,q);
-    mailSync=data.sync||{};
+    setMailSync(data.sync||{},syncVersion);
     if(more){
       const merged=new Map(rows.map(r=>[rowKey(r),r]));
       for(const item of data.threads)merged.set(rowKey(item),item);
@@ -2712,16 +2718,17 @@ let renderOperational=()=>{},healthVersion=0,healthReadFailed=false,healthPendin
 async function refreshAutomation(){
   if(demo){automation={enabled:true,ready:true};return}
   if(!currentBox())return;
-  if(healthPending&&healthPending.box===inbox&&healthPending.version===healthVersion)return healthPending.promise;
+  const actorId=status?.user?.id;
+  if(healthPending&&healthPending.actorId===actorId&&healthPending.box===inbox&&healthPending.version===healthVersion)return healthPending.promise;
   const box=inbox,version=++healthVersion;
-  const promise=readAutomation(box,version);
-  healthPending={box,version,promise};
+  const promise=readAutomation(box,version,actorId);
+  healthPending={box,version,actorId,promise};
   try{await promise}finally{if(healthPending?.version===version)healthPending=null}
 }
-async function readAutomation(box,version){
+async function readAutomation(box,version,actorId){
   try{
     const data=await api('/review/automation');
-    if(version!==healthVersion||box!==inbox||!currentBox())return;
+    if(version!==healthVersion||actorId!==status?.user?.id||box!==inbox||!currentBox())return;
     automation=data;healthReadFailed=false;
     const sync=isUnified()?(box?.id===sourceFilter()&&mailSync.sourceId===box?.id?mailSync.sourceSync:null):mailSync;
     const health=data.health;
@@ -2731,7 +2738,7 @@ async function readAutomation(box,version){
       if(!paging&&!pageFailed)showListProgress(mailboxTotal);
     }
   }catch(e){
-    if(version!==healthVersion||box!==inbox||!currentBox())return;
+    if(version!==healthVersion||actorId!==status?.user?.id||box!==inbox||!currentBox())return;
     healthReadFailed=true;
   }
   renderOperational();
@@ -2786,7 +2793,12 @@ function closeAttachment(){++previewVersion;if(attachmentUrl)URL.revokeObjectURL
 $('attachment-close').onclick=closeAttachment;$('attachment-dialog').addEventListener('cancel',e=>{e.preventDefault();closeAttachment()});
 async function openAttachment(thread,message,index,button){if(demo)return notify('示例不包含真实附件');const version=++previewVersion;button.disabled=true;const base='/review/threads/'+encodeURIComponent(thread)+'/messages/'+encodeURIComponent(message)+'/attachments/'+index;try{const value=await api(base+'/preview');if(version!==previewVersion)return;$('attachment-name').textContent=value.filename;$('attachment-download').href=mailboxUrl(base);$('attachment-download').download=value.filename;$('attachment-text').classList.add('hidden');$('attachment-image').classList.add('hidden');$('attachment-pager').classList.add('hidden');if(value.kind==='pdf'){pdfPreview={base,pages:value.pages,page:0};$('attachment-pager').classList.remove('hidden');showPdfPage()}else if(['image','raster'].includes(value.kind)){$('attachment-image').src=mailboxUrl(base+(value.kind==='raster'?'/preview?page=0':''));$('attachment-image').classList.remove('hidden')}else{$('attachment-text').textContent=value.text||'文件没有可显示的文字。';$('attachment-text').classList.remove('hidden')}$('attachment-dialog').showModal()}catch(e){notify(e.message)}finally{button.disabled=false}}
 
-let mailSync={},listVersion=0;
+let mailSync={},mailSyncVersion=0,listVersion=0;
+function setMailSync(sync,expectedVersion=mailSyncVersion){
+  if(expectedVersion<mailSyncVersion)return;
+  mailSync=sync;
+  if(isUnified())renderOperational?.();
+}
 function showListProgress(total){
   const state=$('list-state');
   if(tab==='drafts'){
@@ -2808,7 +2820,7 @@ function showListProgress(total){
   const sync=mailSync.sync_paused?'已重试 3 次，自动同步已暂停':mailSync.phase==='recent'?'正在同步 12 月 2 日起的邮件':mailSync.error==='gmail_rate_limited'?'Gmail 同步暂缓，稍后自动继续':mailSync.error?'邮箱同步异常，将自动重试':'';
   state.textContent=[progress,sync].filter(Boolean).join(' · ');
 }
-async function fillList(token,total,version,wanted,state,q){const seen=new Set();while(token&&version===listVersion&&wanted===tab){if(seen.has(token))throw Error('分页未前进，请刷新');seen.add(token);const data=await listRequest('/review/mailbox?state='+state+'&q='+encodeURIComponent(q)+'&page_token='+encodeURIComponent(token)+mailboxOptions()+(wanted==='archive'?'&scope=archive':''));if(version!==listVersion||wanted!==tab)return;const merged=new Map(rows.map(r=>[rowKey(r),r]));for(const r of data.threads)merged.set(rowKey(r),r);rows=[...merged.values()];next=token=data.next_page_token||'';mailSync=data.sync||mailSync;renderList();showListProgress(data.total??total);await new Promise(resolve=>setTimeout(resolve,0));}}
+async function fillList(token,total,version,wanted,state,q){const seen=new Set();while(token&&version===listVersion&&wanted===tab){if(seen.has(token))throw Error('分页未前进，请刷新');seen.add(token);const syncVersion=mailSyncVersion;const data=await listRequest('/review/mailbox?state='+state+'&q='+encodeURIComponent(q)+'&page_token='+encodeURIComponent(token)+mailboxOptions()+(wanted==='archive'?'&scope=archive':''));if(version!==listVersion||wanted!==tab)return;const merged=new Map(rows.map(r=>[rowKey(r),r]));for(const r of data.threads)merged.set(rowKey(r),r);rows=[...merged.values()];next=token=data.next_page_token||'';setMailSync(data.sync||mailSync,syncVersion);renderList();showListProgress(data.total??total);await new Promise(resolve=>setTimeout(resolve,0));}}
 $('draft-list').addEventListener('scroll',()=>{
   const list=$('draft-list');
   if(tab!=='drafts'&&rows.length>60)renderList();
