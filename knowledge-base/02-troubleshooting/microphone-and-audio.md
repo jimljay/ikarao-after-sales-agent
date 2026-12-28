@@ -8,8 +8,9 @@ channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
+source_id: ["historical-2026-batch2-1000-and-policy-lock-20261225"]
 source_ref: ["../ikarao-after-sales-agent-optimized/rules/case_sop.json","../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md","raw-sources/official-pages/guided-help.json","raw-sources/official-pages/support-guided-help.json"]
-updated_at: "2026-12-16"
+updated_at: "2026-12-28"
 ---
 
 # 麦克风充电、配对与音频输出
@@ -23,6 +24,8 @@ updated_at: "2026-12-16"
 ## 04.2 仅一支异常
 
 机型允许且尚未试过时，用正常麦作对照，互换一次槽位。故障跟麦走，核单麦更换及兼容性。故障留在原槽，核机身槽位维修。已有结果直接分流，修复后复测原故障麦和槽。
+
+**2026-12-25 单麦缺货升级规则**　左右麦互换槽位后，确认故障仅随一支麦移动时，按[两仓共享库存](../04-policies-and-orders/warranty-and-channel-backstop.md)核对兼容备件。**有货优先补发单支麦挽留，全渠道单麦备件无货则直接升级为整机换新**。严禁让客户无限期等待补货。
 
 ## 04.3 闪灯、无声与按键
 

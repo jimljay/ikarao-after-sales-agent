@@ -10,12 +10,14 @@ turn_stage: "manual_escalation"
 status: "review"
 gate_tier: "red"
 approved_by: "pending"
-source_id: ["historical-dec-welcome-audit-30", "internal-brand-guardrails"]
+source_id: ["historical-dec-welcome-audit-30", "internal-brand-guardrails", "historical-2026-batch2-1000-and-policy-lock-20261225"]
 source_ref: ["04-policies-and-orders/returns-exchanges-and-refunds.md", "05-evidence-and-safety/evidence-intake-and-5-shooting-rules.md"]
-updated_at: "2026-12-24"
+updated_at: "2026-12-28"
 ---
 
 # 留机折扣阶梯、微瑕部分退款与错发配件一线授权矩阵（待定标）
+
+**2026-12-25 政策定稿**　Amazon 故障客户拒绝换新、坚持纯退款时的协商挽留，以及老客户因设备过保（>1 年）或人为损坏申请的复购折扣，均由**人工议价审批**。**AI 严禁自报任何退款或折扣比例、金额。**
 
 ## 一线必守的三条规则
 

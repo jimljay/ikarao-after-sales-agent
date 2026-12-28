@@ -10,9 +10,9 @@ turn_stage: "any"
 status: "ready"
 gate_tier: "red"
 approved_by: "human"
-source_id: ["historical-sep-nov-return-audit-1377", "official-manuals-pdf", "historical-dec-welcome-audit-30"]
+source_id: ["historical-sep-nov-return-audit-1377", "official-manuals-pdf", "historical-dec-welcome-audit-30", "historical-2026-batch2-1000-and-policy-lock-20261225"]
 source_ref: ["conversation://145a13f9-dfd5-4b7a-996f-4ff77c079e2b", "raw-sources/extracted-manuals/"]
-updated_at: "2026-12-24"
+updated_at: "2026-12-28"
 ---
 
 # 主机供电｜先辨机型、批次与接口，再判断是否换修
@@ -29,6 +29,13 @@ updated_at: "2026-12-24"
 | Sparkle K1 | 使用随箱 DC 20V 电源适配器供电，[快速指南](../models/sparkle-k1.md)未注明功率。 |
 | MICBOX PRO | 接收器通过 Type-C 充电，红色呼吸灯表示充电中。[配件卡](../accessories/micbox-pro-and-spare-parts.md)未注明充电电压或功率。 |
 
+## 2026-12-25 补发 PD 充电头授权规则
+
+仅适用于 USB-C 供电且随箱不含充电头的机型。排除安全风险后，首轮先核对**当前充电头功率铭牌照片**，缺少时请客户拍摄。按机型和硬件版本核对实际使用端口的输出功率。
+
+- **仅当明确确认充电头功率不足导致无法充电时**，经人工审批后免费补发符合该机型要求的 PD 充电头。
+- **已使用该机型达标的 PD 充电头仍无法充电**，立即停止换头测试和补发充电头，直接转整机换新。
+
 ## 何时停止换头测试
 
-历史核查中约 75%–82% 的供电求助涉及硬件、电池、BMS 或接口损坏，该比例仅适用于该批邮件。已用符合该版要求的单口 45W/65W PD 头仍失败、接口松动、插头断在口内，或换头短暂亮灯数日后复发，任一情形即停止试换，严禁反复要求购头。二封只补缺失的版本、已有适配器铭牌与断电外观证据，转人工换修。
+历史核查中约 75%–82% 的供电求助涉及硬件、电池、BMS 或接口损坏，该比例仅适用于该批邮件。Break X2 D 版已用符合该版要求的单口 45W/65W PD 头仍无法充电，按上条直接转整机换新。其他情形如接口松动、插头断在口内，或换头短暂亮灯数日后复发，任一情形即停止试换，严禁反复要求购头。二封只补缺失的版本、已有适配器铭牌与断电外观证据，转人工换修。

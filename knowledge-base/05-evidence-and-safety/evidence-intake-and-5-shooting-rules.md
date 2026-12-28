@@ -8,16 +8,18 @@ channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
-source_id: ["internal-skills-production", "internal-brand-guardrails", "historical-dec-welcome-audit-30"]
+source_id: ["internal-skills-production", "internal-brand-guardrails", "historical-dec-welcome-audit-30", "historical-2026-batch2-1000-and-policy-lock-20261225"]
 source_ref: ["../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md", "../ikarao-after-sales-agent-optimized/skills/ikarao-evidence-extraction/SKILL.md", "../ikarao-after-sales-agent-optimized/rules/support_workflow.md"]
-updated_at: "2026-12-24"
+updated_at: "2026-12-28"
 ---
 
 # 故障取证、五项拍摄标准与证据归属
 
-## 5 封 / 3 封闭环 SLA
+## 全场景第 3 轮熔断 SLA（2026-12-25 定稿）
 
-从首次来信到确定处理方案计算往来总封数。一般软硬件与政策问题目标 ≤5 封，麦克风与简单自查 ≤3 封内确定解决或换货方案。决定后的面单、仓库收货通知、补发物流和解决后第 5 天回访不计入。时限不等于批准。
+全量采用“AI 生成草稿 → 人工点发送”，每封草稿均须人工审核。**任意工单在第 3 轮仍未解决，必须立即熔断，标记 P0 `AI-Escalation` 并转人工**。原常规 5 轮上限废止，需提前升级的情形立即转人工。
+
+从首次来信到确定处理方案计算往来轮次。决定后的面单、仓库收货通知、补发物流和解决后第 5 天回访不计入。时限不等于批准。
 
 ## 首封与二封
 

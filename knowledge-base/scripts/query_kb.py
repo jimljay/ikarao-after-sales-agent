@@ -207,7 +207,7 @@ def search_kb(query, index=None, model=None, channel=None, region=None, stage=No
             score *= 1 + 0.7 / len(models)
             # The customer's device is the anchor for cross-model compatibility.
             if mentioned - {requested} and requested in normalize(card["title"]):
-                score *= 1.6
+                score *= 2.1
         if mentioned & models or any(m in text for m in models if m != "all"):
             score *= 1 + 0.22 / len(models)
         ranked.append((round(score, 6), card))

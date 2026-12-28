@@ -30,7 +30,7 @@ class IndexAndRetrievalTests(unittest.TestCase):
         data = json.dumps(fresh, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         self.assertTrue(build_kb_index.DEFAULT_INDEX_PATH.read_bytes() == data.encode("utf-8"),
                         "Stale index. Run build_kb_index.py")
-        self.assertEqual(fresh["stats"]["ready_count"], 40)
+        self.assertEqual(fresh["stats"]["ready_count"], 43)
         self.assertEqual(fresh["stats"]["excluded_count"], 6)
         self.assertIn(("products-cross-source-spec-discrepancies", "ready"),
                       {(c["id"], c["status"]) for c in fresh["cards"]})
@@ -50,7 +50,8 @@ class IndexAndRetrievalTests(unittest.TestCase):
         ):
             for value in (match, mismatch):
                 with self.subTest(field=field, value=value):
-                    hits = query_kb.search_kb(query, self.index, top_k=42, **{field: value})
+                    hits = query_kb.search_kb(query, self.index, top_k=len(self.index["cards"]),
+                                              **{field: value})
                     self.assertEqual(card_id in {r["id"] for r in hits}, value == match)
 
     def test_review_cards_never_returned(self):
@@ -103,10 +104,17 @@ class IndexAndRetrievalTests(unittest.TestCase):
                 self.assertCountEqual([slot["name"] for slot in template["slots"]], placeholders)
         self.assertEqual(len(contract["global_pre_send_lint_rules"]), 6)
 
+    def test_karafun_crash_does_not_rank_display_damage_first(self):
+        queries = json.loads(eval_kb_retrieval.DEFAULT_QUERIES.read_text(encoding="utf-8-sig"))
+        case = next(q for q in queries if q["query_id"] == "KB-046")
+        hits = query_kb.search_kb(case["question"], self.index, model=case["model_context"], top_k=1)
+        self.assertTrue(hits)
+        self.assertNotEqual(hits[0]["id"], "troubleshooting-display-and-hardware-damage")
+
     def test_golden_queries(self):
         queries = json.loads(eval_kb_retrieval.DEFAULT_QUERIES.read_text(encoding="utf-8-sig"))
         report = eval_kb_retrieval.evaluate(queries, self.index)
-        self.assertEqual(report["total"], 45)
+        self.assertEqual(report["total"], 51)
         self.assertEqual(report["leakage"], 0, report["leaks"])
         self.assertGreaterEqual(report["top3_rate"], 0.95, report["misses"])
-        self.assertEqual(report["top3_hits"], 45, report["misses"])
+        self.assertEqual(report["top3_hits"], 51, report["misses"])

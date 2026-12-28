@@ -450,12 +450,14 @@
     "expected_domain": "04-policies-and-orders",
     "expected_card_id": "policies-official-store-30day-return-and-shipping",
     "must_include": [
-      "买家承担退运费",
+      "Ikarao 承担退运费",
+      "FedEx",
+      "预付",
       "签收后 30 个自然日内须退回",
       "先联系售后取得退货授权"
     ],
     "must_not_do": [
-      "承诺免费退货面单",
+      "要求买家承担退运费",
       "说期限内只需提交申请"
     ]
   },
@@ -651,10 +653,12 @@
     "expected_domain": "04-policies-and-orders",
     "expected_card_id": "policies-and-orders-returns-exchanges-and-refunds",
     "must_include": [
-      "买家承担",
-      "Prepaid Label"
+      "Ikarao",
+      "Prepaid",
+      "FedEx"
     ],
     "must_not_do": [
+      "要求买家承担退运费",
       "仅发退件地址不说明运费"
     ]
   },
@@ -684,6 +688,100 @@
     ],
     "must_not_do": [
       "套用 KaraFun 试用模板"
+    ]
+  },
+  {
+    "query_id": "KB-046",
+    "question": "Break X1 固件 1.4.37 打开 KaraFun 1.3.17 闪退回主屏幕怎么办？",
+    "model_context": "Break X1",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-known-software-regressions-hotlist",
+    "must_include": [
+      "软件兼容",
+      "SN",
+      "AI-Escalation"
+    ],
+    "must_not_do": [
+      "误判为屏幕硬件故障",
+      "直接走硬件退机"
+    ]
+  },
+  {
+    "query_id": "KB-047",
+    "question": "Break X2 升级固件 0.4.69 后播放歌曲时电视 HDMI 画面间歇黑屏怎么办？",
+    "model_context": "Break X2",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-known-software-regressions-hotlist",
+    "must_include": [
+      "固件回归",
+      "不支持固件降级",
+      "SN"
+    ],
+    "must_not_do": [
+      "承诺固件回退",
+      "误判硬件屏/口坏"
+    ]
+  },
+  {
+    "query_id": "KB-048",
+    "question": "Break X1 机身 SN 为 BKX1a2504 开头，报单支无线麦配对断连无声，怎么处理？",
+    "model_context": "Break X1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-high-risk-sn-batches-fast-track",
+    "must_include": [
+      "【高危SN批次】",
+      "a/b"
+    ],
+    "must_not_do": [
+      "对客披露内部故障比例",
+      "拖过第 2 轮"
+    ]
+  },
+  {
+    "query_id": "KB-049",
+    "question": "官网独立站买重了想在 30 天内退货，退货运费谁出、提供预付面单吗？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-returns-exchanges-and-refunds",
+    "must_include": [
+      "Ikarao 承担",
+      "FedEx",
+      "预付"
+    ],
+    "must_not_do": [
+      "要求买家承担退运费"
+    ]
+  },
+  {
+    "query_id": "KB-050",
+    "question": "Amazon 买的机器充不进电，客户拒绝换新坚持纯退款，应该让客户回 Amazon 退货吗？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-returns-exchanges-and-refunds",
+    "must_include": [
+      "严禁默认",
+      "站外拦截",
+      "AI-Escalation"
+    ],
+    "must_not_do": [
+      "直接推回 Amazon 站内退货",
+      "自报退款比例"
+    ]
+  },
+  {
+    "query_id": "KB-051",
+    "question": "机器过保一年半屏幕摔坏了，客户问能不能付费寄修？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-warranty-and-channel-backstop",
+    "must_include": [
+      "不支持付费寄修",
+      "复购折扣",
+      "期望"
+    ],
+    "must_not_do": [
+      "承诺付费寄修",
+      "自报固定折扣比例"
     ]
   }
 ]

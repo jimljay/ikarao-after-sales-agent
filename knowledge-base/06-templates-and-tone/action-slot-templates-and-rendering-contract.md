@@ -10,9 +10,9 @@ turn_stage: "manual_escalation"
 status: "review"
 gate_tier: "red"
 approved_by: "pending"
-source_id: ["historical-dec-welcome-audit-30", "internal-brand-guardrails", "internal-skills-production"]
+source_id: ["historical-dec-welcome-audit-30", "internal-brand-guardrails", "internal-skills-production", "historical-2026-batch2-1000-and-policy-lock-20261225"]
 source_ref: ["schema/action_slot_templates.json", "04-policies-and-orders/returns-exchanges-and-refunds.md", "04-policies-and-orders/keep-unit-discount-and-wrong-item-matrix.md", "05-evidence-and-safety/electrical-safety-waiver-and-legacy-channel-policy.md"]
-updated_at: "2026-12-24"
+updated_at: "2026-12-28"
 ---
 
 # 五大核心售后动作英文槽位模板与渲染契约（供 AI-Escalation 接入）
@@ -25,9 +25,9 @@ Ikarao After-Sales AI Upgrade 接入 [模板源文件 v1.0](../schema/action_slo
 
 ## 1. 退货指引与面单 · `RETURN_GUIDANCE_AND_LABEL`
 
-**触发**　客户决定退货，渠道、原因及退货路径已由人工核准。
+**触发**　客户已同意退回商品，人工已核准渠道、原因及退件路径。适用于官网 30 天内退货，也适用于 Amazon 客户邮件报障后需寄回原机的 MCF 换新。
 
-**排除**　未授权退货或仅要求换货。安全风险未解除。
+**排除**　退件未获授权、无需寄回，或 Amazon 故障客户拒绝换新、坚持纯退款且仍待人工协商。安全风险未解除。
 
 ```text
 Here are the return instructions for your order.
@@ -44,13 +44,19 @@ Please keep your tracking receipt.
 |---|---|---|---|
 | `RETURN_DESTINATION` | 退货授权单或原平台指引 | 完整退件地址或平台退货入口 | 按渠道指定去向 |
 | `RETURN_ITEMS` | 订单明细与退货授权单 | 英文物品和数量清单 | 逐项列出需退主机及配件 |
-| `SHIPPING_COST` | 渠道政策与个案审批 | 英文完整句，注明承担方 | 明确谁付退运费 |
-| `LABEL_INSTRUCTIONS` | 面单记录与本封附件 | 英文完整句，说明已附、何时发、平台领取或不提供 | 写明面单状态及获取方式 |
+| `SHIPPING_COST` | 渠道政策与个案审批 | 英文完整句，注明承担方 | 官网 30 天内获批退货及 Amazon 故障换新退件由 Ikarao 承担退运费 |
+| `LABEL_INSTRUCTIONS` | 面单记录与本封附件 | 英文完整句，说明已附、何时发、平台领取或不提供 | 官网 30 天内获批退货及 Amazon 故障换新退件须注明 FedEx 预付面单已附或何时发送 |
 | `PACKING_AND_HANDOFF` | 退货授权单与承运要求 | 英文完整句，含包装、交寄及追踪要求 | 按封箱状态给出操作步骤 |
 
 **禁语示例**　`Ship it back at your own expense regardless of the reason`、`All returns are free`
 
-**发送前**　官网个人原因由买家承担退运费，默认无免费面单。质量或错发获批后由 Ikarao 承担并提供预付面单。Amazon 走订单页，其他平台优先找原卖家。核对退件去向、清单、运费及每包面单与附件。官网未封箱附 SN 和简短问题纸条，已封箱用邮件确认 SN，无需拆箱。使用可追踪运输。
+**发送前（2026-12-25 政策定稿）**
+
+- 官网 30 天退货政策内，包括个人原因，均由 Ikarao 承担退运费并提供 FedEx Prepaid Return Label。
+- Amazon 客户因故障或体验问题发邮件联系品牌时，严禁默认引导回 Amazon 自助退货。优先站外处理，先快速排查，再补发适用的单件，仍需换新时由 Ikarao 提供 FedEx Prepaid Return Label 并通过 MCF 换新。
+- Amazon 故障客户拒绝换新、坚持纯退款时，转人工议价挽留，AI 严禁自报任何退款或折扣比例、金额。
+- Amazon 仅因个人原因或错发且无故障或体验问题时走订单页，其他平台优先找原卖家。核对退件去向、清单、运费及每包面单与附件。
+- 官网未封箱附 SN 和简短问题纸条，已封箱用邮件确认 SN，无需拆箱。使用可追踪运输。
 
 ## 2. 留机折让与退货二选一 · `KEEP_UNIT_DISCOUNT_CHOICE`
 

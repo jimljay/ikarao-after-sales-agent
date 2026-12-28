@@ -8,8 +8,9 @@ channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
+source_id: ["historical-2026-batch2-1000-and-policy-lock-20261225"]
 source_ref: ["../ikarao-after-sales-agent-optimized/rules/case_sop.json","../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md","raw-sources/official-pages/support-policy.json","raw-sources/official-pages/faqs.json","raw-sources/official-pages/warranty-extension.json"]
-updated_at: "2026-12-17"
+updated_at: "2026-12-28"
 ---
 
 # 有限保修、渠道兜底与配件维修
@@ -29,7 +30,9 @@ updated_at: "2026-12-17"
 
 ## 06.2 单买配件
 
-核机型、版本、部件、数量和国家。麦、线、适配器、支架逐项核兼容性、价格、库存、配送和购买入口，缺货交人工核替代渠道，不推荐未经确认的通用件。
+核机型、版本、部件、数量和国家。麦、线、适配器、支架逐项核兼容性、价格、库存、配送和购买入口，不推荐未经确认的通用件。
+
+**两仓共享库存铁律（严禁导流 Amazon）**。独立站（`ikarao.com`）与 Amazon 共享同一套仓储库存，官网缺货即全渠道无货。**严禁引导客户去 Amazon 搜购缺货配件**，仅可登记补货通知或按质保规则评估替代方案。
 
 ## 06.3 多件补寄
 
@@ -43,7 +46,8 @@ updated_at: "2026-12-17"
 
 - **线上购买**（Amazon、官网独立站、Walmart 等所有线上渠道）均不提供付费寄修、付费换件或付费换屏服务。客服不得向线上客户提及、暗示或承诺可付费寄回维修、换件或换屏。
 - **线下实体门店购买**可收集门店名称、购买日期和购买凭证，协助联系对应线下门店处理。
-- 保外损坏或外力摔碎屏幕等非保修损坏，先提示停用并停止充电，转人工（AI-Escalation）核定替代方案。
+- 保外损坏或外力摔碎屏幕等非保修损坏，先提示停用并停止充电，转人工（`AI-Escalation`）核定替代方案。
+- **线上老客户过保（>1 年）或人为物理损坏**。核对保修及延保状态后，走复购折扣码方案，折扣比例不固定。AI 先温和说明不支持付费寄修，再主动询问意向机型和期望折扣或可接受价位。收齐后标记 `AI-Escalation` 转人工审批，**AI 严禁自行报出固定折扣比例**。
 
 ## 大促降价与保价补差（Price Match / Price Drop）
 

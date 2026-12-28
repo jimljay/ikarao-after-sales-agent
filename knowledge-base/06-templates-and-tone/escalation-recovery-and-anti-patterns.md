@@ -10,12 +10,18 @@ turn_stage: "any"
 status: "ready"
 gate_tier: "red"
 approved_by: "human"
-source_id: ["historical-case-study-2006"]
+source_id: ["historical-case-study-2006", "historical-2026-batch2-1000-and-policy-lock-20261225"]
 source_ref: ["conversation://2e013afe-cbef-4ee9-9d6f-6a01e5fcf28f"]
-updated_at: "2026-12-16"
+updated_at: "2026-12-28"
 ---
 
 # 高怒与失约｜承责、跟进节点及五条红线
+
+## 全场景第 3 轮熔断与全量草稿人工审核（2026-12-25 定稿）
+
+全量采用“AI 生成草稿 → 人工点发送”，每封草稿均须人工审核。**任意工单在第 3 轮仍未解决，必须立即熔断，标记 P0 `AI-Escalation` 并转人工**。原常规 5 轮上限废止，需提前升级的情形立即转人工。
+
+Batch 2 退货压力随往来轮次上升。1–3 轮为 `13.5%`，4–5 轮为 `32.8%`，6–9 轮为 `53.3%`，10+ 轮为 `80.7%`。
 
 ## 已核实 FBA 混仓误发开封件且未兑现跟进时
 

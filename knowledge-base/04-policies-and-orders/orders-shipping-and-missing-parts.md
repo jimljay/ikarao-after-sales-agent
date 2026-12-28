@@ -8,8 +8,9 @@ channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
+source_id: ["historical-2026-batch2-1000-and-policy-lock-20261225"]
 source_ref: ["../ikarao-after-sales-agent-optimized/rules/case_sop.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md", "../ikarao-after-sales-agent-optimized/rules/support_workflow.md", "raw-sources/official-pages/shipping-policy.json"]
-updated_at: "2026-12-16"
+updated_at: "2026-12-28"
 ---
 
 # 订单加急、改址、送达未收与开箱缺件
@@ -17,6 +18,8 @@ updated_at: "2026-12-16"
 **07.* 强制人工复核（AI-Escalation）。** 草稿只说明已核实的事实和下一步。禁止承诺到货、改址成功、赔付或补发。
 
 ## 官网 Shipping Policy
+
+**独立站节前或大促期间严禁承诺 `1–2 business days delivery` 等固定短时效**。须先核实仓配最新截单日，再结合目的地和承运商信息说明预计时效，不保证到货日。相关工单见 `1a2a005b82ed23be`、`1a2a394ae639fdf1`、`1a2a4c64dd0fc438`。
 
 美国仓直发美国和加拿大。付款后 Express 通常 3–5 个工作日，Standard 多数为 4–6 个工作日。偏远地区可能更久，按实际地址及承运商轨迹核对。仅美国订单在结账时预计税费并计入总价，实际超出由商家承担，低于预估不退差额。加拿大订单另核税费。
 

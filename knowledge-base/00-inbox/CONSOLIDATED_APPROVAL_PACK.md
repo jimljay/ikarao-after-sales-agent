@@ -1,6 +1,6 @@
 # 知识卡集中审批总单
 
-正式生效 ready **40** ｜ 待审批 **6** ｜ 🔴 红灯 **5** ｜ 🟡 黄灯 **1**
+正式生效 ready **43** ｜ 待审批 **6** ｜ 🔴 红灯 **5** ｜ 🟡 黄灯 **1**
 
 全库校验 通过 ｜ 37 条护栏回归 37/37 通过
 
@@ -12,12 +12,14 @@
 
 - card_id `policies-keep-unit-discount-and-wrong-item-matrix` · [原卡](../04-policies-and-orders/keep-unit-discount-and-wrong-item-matrix.md) · `04-policies-and-orders/keep-unit-discount-and-wrong-item-matrix.md`
 - 机型 ALL ｜ 渠道 ALL
-- source_id historical-dec-welcome-audit-30, internal-brand-guardrails
+- source_id historical-dec-welcome-audit-30, internal-brand-guardrails, historical-2026-batch2-1000-and-policy-lock-20261225
 - 自动定档 声明 red，政策与订单，风险词 退款，红灯来源，非产品域，缺少 source_id 或来源未全部获官方绿灯授信
 - 冲突检查 无重复 ID 或同机型同标题
 
 **正文核心要点**
 
+- **要点**
+  - **2026-12-25 政策定稿**　Amazon 故障客户拒绝换新、坚持纯退款时的协商挽留，以及老客户因设备过保（>1 年）或人为损坏申请的复购折扣，均由**人工议价审批**。**AI 严禁自报任何退款或折扣比例、金额。**
 - **一线必守的三条规则**
   - **主动问留机折扣，必须正面答复。** 未拆箱的 Break X2（`1a27eaf528ae72f5`）客户问能否折价留机。首封回应折扣诉求并提请人工审批，不得只发退货指引。获批后用 `KEEP_UNIT_DISCOUNT_CHOICE` 同封列明留机折让和退货条件，请客户二选一。
   - **错发配件装不下，直接补发或换货。** Break X1 错发音箱包，拉链拉不上（`1a28ecbd05a68997`）。核对适配款后走 `WRONG_ITEM_RESHIP_REPLACEMENT`，严禁用小额补偿劝客户留下无法使用的配件。
@@ -93,7 +95,7 @@
 
 - card_id `templates-action-slot-rendering-contract` · [原卡](../06-templates-and-tone/action-slot-templates-and-rendering-contract.md) · `06-templates-and-tone/action-slot-templates-and-rendering-contract.md`
 - 机型 ALL ｜ 渠道 ALL
-- source_id historical-dec-welcome-audit-30, internal-brand-guardrails, internal-skills-production
+- source_id historical-dec-welcome-audit-30, internal-brand-guardrails, internal-skills-production, historical-2026-batch2-1000-and-policy-lock-20261225
 - 自动定档 声明 red，风险词 安全，红灯来源，非产品域，缺少 source_id 或来源未全部获官方绿灯授信
 - 冲突检查 无重复 ID 或同机型同标题
 
@@ -104,8 +106,8 @@
   - 先查未解除的安全风险。P5 立即急停并升级，保护性提示不等商业审批。普通场景按触发条件选用，命中排除项即停用该模板。
   - 表内槽位均为必填字符串。按指定来源填入英文，逐一替换方括号及槽名。无审批记录不推算金额、比例或豁免上限。
 - **1. 退货指引与面单 · `RETURN_GUIDANCE_AND_LABEL`**
-  - **触发**　客户决定退货，渠道、原因及退货路径已由人工核准。
-  - **排除**　未授权退货或仅要求换货。安全风险未解除。
+  - **触发**　客户已同意退回商品，人工已核准渠道、原因及退件路径。适用于官网 30 天内退货，也适用于 Amazon 客户邮件报障后需寄回原机的 MCF 换新。
+  - **排除**　退件未获授权、无需寄回，或 Amazon 故障客户拒绝换新、坚持纯退款且仍待人工协商。安全风险未解除。
   - Here are the return instructions for your order.
 - **2. 留机折让与退货二选一 · `KEEP_UNIT_DISCOUNT_CHOICE`**
   - **触发**　客户主动询问折让或明确愿意保留可用商品，人工已核准折让及退货两种方案。
