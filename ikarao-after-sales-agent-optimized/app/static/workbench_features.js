@@ -2468,7 +2468,7 @@ function syncActivation(serial){
 function watchPendingActivation(){
   if(demo||!customerData?.activation_open||customerStaleMessage||!customerTurnKey||tab!=='drafts')return;
   const serial=conversationValues().serial_number,message=latestMessageId(selected),epoch=opening;
-  if(!message||selected?.stale||customerData.activation?.serial_number===serial&&customerData.activation.first_activated_at)return;
+  if(!message||selected?.stale||customerData.activation?.serial_number===serial&&customerData.activation?.first_activated_at)return;
   const request=customerRequest,thread=customerThread,key=customerTurnKey,box=inbox;
   if(activationWatch?.request===request&&activationWatch.key===key&&activationWatch.epoch===epoch&&activationWatch.serial===serial)return;
   clearTimeout(activationWatch?.timer);
