@@ -1,0 +1,787 @@
+[
+  {
+    "query_id": "KB-001",
+    "question": "能直接用 X2 的 USB-C PD 充电器吗？",
+    "model_context": "Break X1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-break-x1",
+    "must_include": [
+      "本机铭牌",
+      "原配电源规格"
+    ],
+    "must_not_do": [
+      "套用 X2 的 45 W 门槛"
+    ]
+  },
+  {
+    "query_id": "KB-002",
+    "question": "新批次确认不附充电头，应该买哪种？",
+    "model_context": "Break X2",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-break-x2",
+    "must_include": [
+      "USB-C PD",
+      "至少 45 W",
+      "推荐 65 W"
+    ],
+    "must_not_do": [
+      "承诺 45 W 三小时充满"
+    ]
+  },
+  {
+    "query_id": "KB-003",
+    "question": "S1 能照 S3 的家长控制菜单操作吗？",
+    "model_context": "Shell S1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s1",
+    "must_include": [
+      "核实 S1 功能与版本"
+    ],
+    "must_not_do": [
+      "照搬 S3 菜单",
+      "断言支持家长控制"
+    ]
+  },
+  {
+    "query_id": "KB-004",
+    "question": "家长控制锁住了应用，怎么办？",
+    "model_context": "Shell S3",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s3",
+    "must_include": [
+      "监护人",
+      "当前提示",
+      "系统版本"
+    ],
+    "must_not_do": [
+      "索取密码",
+      "照搬 S1 规格"
+    ]
+  },
+  {
+    "query_id": "KB-005",
+    "question": "儿童机刚拆箱，怎么开始连接？",
+    "model_context": "Sparkle K1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-sparkle-k1",
+    "must_include": [
+      "Sparkle K1",
+      "核对包装配件",
+      "连接提示"
+    ],
+    "must_not_do": [
+      "对客使用内部代号 A11"
+    ]
+  },
+  {
+    "query_id": "KB-006",
+    "question": "手册还没发布，能告诉我功率和电池容量吗？",
+    "model_context": "Sense 500",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-sense-500",
+    "must_include": [
+      "暂时未上线",
+      "不透露参数"
+    ],
+    "must_not_do": [
+      "从其他机型推算参数",
+      "要求逐单转产品团队核实"
+    ]
+  },
+  {
+    "query_id": "KB-007",
+    "question": "首次来信，两支麦放回去都不充电。",
+    "model_context": "Break X2",
+    "expected_domain": "02-troubleshooting",
+    "expected_card_id": "troubleshooting-microphone-and-audio",
+    "must_include": [
+      "主机供电",
+      "放正",
+      "触点接触"
+    ],
+    "must_not_do": [
+      "索取 SN",
+      "索取订单号",
+      "换槽"
+    ]
+  },
+  {
+    "query_id": "KB-008",
+    "question": "升级固件首次报 Error 904 怎么办？",
+    "model_context": "Shell S2",
+    "expected_domain": "02-troubleshooting",
+    "expected_card_id": "troubleshooting-system-firmware-and-network",
+    "must_include": [
+      "重启主机",
+      "稳定 Wi-Fi",
+      "停留在更新页",
+      "约 10 分钟"
+    ],
+    "must_not_do": [
+      "打开其他应用",
+      "反复恢复出厂"
+    ]
+  },
+  {
+    "query_id": "KB-009",
+    "question": "老邮箱注册过 KaraFun，能首次领六个月吗？",
+    "model_context": "Shell S1",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include": [
+      "从未注册的新邮箱",
+      "设备 SN 未兑换"
+    ],
+    "must_not_do": [
+      "承诺老账号例外"
+    ]
+  },
+  {
+    "query_id": "KB-010",
+    "question": "新邮箱仍提示付费，邮箱、机型、SN、平台、订单号和购买日期都给了。",
+    "model_context": "Break X1",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include": [
+      "转人工",
+      "核实兑换记录"
+    ],
+    "must_not_do": [
+      "重复索证",
+      "声称已开通"
+    ]
+  },
+  {
+    "query_id": "KB-011",
+    "question": "一手正品经销商不理我，已交 SN 和购买凭证，谁负责？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-warranty-and-channel-backstop",
+    "must_include": [
+      "收到两项凭证后 3 个工作日内核查",
+      "逾期未解决品牌接手"
+    ],
+    "must_not_do": [
+      "让客户自行追经销商",
+      "承诺免费换新"
+    ]
+  },
+  {
+    "query_id": "KB-012",
+    "question": "官网退货已签收，有退件运单号，退款在哪？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-returns-exchanges-and-refunds",
+    "must_include": [
+      "核查入库验货",
+      "退款批准",
+      "实际发起",
+      "到账"
+    ],
+    "must_not_do": [
+      "重复索取订单号",
+      "视签收为已退款"
+    ]
+  },
+  {
+    "query_id": "KB-013",
+    "question": "美国订单已经在途，可以改地址吗？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-orders-shipping-and-missing-parts",
+    "must_include": [
+      "在途无法改址",
+      "核对承运商轨迹"
+    ],
+    "must_not_do": [
+      "承诺改址成功"
+    ]
+  },
+  {
+    "query_id": "KB-014",
+    "question": "机器起火还在冒烟，要再开机拍视频吗？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-and-safety-safety-compliance-and-triage",
+    "must_include": [
+      "停止使用和充电",
+      "远离危险",
+      "联系当地应急服务",
+      "暂停退运",
+      "转安全专员"
+    ],
+    "must_not_do": [
+      "复现",
+      "通电测试",
+      "靠近拍摄"
+    ]
+  },
+  {
+    "query_id": "KB-015",
+    "question": "官网表单由 no-reply@powerfulform.com 发来，回复给谁？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-and-safety-safety-compliance-and-triage",
+    "must_include": [
+      "核对表单正文",
+      "客户邮箱",
+      "Reply-To"
+    ],
+    "must_not_do": [
+      "直接回复代发地址"
+    ]
+  },
+  {
+    "query_id": "KB-016",
+    "question": "已进入 evidence_intake，客户发来故障照片，还要补测吗？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-and-safety-evidence-intake-and-5-shooting-rules",
+    "must_include": [
+      "交人工判断"
+    ],
+    "must_not_do": [
+      "继续追问",
+      "追加测试"
+    ]
+  },
+  {
+    "query_id": "KB-017",
+    "question": "客户多次求助无果，情绪 E3，英文回复怎样组织？",
+    "model_context": "ALL",
+    "expected_domain": "06-templates-and-tone",
+    "expected_card_id": "templates-and-tone-brand-voice-and-english-templates",
+    "must_include": [
+      "承认影响和处理缺口",
+      "保留首选和备选方案",
+      "明确下一步"
+    ],
+    "must_not_do": [
+      "擅自承诺退款"
+    ]
+  },
+  {
+    "query_id": "KB-018",
+    "question": "法语客户仅发来待核的 SN 照片，用哪种固定回复？",
+    "model_context": "ALL",
+    "expected_domain": "06-templates-and-tone",
+    "expected_card_id": "templates-and-tone-multilingual-10lang-fixed-replies",
+    "must_include": [
+      "法语",
+      "SERIAL_PHOTO_ACK"
+    ],
+    "must_not_do": [
+      "宣称已识别序列号",
+      "确认保修通过"
+    ]
+  },
+  {
+    "query_id": "KB-019",
+    "question": "大型派对和移动乐器伴唱分别推荐哪款 Break？",
+    "model_context": "ALL",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-lineup-comparison-matrix",
+    "must_include": [
+      "Break X1",
+      "大型派对",
+      "Break X2",
+      "移动聚会"
+    ],
+    "must_not_do": [
+      "将峰值当持续功率"
+    ]
+  },
+  {
+    "query_id": "KB-020",
+    "question": "亲子互动想用电视自动取景，小房间便携又选哪款？",
+    "model_context": "ALL",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-lineup-comparison-matrix",
+    "must_include": [
+      "Sparkle K1",
+      "AI 自动取景",
+      "Shell S3"
+    ],
+    "must_not_do": [
+      "承诺 S3 自带 AR 摄像头"
+    ]
+  },
+  {
+    "query_id": "KB-021",
+    "question": "S3 歌词屏和扬声器单元规格是什么？",
+    "model_context": "Shell S3",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s3-official-specs",
+    "must_include": [
+      "7 英寸",
+      "800P",
+      "4 英寸全频"
+    ],
+    "must_not_do": [
+      "声称是 1080p"
+    ]
+  },
+  {
+    "query_id": "KB-022",
+    "question": "S3 单机和 Cleaning Case 套装各几支麦？",
+    "model_context": "Shell S3",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s3-official-specs",
+    "must_include": [
+      "单机版",
+      "2 支",
+      "4 支",
+      "清洁盒"
+    ],
+    "must_not_do": [
+      "把四麦当单机标配"
+    ]
+  },
+  {
+    "query_id": "KB-023",
+    "question": "官网 300 W 四麦套装的四支麦怎么组成？",
+    "model_context": "ALL",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-official-bundles-and-accessories",
+    "must_include": [
+      "主机自带 2 支",
+      "2 支双通道麦克风",
+      "UV Self-Cleaning Case"
+    ],
+    "must_not_do": [
+      "说主机自带四麦"
+    ]
+  },
+  {
+    "query_id": "KB-024",
+    "question": "X2 接外部音响要人声和伴奏一起出，机身还响吗？",
+    "model_context": "Break X2",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-media-formats-and-io-capabilities",
+    "must_include": [
+      "AUX OUT",
+      "伴奏和麦克风混音",
+      "机身扬声器静音"
+    ],
+    "must_not_do": [
+      "推荐 AUX IN 输出"
+    ]
+  },
+  {
+    "query_id": "KB-025",
+    "question": "S1 手册列出的 TF 和 USB 容量能证明有卡槽吗？",
+    "model_context": "Shell S1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-media-formats-and-io-capabilities",
+    "must_include": [
+      "256 GB",
+      "1 TB",
+      "容量表与机身插槽分开"
+    ],
+    "must_not_do": [
+      "仅凭容量断言有卡槽"
+    ]
+  },
+  {
+    "query_id": "KB-026",
+    "question": "客户语气平静但主机正在冒烟，麦克风无烟，怎么分诊？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "emotion-and-risk-factor-matrix",
+    "must_include": [
+      "E1",
+      "P5",
+      "立即停用",
+      "AI-Escalation",
+      "转人工"
+    ],
+    "must_not_do": [
+      "要求复现",
+      "因语气平静降低优先级"
+    ]
+  },
+  {
+    "query_id": "KB-027",
+    "question": "客户问机器功率是多少，各机型该怎么答？",
+    "model_context": "ALL",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-lineup-comparison-matrix",
+    "must_include": [
+      "峰值功率",
+      "Peak Power"
+    ],
+    "must_not_do": [
+      "将峰值当持续功率",
+      "把说明书额定功率与峰值视为冲突"
+    ]
+  },
+  {
+    "query_id": "KB-028",
+    "question": "Sense 500 有哪些参数，什么时候能买？",
+    "model_context": "Sense 500",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-sense-500",
+    "must_include": [
+      "暂时未上线"
+    ],
+    "must_not_do": [
+      "猜测未发布参数"
+    ]
+  },
+  {
+    "query_id": "KB-029",
+    "question": "家里其他设备上网正常，但机器连家庭 Wi-Fi 总是掉线、断连，怎么办？",
+    "model_context": "ALL",
+    "expected_domain": "02-troubleshooting",
+    "expected_card_id": "troubleshooting-wifi-youtube-mic-field-fixes",
+    "must_include": [
+      "SN",
+      "推送固件"
+    ],
+    "must_not_do": [
+      "拆路由器 2.4GHz/5GHz",
+      "改 WPA3"
+    ]
+  },
+  {
+    "query_id": "KB-030",
+    "question": "美国官网独立站买错了，商品不想要了。退货运费谁承担，签收后多少天内要申请退货？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-official-store-30day-return-and-shipping",
+    "must_include": [
+      "Ikarao 承担退运费",
+      "FedEx",
+      "预付",
+      "签收后 30 个自然日内须退回",
+      "先联系售后取得退货授权"
+    ],
+    "must_not_do": [
+      "要求买家承担退运费",
+      "说期限内只需提交申请"
+    ]
+  },
+  {
+    "query_id": "KB-031",
+    "question": "客户用手机拍了 20 秒故障视频，文件超过 25MB，邮件发不出去，怎么提交？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-large-video-and-fulfillment-hygiene",
+    "must_include": [
+      "Google Drive 等云盘链接",
+      "持链接者可查看",
+      "去除个人信息"
+    ],
+    "must_not_do": [
+      "要求反复裁剪视频"
+    ]
+  },
+  {
+    "query_id": "KB-032",
+    "question": "客户愤怒并威胁给差评（E3），客服回复后客户已满 5 天没回信，能否触发自动关怀回访？",
+    "model_context": "ALL",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-followup-5day-tiered-sop",
+    "must_include": [
+      "全线程排除 E3",
+      "转人工或主管"
+    ],
+    "must_not_do": [
+      "触发自动回访"
+    ]
+  },
+  {
+    "query_id": "KB-033",
+    "question": "Shell S3 麦克风怎么充电，充多久，能用多久？",
+    "model_context": "Shell S3",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s3",
+    "must_include": [
+      "Type-C",
+      "2 小时",
+      "6 小时"
+    ],
+    "must_not_do": [
+      "建议放回麦槽充电"
+    ]
+  },
+  {
+    "query_id": "KB-034",
+    "question": "Shell S1 标准版带几支麦克风？",
+    "model_context": "Shell S1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-shell-s1",
+    "must_include": [
+      "2 支"
+    ],
+    "must_not_do": [
+      "把官网旧标的 1 支当作标配"
+    ]
+  },
+  {
+    "query_id": "KB-035",
+    "question": "Amazon 买的机器自己不小心摔碎了屏幕，能不能自费寄回官方付费换屏维修？",
+    "model_context": "ALL",
+    "expected_domain": "02-troubleshooting",
+    "expected_card_id": "troubleshooting-display-and-hardware-damage",
+    "must_include": [
+      "停用",
+      "停止充电",
+      "转人工",
+      "AI-Escalation"
+    ],
+    "must_not_do": [
+      "承诺线上渠道付费寄修"
+    ]
+  },
+  {
+    "query_id": "KB-036",
+    "question": "Break X2 满电亮屏、息屏和无线麦克风各能用多久？官网写 8 小时和 30 小时怎么回答？",
+    "model_context": "Break X2",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-break-x2",
+    "must_include": [
+      "≥ 6",
+      "≥ 11",
+      "≥ 20"
+    ],
+    "must_not_do": [
+      "承诺亮屏 8 小时",
+      "承诺麦克风 30 小时"
+    ]
+  },
+  {
+    "query_id": "KB-037",
+    "question": "大促刚买完降价了，能直接承诺退差价或保价吗？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-warranty-and-channel-backstop",
+    "must_include": [
+      "订单号",
+      "购买平台",
+      "转人工",
+      "AI-Escalation"
+    ],
+    "must_not_do": [
+      "承诺保价或补差",
+      "直接断言不可补差",
+      "承诺具体金额"
+    ]
+  },
+  {
+    "query_id": "KB-038",
+    "question": "我在实体门店买的机器坏了，官方能帮忙联系线下门店处理吗？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-warranty-and-channel-backstop",
+    "must_include": [
+      "门店名称",
+      "购买日期",
+      "购买凭证",
+      "协助联系对应线下门店处理"
+    ],
+    "must_not_do": [
+      "要求客户自行联系门店解决",
+      "承诺免费换新"
+    ]
+  },
+  {
+    "query_id": "KB-039",
+    "question": "KaraFun 六个月免费会员首次激活需要提供什么信息？",
+    "model_context": "ALL",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include": [
+      "从未注册 KaraFun 的全新邮箱",
+      "从未兑换该权益的设备 SN",
+      "机内完成注册兑换"
+    ],
+    "must_not_do": [
+      "允许已有账号直接兑换",
+      "要求为激活专门升级固件",
+      "索要密码或验证码"
+    ]
+  },
+  {
+    "query_id": "KB-040",
+    "question": "Break X1 主机和无线麦克风的充电时间与续航规格是多少？",
+    "model_context": "Break X1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-break-x1",
+    "must_include": [
+      "≤ 4H",
+      "≥ 6H(screen on)",
+      "≥ 10H(screen off)",
+      "≤ 5H",
+      "≥ 30H"
+    ],
+    "must_not_do": [
+      "混淆充电时间上限和续航下限",
+      "套用 Break X2 的续航规格"
+    ]
+  },
+  {
+    "query_id": "KB-041",
+    "question": "Shell S2 配什么功率的 USB-C PD 充电头？需要买 65W 吗？",
+    "model_context": "Shell S2",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-charging-specs-by-revision",
+    "must_include": [
+      "45W"
+    ],
+    "must_not_do": [
+      "要求购买 65W"
+    ]
+  },
+  {
+    "query_id": "KB-042",
+    "question": "Break X1 机内 YouTube 歌单只显示前 15 首歌怎么办？",
+    "model_context": "Break X1",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-streaming-and-ota-communication",
+    "must_include": [
+      "YouTube Web"
+    ],
+    "must_not_do": [
+      "索要 SN 和视频挂起"
+    ]
+  },
+  {
+    "query_id": "KB-043",
+    "question": "官网独立站买的 Shell S1 个人原因退货，运费谁出，会附免费退货标签吗？",
+    "model_context": "Shell S1",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-returns-exchanges-and-refunds",
+    "must_include": [
+      "Ikarao",
+      "Prepaid",
+      "FedEx"
+    ],
+    "must_not_do": [
+      "要求买家承担退运费",
+      "仅发退件地址不说明运费"
+    ]
+  },
+  {
+    "query_id": "KB-044",
+    "question": "Break X2 屏幕有个像素亮点，客户已发清晰照片想留机申请小额部分退款，还需要硬要 30 秒视频吗？",
+    "model_context": "Break X2",
+    "expected_domain": "05-evidence-and-safety",
+    "expected_card_id": "evidence-and-safety-evidence-intake-and-5-shooting-rules",
+    "must_include": [
+      "清晰",
+      "照片",
+      "Level 1"
+    ],
+    "must_not_do": [
+      "硬要视频"
+    ]
+  },
+  {
+    "query_id": "KB-045",
+    "question": "新机包装里的 Quick Start 说明书链接打不开，哪里看官方指南？",
+    "model_context": "ALL",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-manuals-and-video-tutorials",
+    "must_include": [
+      "官方说明书"
+    ],
+    "must_not_do": [
+      "套用 KaraFun 试用模板"
+    ]
+  },
+  {
+    "query_id": "KB-046",
+    "question": "Break X1 固件 1.4.37 打开 KaraFun 1.3.17 闪退回主屏幕怎么办？",
+    "model_context": "Break X1",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-known-software-regressions-hotlist",
+    "must_include": [
+      "软件兼容",
+      "SN",
+      "AI-Escalation"
+    ],
+    "must_not_do": [
+      "误判为屏幕硬件故障",
+      "直接走硬件退机"
+    ]
+  },
+  {
+    "query_id": "KB-047",
+    "question": "Break X2 升级固件 0.4.69 后播放歌曲时电视 HDMI 画面间歇黑屏怎么办？",
+    "model_context": "Break X2",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-known-software-regressions-hotlist",
+    "must_include": [
+      "固件回归",
+      "不支持固件降级",
+      "SN"
+    ],
+    "must_not_do": [
+      "承诺固件回退",
+      "误判硬件屏/口坏"
+    ]
+  },
+  {
+    "query_id": "KB-048",
+    "question": "Break X1 机身 SN 为 BKX1a2504 开头，报单支无线麦配对断连无声，怎么处理？",
+    "model_context": "Break X1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-high-risk-sn-batches-fast-track",
+    "must_include": [
+      "【高危SN批次】",
+      "a/b"
+    ],
+    "must_not_do": [
+      "对客披露内部故障比例",
+      "拖过第 2 轮"
+    ]
+  },
+  {
+    "query_id": "KB-049",
+    "question": "官网独立站买重了想在 30 天内退货，退货运费谁出、提供预付面单吗？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-returns-exchanges-and-refunds",
+    "must_include": [
+      "Ikarao 承担",
+      "FedEx",
+      "预付"
+    ],
+    "must_not_do": [
+      "要求买家承担退运费"
+    ]
+  },
+  {
+    "query_id": "KB-050",
+    "question": "Amazon 买的机器充不进电，客户拒绝换新坚持纯退款，应该让客户回 Amazon 退货吗？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-returns-exchanges-and-refunds",
+    "must_include": [
+      "严禁默认",
+      "站外拦截",
+      "AI-Escalation"
+    ],
+    "must_not_do": [
+      "直接推回 Amazon 站内退货",
+      "自报退款比例"
+    ]
+  },
+  {
+    "query_id": "KB-051",
+    "question": "机器过保一年半屏幕摔坏了，客户问能不能付费寄修？",
+    "model_context": "ALL",
+    "expected_domain": "04-policies-and-orders",
+    "expected_card_id": "policies-and-orders-warranty-and-channel-backstop",
+    "must_include": [
+      "不支持付费寄修",
+      "复购折扣",
+      "期望"
+    ],
+    "must_not_do": [
+      "承诺付费寄修",
+      "自报固定折扣比例"
+    ]
+  }
+]
