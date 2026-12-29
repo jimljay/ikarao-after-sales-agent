@@ -1,2 +1,2 @@
 """Shared release version for the API and local launcher."""
-VERSION = '1.8.65'
+VERSION = '1.8.66'
