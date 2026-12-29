@@ -153,6 +153,7 @@ class RemoteMCPClient:
         tool_allowlist: Optional[Sequence[str]] = None,
         timeout: float = 30.0,
         tools_cache_ttl: int = 300,
+        allow_sync_fallback: bool = True,
     ) -> None:
         self.url = (url or "").strip()
         self.api_key = (api_key or "").strip()
@@ -161,6 +162,7 @@ class RemoteMCPClient:
         self.tool_allowlist = {t.strip() for t in (tool_allowlist or []) if t.strip()}
         self.timeout = timeout
         self.tools_cache_ttl = tools_cache_ttl
+        self.allow_sync_fallback = allow_sync_fallback
 
         self._session_id: Optional[str] = None
         self._initialized: bool = False
@@ -200,6 +202,8 @@ class RemoteMCPClient:
                 resp_headers = {k.lower(): v for k, v in resp.headers.items()}
                 return resp.status_code, resp_headers, resp.text
         except ImportError:
+            if not self.allow_sync_fallback:
+                raise
             def _sync_urllib() -> Tuple[int, Dict[str, str], str]:
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 req = urllib.request.Request(self.url, data=body, headers=headers, method="POST")

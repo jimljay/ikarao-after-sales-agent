@@ -460,6 +460,11 @@ class AfterSalesAgentRunner:
             if name == "search_after_sales_kb":
                 return self.lingxing.search_after_sales_kb(topic=str(args.get("topic") or ""))
 
+            if name in {"query_order_by_id_or_email", "query_logistics_tracking", "query_after_sales_work_orders"}:
+                from app import erp_order_queue
+                if erp_order_queue.enabled(self.settings):
+                    return {"status":"manual_verification","message":"领星订单由后台队列统一查询；未核实信息需人工确认。"}
+
             if name == "query_order_by_id_or_email":
                 order_id = str(args.get("order_id") or "")
                 buyer_email = str(args.get("buyer_email") or "")

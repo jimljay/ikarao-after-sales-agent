@@ -100,6 +100,9 @@ async def check_connection(s: Settings, target: str, gmail_call) -> dict:
                 raise RuntimeError("Empty model response")
         elif target == "lingxing":
             if s.lingxing_mode == "mcp":
+                from app import erp_order_queue
+                if erp_order_queue.enabled(s):
+                    return {**status,"hint":"领星后台订单队列统一限速；此处不另发探测请求。"}
                 client = RemoteMCPClient(url=s.lingxing_mcp_url, api_key=s.lingxing_mcp_key,
                                          auth_header=s.lingxing_mcp_auth_header, timeout=12)
                 await asyncio.wait_for(client.list_tools(force_refresh=True), timeout=35)

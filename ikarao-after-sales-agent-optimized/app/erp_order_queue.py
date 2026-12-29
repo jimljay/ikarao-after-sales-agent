@@ -14,7 +14,7 @@ from app import customer_erp, erp_order_plan as plan
 from app.erp_order_archive import OrderArchive
 from app.erp_order_transport import QueueTransport
 
-INTERVAL=1.2
+INTERVAL=5
 LEASE=90
 DISCOVERY_PAGE=64
 SCAN_INTERVAL=30
@@ -54,6 +54,12 @@ CREATE TABLE IF NOT EXISTS erp_lookup_event (
  started REAL NOT NULL, finished REAL NOT NULL DEFAULT 0, outcome TEXT NOT NULL DEFAULT 'in_flight',
  error TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(job_id,attempt)
 );
+CREATE TABLE IF NOT EXISTS erp_lookup_http_event (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL, lease TEXT NOT NULL,
+ stage TEXT NOT NULL, tool TEXT NOT NULL, started REAL NOT NULL, finished REAL NOT NULL DEFAULT 0,
+ outcome TEXT NOT NULL DEFAULT 'in_flight', evidence TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS erp_lookup_http_job ON erp_lookup_http_event(job_id,id);
 CREATE TABLE IF NOT EXISTS erp_lookup_discovery (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), binding_signature TEXT NOT NULL,
  cursor INTEGER NOT NULL, highwater INTEGER NOT NULL, initial_done INTEGER NOT NULL, next_cycle REAL NOT NULL
@@ -85,7 +91,7 @@ def _safe_error(category,message=None):
 
 
 def _delay(attempt):
-    return 2**max(1,attempt)
+    return 5 * 2**max(0,attempt-1)
 
 
 class Queue:
@@ -250,17 +256,21 @@ class Queue:
         rows=db.execute("SELECT * FROM erp_lookup_job WHERE status='running' AND lease_until<=?",(now,)).fetchall()
         for job in rows:
             begun=bool(job['started'])
-            exhausted=job['attempts']>=plan.MAX_ATTEMPTS
+            setup=job['setup_failures']
+            if not begun and db.execute('SELECT 1 FROM erp_lookup_http_event WHERE job_id=? AND lease=? LIMIT 1',(job['id'],job['lease'])).fetchone():
+                setup+=1
+            exhausted=job['attempts']>=plan.MAX_ATTEMPTS or (not begun and setup>=plan.MAX_ATTEMPTS)
             error=_safe_error('interrupted_without_response' if begun else 'interrupted_before_dispatch')
             status='failed' if exhausted else 'queued'
             if _progress(job).get('confirmed') and exhausted:
                 status='success'
-            due=now+_delay(job['attempts']) if begun and not exhausted else now
-            db.execute('''UPDATE erp_lookup_job SET status=?,due=?,lease='',lease_until=0,started=0,error=?,updated=? WHERE id=?''',
-                       (status,due,_json(error),now,job['id']))
+            due=now+_delay(job['attempts'] if begun else setup) if not exhausted and (begun or setup) else now
+            db.execute('''UPDATE erp_lookup_job SET status=?,due=?,setup_failures=?,lease='',lease_until=0,started=0,error=?,updated=? WHERE id=?''',
+                       (status,due,0 if begun else setup,_json(error),now,job['id']))
             if begun:
                 db.execute('''UPDATE erp_lookup_event SET finished=?,outcome=?,error=? WHERE job_id=? AND attempt=? AND outcome='in_flight' ''',
                            (now,error['category'],_json(error),job['id'],job['attempts']))
+            db.execute("UPDATE erp_lookup_http_event SET finished=?,outcome='interrupted' WHERE job_id=? AND lease=? AND outcome='in_flight'",(now,job['id'],job['lease']))
             self._release_index(db,job,job['lease'])
             db.execute("UPDATE erp_lookup_budget SET owner='',lease_until=0,next_start=max(next_start,?) WHERE issuer=? AND owner=?",
                        (now+INTERVAL,job['issuer'],job['lease']))
@@ -280,11 +290,12 @@ class Queue:
             if global_gate['lease_until']>now or global_gate['next_start']>now:
                 return None
             job=db.execute(f'''SELECT j.* FROM erp_lookup_job j LEFT JOIN erp_lookup_budget b ON b.issuer=j.issuer
+                LEFT JOIN erp_order_backoff legacy ON legacy.issuer=j.issuer
                 WHERE j.authority IN ({marks}) AND j.status IN ('queued','retry') AND j.due<=?
                   AND j.attempts<? AND coalesce(b.lease_until,0)<=?
-                  AND coalesce(b.next_start,0)<=? AND coalesce(b.retry_at,0)<=?
+                  AND coalesce(b.next_start,0)<=? AND coalesce(b.retry_at,0)<=? AND coalesce(legacy.retry_at,0)<=?
                   AND EXISTS(SELECT 1 FROM erp_lookup_source s WHERE s.job_id=j.id)
-                ORDER BY j.id LIMIT 1''',(*authorities,now,plan.MAX_ATTEMPTS,now,now,now)).fetchone()
+                ORDER BY j.id LIMIT 1''',(*authorities,now,plan.MAX_ATTEMPTS,now,now,now,now)).fetchone()
             if not job:
                 return None
             owner=uuid.uuid4().hex
@@ -309,6 +320,81 @@ class Queue:
             row=db.execute('SELECT error FROM erp_lookup_tool_denial WHERE issuer=? AND tool=?',(job['issuer'],tool)).fetchone()
             return json.loads(row[0]) if row else None
 
+    def http_gate(self,job,stage='',tool='',progress=None):
+        """Check the durable owner and wait from the previous HTTP completion.
+
+        Only the owner may reserve another outbound HTTP; waiting never releases
+        the global lease. The lease is renewed for each bounded HTTP request.
+        """
+        now=time.time()
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            active=db.execute('SELECT * FROM erp_lookup_job WHERE id=? AND lease=? AND lease_until>? AND status="running"',
+                              (job['id'],job['lease'],now)).fetchone()
+            budget=db.execute('SELECT * FROM erp_lookup_budget WHERE issuer=? AND owner=? AND lease_until>?',
+                              (job['issuer'],job['lease'],now)).fetchone()
+            gate=db.execute('SELECT * FROM erp_lookup_global WHERE singleton=1 AND owner=? AND lease_until>?',
+                            (job['lease'],now)).fetchone()
+            if not active or not budget or not gate:
+                return None,None,None
+            legacy=db.execute('SELECT blocked,retry_at FROM erp_order_backoff WHERE issuer=?',(job['issuer'],)).fetchone()
+            denial=db.execute('SELECT 1 FROM erp_lookup_tool_denial WHERE issuer=? AND tool=?',(job['issuer'],tool)).fetchone() if tool else None
+            if budget['blocked'] or budget['retry_at']>now or (legacy and (legacy['blocked'] or legacy['retry_at']>now)) or denial:
+                return None,None,None
+            delay=max(gate['next_start'],budget['next_start'])-now
+            if delay>0 or not stage:
+                return max(0,delay),None,None
+            attempt=None
+            if stage=='action':
+                if active['started'] or active['attempts']>=plan.MAX_ATTEMPTS or progress is None:
+                    return None,None,None
+                attempt=self._start_locked(db,job,active,progress,tool,now)
+            expires=now+LEASE
+            db.execute('UPDATE erp_lookup_job SET lease_until=? WHERE id=?',(expires,job['id']))
+            db.execute('UPDATE erp_lookup_budget SET lease_until=? WHERE issuer=? AND owner=?',(expires,job['issuer'],job['lease']))
+            db.execute('UPDATE erp_lookup_global SET lease_until=? WHERE singleton=1 AND owner=?',(expires,job['lease']))
+            db.execute('UPDATE erp_order_index SET lease_until=? WHERE mailbox=? AND authority=? AND buyer=? AND lookup_id=? AND lease=?',
+                       (expires,job['mailbox'],job['authority'],job['buyer'],job['order_id'],job['lease']))
+            event=db.execute('INSERT INTO erp_lookup_http_event(job_id,lease,stage,tool,started) VALUES (?,?,?,?,?)',
+                             (job['id'],job['lease'],stage,tool,now)).lastrowid
+            return 0,event,attempt
+
+    def cancel_http_reservation(self,job,event,attempt):
+        """Cancellation while awaiting the DB reservation precedes any HTTP."""
+        now=time.time()
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            active=db.execute('SELECT * FROM erp_lookup_job WHERE id=? AND lease=? AND status="running"',(job['id'],job['lease'])).fetchone()
+            if not active:
+                return
+            db.execute("UPDATE erp_lookup_http_event SET finished=?,outcome='not_dispatched' WHERE id=? AND lease=? AND outcome='in_flight'",
+                       (now,event,job['lease']))
+            if attempt is not None and active['attempts']==attempt:
+                db.execute("DELETE FROM erp_lookup_event WHERE job_id=? AND attempt=? AND outcome='in_flight'",(job['id'],attempt))
+                db.execute('UPDATE erp_lookup_job SET attempts=?,started=0,progress=? WHERE id=? AND lease=?',
+                           (attempt-1,job['progress'],job['id'],job['lease']))
+                self._release_index(db,job,job['lease'])
+
+    def http_complete(self,job,event,finished,evidence):
+        """Persist completion even for failed setup or a cancelled HTTP."""
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('UPDATE erp_lookup_http_event SET finished=?,outcome=?,evidence=? WHERE id=? AND lease=?',
+                       (finished,evidence.get('category','ok'),_json(evidence),event,job['lease']))
+            due=finished+INTERVAL
+            db.execute('UPDATE erp_lookup_global SET next_start=max(next_start,?) WHERE singleton=1 AND owner=?',(due,job['lease']))
+            db.execute('UPDATE erp_lookup_budget SET next_start=max(next_start,?),retry_at=max(retry_at,?) WHERE issuer=? AND owner=?',
+                       (due,finished+evidence.get('retry_after',0) if evidence.get('retry_after') else 0,job['issuer'],job['lease']))
+
+    def http_schema_evidence(self,job,event,details):
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute("SELECT evidence FROM erp_lookup_http_event WHERE id=? AND lease=? AND stage='search'",(event,job['lease'])).fetchone()
+            if row:
+                evidence=json.loads(row[0])
+                evidence['schema_validation']=details
+                db.execute('UPDATE erp_lookup_http_event SET evidence=? WHERE id=? AND lease=?',(_json(evidence),event,job['lease']))
+
     def start(self,job,progress,tool):
         """Commit at the point of actual tool dispatch, never at selection or waiting."""
         now=time.time()
@@ -321,20 +407,23 @@ class Queue:
             global_gate=db.execute('SELECT * FROM erp_lookup_global WHERE singleton=1 AND owner=? AND lease_until>?',(job['lease'],now)).fetchone()
             if not active or not budget or not global_gate or global_gate['next_start']>now or active['started'] or active['attempts']>=plan.MAX_ATTEMPTS or budget['next_start']>now or budget['retry_at']>now:
                 return None
-            attempt=active['attempts']+1
-            db.execute('UPDATE erp_lookup_job SET attempts=?,started=?,progress=?,lease_until=? WHERE id=?',
-                       (attempt,now,_json(progress),now+LEASE,job['id']))
-            db.execute('UPDATE erp_lookup_budget SET next_start=?,lease_until=? WHERE issuer=? AND owner=?',
-                       (now+INTERVAL,now+LEASE,job['issuer'],job['lease']))
-            db.execute('UPDATE erp_lookup_global SET next_start=?,lease_until=? WHERE singleton=1 AND owner=?',(now+INTERVAL,now+LEASE,job['lease']))
-            db.execute('INSERT INTO erp_lookup_event(job_id,attempt,phase,tool,started) VALUES (?,?,?,?,?)',
-                       (job['id'],attempt,f"{progress['phase']}:{progress.get('page',0)+1}",tool,now))
-            # Reuse the existing identity-bound durable archive commit
-            # contract. This lease is local to this exact buyer and order.
-            db.execute('''INSERT INTO erp_order_index(mailbox,authority,buyer,lookup_id,lease,lease_until)
-                VALUES (?,?,?,?,?,?) ON CONFLICT DO UPDATE SET lease=excluded.lease,lease_until=excluded.lease_until''',
-                (job['mailbox'],job['authority'],job['buyer'],job['order_id'],job['lease'],now+LEASE))
-            return attempt
+            return self._start_locked(db,job,active,progress,tool,now)
+
+    def _start_locked(self,db,job,active,progress,tool,now):
+        attempt=active['attempts']+1
+        db.execute('UPDATE erp_lookup_job SET attempts=?,started=?,progress=?,lease_until=? WHERE id=?',
+                   (attempt,now,_json(progress),now+LEASE,job['id']))
+        db.execute('UPDATE erp_lookup_budget SET lease_until=? WHERE issuer=? AND owner=?',
+                   (now+LEASE,job['issuer'],job['lease']))
+        db.execute('UPDATE erp_lookup_global SET lease_until=? WHERE singleton=1 AND owner=?',(now+LEASE,job['lease']))
+        db.execute('INSERT INTO erp_lookup_event(job_id,attempt,phase,tool,started) VALUES (?,?,?,?,?)',
+                   (job['id'],attempt,f"{progress['phase']}:{progress.get('page',0)+1}",tool,now))
+        # Reuse the existing identity-bound durable archive commit
+        # contract. This lease is local to this exact buyer and order.
+        db.execute('''INSERT INTO erp_order_index(mailbox,authority,buyer,lookup_id,lease,lease_until)
+            VALUES (?,?,?,?,?,?) ON CONFLICT DO UPDATE SET lease=excluded.lease,lease_until=excluded.lease_until''',
+            (job['mailbox'],job['authority'],job['buyer'],job['order_id'],job['lease'],now+LEASE))
+        return attempt
 
     @staticmethod
     def _release_index(db,job,owner):
@@ -360,7 +449,7 @@ class Queue:
                 status='success' if progress.get('confirmed') else 'failed'
             delay=_delay(attempt if begun else setup) if status=='retry' else 0
             retry_after=max(0,error.get('retry_after') or 0)
-            if retry_after and error.get('category')=='rate_limited':
+            if retry_after:
                 db.execute('UPDATE erp_lookup_budget SET retry_at=max(retry_at,?) WHERE issuer=?',(now+retry_after,job['issuer']))
                 delay=max(delay,retry_after)
             if error.get('block')=='issuer':
@@ -551,6 +640,54 @@ def _live_source(queue,job,store):
     return False
 
 
+class DispatchStopped(Exception):
+    pass
+
+
+class HTTPPacer:
+    def __init__(self,queue,job,store,progress):
+        self.queue,self.job,self.store=queue,job,store
+        self.progress=progress
+        self.attempt=None
+        self.search_event=None
+
+    async def wait(self,stage='',tool=''):
+        from app import mailboxes
+        while True:
+            mailboxes.recheck()
+            if not await asyncio.to_thread(_live_source,self.queue,self.job,self.store):
+                raise DispatchStopped('source_changed')
+            reservation=asyncio.create_task(asyncio.to_thread(self.queue.http_gate,self.job,stage,tool,self.progress))
+            try:
+                delay,event,attempt=await asyncio.shield(reservation)
+            except asyncio.CancelledError:
+                _,event,attempt=await reservation
+                if event is not None:
+                    await asyncio.to_thread(self.queue.cancel_http_reservation,self.job,event,attempt)
+                raise
+            if delay is None:
+                raise DispatchStopped('dispatch_gate_closed')
+            if not delay:
+                if attempt is not None:
+                    self.attempt=attempt
+                if stage=='search':
+                    self.search_event=event
+                return event
+            await asyncio.sleep(delay)
+
+    async def schema_evidence(self,details):
+        if self.search_event is not None:
+            await asyncio.to_thread(self.queue.http_schema_evidence,self.job,self.search_event,details)
+
+    async def complete(self,event,finished,evidence):
+        completion=asyncio.create_task(asyncio.to_thread(self.queue.http_complete,self.job,event,finished,evidence))
+        try:
+            await asyncio.shield(completion)
+        except asyncio.CancelledError:
+            await completion
+            raise
+
+
 async def dispatch_once(queue,bindings,transports):
     from app import mailboxes
     job=await asyncio.to_thread(queue.claim,[scope for _,scope in bindings.values()])
@@ -564,9 +701,11 @@ async def dispatch_once(queue,bindings,transports):
         return await _dispatch_claimed(queue,job,item,transports,progress)
     except Exception as exc:
         from fastapi import HTTPException
-        if not isinstance(exc,HTTPException):
+        if not isinstance(exc,(HTTPException,DispatchStopped)):
             raise
-        await asyncio.to_thread(queue.finish,job,queue.store,progress,'inactive',_safe_error('authorization_changed'))
+        reason=str(exc) if isinstance(exc,DispatchStopped) else 'authorization_changed'
+        status='retry' if reason=='dispatch_gate_closed' else 'inactive'
+        await asyncio.to_thread(queue.finish,job,queue.store,progress,status,_safe_error(reason))
         return True
 
 
@@ -592,30 +731,36 @@ async def _dispatch_claimed(queue,job,item,transports,progress):
         if transport is None:
             transport=QueueTransport(item[0].settings)
             transports[job['issuer']]=transport
+        transport.pacer=HTTPPacer(queue,job,store,progress)
         try:
-            async with asyncio.timeout(25):
+            async with asyncio.timeout(100):
                 error=await transport.initialize()
+                if not error:
+                    mailboxes.recheck()
+                    if not await asyncio.to_thread(_live_source,queue,job,store):
+                        raise DispatchStopped('source_changed')
+                    error=await transport.prepare_tool(tool,params)
         except TimeoutError:
-            error=_safe_error('timeout','领星 MCP 初始化超时')
+            transport.reset_session()
+            error=_safe_error('timeout','领星 MCP 初始化或工具定义超时')
         if error:
             status='retry' if error.get('category')!='permission_denied' else 'permission_denied'
-            await asyncio.to_thread(queue.finish,job,store,progress,status,error,setup_failure=True)
+            await asyncio.to_thread(queue.finish,job,store,progress,status,error,setup_failure=True,tool=tool)
             return True
         mailboxes.recheck()
         if not await asyncio.to_thread(_live_source,queue,job,store):
             await asyncio.to_thread(queue.finish,job,store,progress,'inactive',_safe_error('source_changed'))
             return True
-        attempt=await asyncio.to_thread(queue.start,job,progress,tool)
-        if attempt is None:
-            await asyncio.to_thread(queue.finish,job,store,progress,'retry')
-            return True
         try:
             async with asyncio.timeout(25):
                 data,error=await transport.action(tool,params)
         except TimeoutError:
-            transport.initialized=False
-            transport.client._session_id=None
+            transport.reset_session()
             data,error=None,_safe_error('timeout','领星业务请求超时')
+        attempt=transport.pacer.attempt
+        if attempt is None:
+            await asyncio.to_thread(queue.finish,job,store,progress,'retry',error or _safe_error('schema_unavailable'),setup_failure=True,tool=tool)
+            return True
         try:
             mailboxes.recheck()
             current=await asyncio.to_thread(_live_source,queue,job,store)
@@ -626,8 +771,8 @@ async def _dispatch_claimed(queue,job,item,transports,progress):
             return True
         verified=None
         if progress['phase'] in plan.AUX_PHASES:
-            status=plan.apply_auxiliary(progress,data,attempt,error)
-        elif error:
+            status=plan.apply_auxiliary(progress,data,attempt,error if data is None else None)
+        elif error and data is None:
             status='permission_denied' if error['category']=='permission_denied' else 'retry'
         else:
             decisions=await asyncio.to_thread(store.decisions,job['email'])

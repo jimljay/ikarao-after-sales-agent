@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -17,6 +18,37 @@ from app.erp_order_transport import QueueTransport, _error, unpack_tool_result
 from test_erp_compact_profile import EMAIL, ORDER, order_response
 from test_stored_mail import login, message, offline, seed
 import test_workbench
+
+
+def schema_for(tool,properties=None):
+    if properties is None:
+        properties={'offset':{'type':'integer','minimum':0},'length':{'type':'integer','maximum':50},
+                    'list_query_type':{'type':'integer','enum':[1]},'search_field':{'type':'string','enum':['platform_order_name','reference_no']},
+                    'search_value':{'type':'array','items':{'type':'string'}}}
+    return {'toolId':tool,'toolType':'read','inputSchema':{'type':'object','properties':properties,
+             'additionalProperties':False,'required':list(properties)}}
+
+
+def rpc_result(payload,data,*,headers=None,code=1):
+    body={'jsonrpc':'2.0','id':payload['id'],'result':{'content':[{'type':'text','text':json.dumps({'code':code,'data':data,'success':code==1})}]}}
+    return 200,headers or {},json.dumps(body)
+
+
+def fixture_provider(action_data,*,headers=None):
+    async def reply(payload):
+        method=payload['method']
+        if method=='initialize':
+            return 200,{},json.dumps({'jsonrpc':'2.0','id':payload['id'],'result':{}})
+        if method=='notifications/initialized':
+            return 202,{},''
+        name=payload['params']['name']
+        tool=payload['params']['arguments']['toolId']
+        if name=='search':
+            return rpc_result(payload,schema_for(tool))
+        if name=='action':
+            return rpc_result(payload,action_data,headers=headers)
+        raise AssertionError(name)
+    return reply
 
 
 class QueueEndToEnd(unittest.TestCase):
@@ -53,12 +85,12 @@ class QueueEndToEnd(unittest.TestCase):
                 with mod.bound(bindings[store.mailbox][0]):
                     asyncio.run(stored_mail.enrich_profile(archive))
             self.scan(queue,bindings,archive)
-            action=AsyncMock(return_value=({'list':[order_response()],'total':1},None))
             transport=QueueTransport(bindings[store.mailbox][0].settings)
-            transport.initialize=AsyncMock(return_value=None)
-            transport.action=action
-            self.assertTrue(asyncio.run(mod.dispatch_once(queue,bindings,{store.issuer:transport})))
-            action.assert_awaited_once()
+            transport.client._post_raw=AsyncMock(side_effect=fixture_provider({'list':[order_response()],'total':1}))
+            with patch.object(mod,'INTERVAL',.02):
+                self.assertTrue(asyncio.run(mod.dispatch_once(queue,bindings,{store.issuer:transport})))
+            self.assertEqual([c.args[0]['params'].get('name',c.args[0]['method']) for c in transport.client._post_raw.await_args_list],
+                             ['initialize','notifications/initialized','search','action'])
             self.assertEqual(OrderArchive(store,EMAIL).read(ORDER)['model'],'Break X1')
             self.assertIsNone(OrderArchive(store,EMAIL).read(ORDER).get('ship_serial'))
             with ExitStack() as guard:
@@ -76,8 +108,24 @@ class QueueEndToEnd(unittest.TestCase):
                 self.assertEqual(profile['channel'],'Amazon')
                 self.assertEqual(profile['product'],'Shell S3')
                 self.assertEqual(profile['phone'],'+1 234 555 0100')
-            action.assert_awaited_once()
+            self.assertEqual(transport.client._post_raw.await_count,4)
             self.assertEqual(asyncio.run(customer_erp.current(view))['orders'][0]['match_status'],'confirmed')
+
+    def test_queue_mode_does_not_allow_diagnostic_or_agent_bypass(self):
+        from app import diagnostics
+        from app.agent_runner import AfterSalesAgentRunner
+        with ExitStack() as stack:
+            _,store,_,bindings=self.configured(stack)
+            settings=bindings[store.mailbox][0].settings
+            with patch.object(diagnostics,'RemoteMCPClient',side_effect=AssertionError('diagnostics bypass')):
+                result=asyncio.run(diagnostics.check_connection(settings,'lingxing',AsyncMock()))
+            self.assertEqual(result['status'],'configured_unchecked')
+            # Guard the normal tool entry directly without constructing an LLM.
+            runner=object.__new__(AfterSalesAgentRunner)
+            runner.settings=settings
+            for name in ('query_order_by_id_or_email','query_logistics_tracking','query_after_sales_work_orders'):
+                result=asyncio.run(runner._execute_tool(name,{}))
+                self.assertEqual(result['status'],'manual_verification')
 
     def test_old_pending_and_eight_orders_but_no_notices_or_confirmed_ad(self):
         with ExitStack() as stack:
@@ -115,6 +163,142 @@ class QueueEndToEnd(unittest.TestCase):
             with store.db() as db:
                 self.assertEqual(tuple(db.execute('SELECT status,attempts FROM erp_lookup_job').fetchone()),('inactive',0))
 
+    def run_case(self,reply,*,real_interval=False,attempts=0):
+        with ExitStack() as stack:
+            archive,store,queue,bindings=self.configured(stack)
+            seed(archive,'order',[message('current','Order '+ORDER+'. My machine stopped working.')])
+            self.scan(queue,bindings,archive)
+            if attempts:
+                with store.db() as db:
+                    db.execute('UPDATE erp_lookup_job SET attempts=?',(attempts,))
+            transport=QueueTransport(bindings[store.mailbox][0].settings)
+            calls=[]
+            async def call(payload):
+                started=time.time()
+                result=await reply(payload)
+                calls.append((payload['params'].get('name',payload['method']),started,time.time(),payload))
+                return result
+            transport.client._post_raw=AsyncMock(side_effect=call)
+            if not real_interval:
+                stack.enter_context(patch.object(mod,'INTERVAL',.02))
+            self.assertTrue(asyncio.run(mod.dispatch_once(queue,bindings,{store.issuer:transport})))
+            with store.db() as db:
+                row=dict(db.execute('SELECT * FROM erp_lookup_job').fetchone())
+                events=[dict(r) for r in db.execute('SELECT * FROM erp_lookup_http_event ORDER BY id')]
+                budget=dict(db.execute('SELECT * FROM erp_lookup_budget').fetchone())
+            saved=OrderArchive(store,EMAIL).read(ORDER)
+            return row,events,budget,calls,saved
+
+    def test_real_five_second_gap_and_successful_action_wait(self):
+        result=self.run_case(fixture_provider({'list':[order_response()],'total':1},headers={'retry-after':'11'}),real_interval=True,attempts=2)
+        row,events,budget,calls,saved=result
+        self.assertEqual([c[0] for c in calls],['initialize','notifications/initialized','search','action'])
+        for previous,current in zip(calls,calls[1:]):
+            self.assertGreaterEqual(current[1]-previous[2],5)
+        self.assertEqual(row['attempts'],3)
+        self.assertEqual(saved['model'],'Break X1')
+        self.assertEqual(row['status'],'success')
+        self.assertEqual(json.loads(events[-1]['evidence'])['wait_sources'][0]['field'],'header.retry-after')
+        self.assertGreaterEqual(budget['retry_at']-events[-1]['finished'],11)
+        self.assertEqual(calls[2][3]['params']['arguments'],{'toolId':'multiplatform_order_v2_list'})
+
+    def test_schema_mismatch_no_action_and_bounded_setup(self):
+        async def reply(payload):
+            if payload['params'].get('name')=='search':
+                return rpc_result(payload,schema_for('multiplatform_order_v2_list',{'offset':{'type':'string'}}))
+            return await fixture_provider({})(payload)
+        row,events,_,calls,_=self.run_case(reply)
+        self.assertEqual([c[0] for c in calls],['initialize','notifications/initialized','search'])
+        self.assertEqual((row['attempts'],row['setup_failures'],row['status']),(0,1,'retry'))
+        self.assertEqual(json.loads(row['error'])['category'],'schema_mismatch')
+        self.assertGreaterEqual(row['due']-row['updated'],5)
+
+    def test_search_wait_stops_before_action(self):
+        async def reply(payload):
+            if payload['params'].get('name')=='search':
+                return rpc_result(payload,schema_for('multiplatform_order_v2_list'),headers={'retry-after':'75'})
+            return await fixture_provider({})(payload)
+        row,events,budget,calls,_=self.run_case(reply)
+        self.assertEqual((row['attempts'],row['setup_failures']),(0,1))
+        self.assertEqual([c[0] for c in calls],['initialize','notifications/initialized','search'])
+        self.assertGreaterEqual(budget['retry_at']-events[-1]['finished'],75)
+
+    def test_initialize_202_explicit_wait_stops_before_search(self):
+        async def reply(payload):
+            if payload['method']=='notifications/initialized':
+                return 202,{'retry-after':'90'},''
+            return await fixture_provider({})(payload)
+        row,events,budget,calls,_=self.run_case(reply)
+        self.assertEqual([c[0] for c in calls],['initialize','notifications/initialized'])
+        self.assertEqual(row['attempts'],0)
+        self.assertGreaterEqual(budget['retry_at']-events[-1]['finished'],90)
+
+    def test_102_search_does_not_action_or_leak_unknown_message(self):
+        async def reply(payload):
+            if payload['params'].get('name')=='search':
+                body={'jsonrpc':'2.0','id':payload['id'],'result':{'structuredContent':{'code':102,'success':False,'msg':'工具参数已变更 Jane Syntheticname','retry_after':12}}}
+                return 200,{},json.dumps(body)
+            return await fixture_provider({})(payload)
+        row,events,budget,calls,_=self.run_case(reply)
+        self.assertEqual(row['attempts'],0)
+        self.assertEqual(len(calls),3)
+        evidence=json.loads(events[-1]['evidence'])
+        self.assertEqual(evidence['business_code'],'102')
+        self.assertIn('工具参数已变更',evidence['error_evidence']['matched_phrases'])
+        self.assertNotIn('Jane',events[-1]['evidence'])
+        self.assertEqual(evidence['wait_sources'][0]['field'],'body.result.structuredContent.retry_after')
+        self.assertGreaterEqual(budget['retry_at']-events[-1]['finished'],12)
+
+    def test_reply_during_schema_response_does_not_consume_action(self):
+        with ExitStack() as stack:
+            archive,store,queue,bindings=self.configured(stack)
+            seed(archive,'order',[message('current','Order '+ORDER+'. My machine stopped working.')])
+            self.scan(queue,bindings,archive)
+            transport=QueueTransport(bindings[store.mailbox][0].settings)
+            async def reply(payload):
+                response=await fixture_provider({})(payload)
+                if payload['params'].get('name')=='search':
+                    with archive.connection() as db:
+                        db.execute("UPDATE mail_threads SET state='replied' WHERE id='order'")
+                return response
+            transport.client._post_raw=AsyncMock(side_effect=reply)
+            with patch.object(mod,'INTERVAL',.02):
+                self.assertTrue(asyncio.run(mod.dispatch_once(queue,bindings,{store.issuer:transport})))
+            with store.db() as db:
+                self.assertEqual(tuple(db.execute('SELECT status,attempts FROM erp_lookup_job').fetchone()),('inactive',0))
+                self.assertEqual(db.execute('SELECT count(*) FROM erp_lookup_event').fetchone()[0],0)
+            self.assertEqual(transport.client._post_raw.await_count,3)
+
+    def test_setup_failure_stops_after_three_without_consuming_order(self):
+        with ExitStack() as stack:
+            archive,store,queue,bindings=self.configured(stack)
+            seed(archive,'order',[message('current','Order '+ORDER+'. My machine stopped working.')])
+            self.scan(queue,bindings,archive)
+            transport=QueueTransport(bindings[store.mailbox][0].settings)
+            async def reply(payload):
+                if payload['params'].get('name')=='search':
+                    return rpc_result(payload,schema_for('multiplatform_order_v2_list',{'offset':{'type':'string'}}))
+                return await fixture_provider({})(payload)
+            transport.client._post_raw=AsyncMock(side_effect=reply)
+            transports={store.issuer:transport}
+            with patch.object(mod,'INTERVAL',.02):
+                for index in range(3):
+                    self.assertTrue(asyncio.run(mod.dispatch_once(queue,bindings,transports)))
+                    with store.db() as db:
+                        row=db.execute('SELECT * FROM erp_lookup_job').fetchone()
+                        self.assertEqual((row['attempts'],row['setup_failures']),(0,index+1))
+                        if index<2:
+                            self.assertGreaterEqual(row['due']-row['updated'],5*(2**index))
+                        # Advance fixture's due windows without real sleeping.
+                        db.execute('UPDATE erp_lookup_job SET due=0')
+                        db.execute('UPDATE erp_lookup_global SET next_start=0')
+                        db.execute('UPDATE erp_lookup_budget SET next_start=0')
+                self.assertFalse(asyncio.run(mod.dispatch_once(queue,bindings,transports)))
+            with store.db() as db:
+                self.assertEqual(tuple(db.execute('SELECT status,attempts,setup_failures FROM erp_lookup_job').fetchone()),('failed',0,3))
+            self.assertEqual(sum(c.args[0]['params'].get('name')=='search' for c in transport.client._post_raw.await_args_list),3)
+
+
 
 class DurableBudgetTests(unittest.TestCase):
     def test_two_instances_serialize_and_retry_wait_does_not_block_other_orders(self):
@@ -134,17 +318,73 @@ class DurableBudgetTests(unittest.TestCase):
                 self.assertEqual(left.start(first,progress,tool),1)
                 self.assertIsNone(right.claim(['a','b']))
                 left.finish(first,a,progress,'retry',{'category':'rate_limited','retry_after':10},tool=tool)
-                clock[0]=1001.19
+                clock[0]=1004.99
                 self.assertIsNone(right.claim(['a','b']))
-                clock[0]=1001.21
+                clock[0]=1005.01
                 next_job=right.claim(['a','b'])
                 self.assertEqual(next_job['order_id'],'IKA100003')
                 self.assertIsNone(left.claim(['a','b']))
                 progress=json.loads(next_job['progress']);tool,_=request(next_job['order_id'],progress)
                 self.assertEqual(right.start(next_job,progress,tool),1)
                 right.finish(next_job,b,progress,'failed',{'category':'query_failed'},tool=tool)
-                clock[0]=1010.01
+                clock[0]=1010.02
                 self.assertEqual(left.claim(['a','b'])['order_id'],'IKA100001')
+
+    def test_cross_issuer_completion_gate_action_budget_and_abort(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'erp.db'
+            a=ERPStore(path,'a@example.test',issuer='a',authority='a')
+            b=ERPStore(path,'b@example.test',issuer='b',authority='b')
+            left,right=mod.Queue(a),mod.Queue(b)
+            left.ensure();right.ensure()
+            clock=[1000.0]
+            with patch('app.erp_order_queue.time.time',side_effect=lambda:clock[0]):
+                left.enqueue(a,EMAIL,'scope',['IKA100001'],set(),'t','r')
+                right.enqueue(b,EMAIL,'scope',['IKA100002'],set(),'t','r')
+                job=left.claim(['a','b']);progress=json.loads(job['progress']);tool,_=request(job['order_id'],progress)
+                _,event,attempt=left.http_gate(job,'search',tool,progress)
+                self.assertIsNone(attempt)
+                clock[0]=1007
+                left.http_complete(job,event,clock[0],{'category':'ok'})
+                self.assertEqual(left.http_gate(job,'action',tool,progress),(5,None,None))
+                self.assertIsNone(right.claim(['a','b']))
+                clock[0]=1012
+                _,event,attempt=left.http_gate(job,'action',tool,progress)
+                self.assertEqual(attempt,1)
+                left.cancel_http_reservation(job,event,attempt)
+                with a.db() as db:
+                    self.assertEqual(db.execute('SELECT attempts FROM erp_lookup_job WHERE id=?',(job['id'],)).fetchone()[0],0)
+                    self.assertEqual(db.execute('SELECT count(*) FROM erp_lookup_event').fetchone()[0],0)
+                _,event,attempt=left.http_gate(job,'action',tool,progress)
+                self.assertEqual(attempt,1)
+                clock[0]=1018
+                left.http_complete(job,event,clock[0],{'category':'query_failed'})
+                left.finish(job,a,progress,'retry',{'category':'query_failed'},tool=tool)
+                with a.db() as db:
+                    self.assertEqual(db.execute('SELECT due FROM erp_lookup_job WHERE id=?',(job['id'],)).fetchone()[0],1023)
+                clock[0]=1022.99
+                self.assertIsNone(right.claim(['b']))
+                clock[0]=1023
+                second=right.claim(['b']);self.assertIsNotNone(second)
+                right.finish(second,b,json.loads(second['progress']),'inactive')
+                clock[0]=1028
+                job=left.claim(['a']);progress=json.loads(job['progress'])
+                _,event,attempt=left.http_gate(job,'action',tool,progress)
+                self.assertEqual(attempt,2)
+                clock[0]=1030
+                left.http_complete(job,event,clock[0],{'category':'query_failed'})
+                left.finish(job,a,progress,'retry',{'category':'query_failed'},tool=tool)
+                clock[0]=1039.99
+                self.assertIsNone(left.claim(['a']))
+                clock[0]=1040
+                job=left.claim(['a']);self.assertIsNotNone(job)
+                _,event,attempt=left.http_gate(job,'action',tool,progress)
+                self.assertEqual(attempt,3)
+                clock[0]=1041
+                left.http_complete(job,event,clock[0],{'category':'query_failed'})
+                left.finish(job,a,progress,'retry',{'category':'query_failed'},tool=tool)
+                clock[0]=10000
+                self.assertIsNone(right.claim(['a']))
 
     def test_incomplete_and_cross_store_results_never_durable(self):
         from app.erp_order_plan import initial
@@ -179,14 +419,82 @@ class TransportTests(unittest.TestCase):
                 return 202,{},''
             if payload['method']=='initialize':
                 return 200,{},json.dumps({'jsonrpc':'2.0','id':payload['id'],'result':{}})
+            if payload['params']['name']=='search':
+                return rpc_result(payload,schema_for(payload['params']['arguments']['toolId'],{}))
             response={'jsonrpc':'2.0','id':payload['id'],'error':{'code':-32000,'data':{'code':429,'retry_after':9,'message':'rate limited'}}}
             return 200,{},json.dumps(response)
         transport.client._post_raw=AsyncMock(side_effect=fake)
         async def check():
             self.assertIsNone(await transport.initialize())
+            self.assertIsNone(await transport.prepare_tool('multiplatform_order_v2_list',{}))
             _,error=await transport.action('multiplatform_order_v2_list',{})
             self.assertEqual(error['retry_after'],9)
             self.assertEqual(error['category'],'rate_limited')
         asyncio.run(check())
         self.assertEqual([c.args[0]['method'] for c in transport.client._post_raw.await_args_list],
-                         ['initialize','notifications/initialized','tools/call'])
+                         ['initialize','notifications/initialized','tools/call','tools/call'])
+
+
+    def test_metadata_session_scope_and_exact_help_fallback(self):
+        from types import SimpleNamespace
+        settings=SimpleNamespace(lingxing_mcp_url='https://example.test/mcp',lingxing_mcp_key='test',lingxing_mcp_auth_header='X-Mcp-Key')
+        transport=QueueTransport(settings)
+        calls=[]
+        first='multiplatform_order_v2_list'
+        second='amazon_sales_order_list'
+        async def fake(payload):
+            name=payload['params'].get('name',payload['method']);calls.append(name)
+            if name=='initialize':
+                return 200,{'mcp-session-id':'fixture-session'},json.dumps({'jsonrpc':'2.0','id':payload['id'],'result':{}})
+            if name=='notifications/initialized':return 202,{},''
+            args=payload['params']['arguments']
+            if name=='help':
+                self.assertEqual(args['query'],first)
+                return rpc_result(payload,{'tools':[{'toolId':first,'toolType':'read'}]})
+            if name=='search':
+                if calls.count('search')==1:
+                    return rpc_result(payload,{'tools':[]})
+                return rpc_result(payload,schema_for(args['toolId'],{}))
+            return rpc_result(payload,{'list':[],'total':0})
+        transport.client._post_raw=AsyncMock(side_effect=fake)
+        async def run():
+            self.assertIsNone(await transport.initialize())
+            self.assertIsNone(await transport.prepare_tool(first,{}))
+            self.assertIsNone((await transport.action(first,{}))[1])
+            self.assertIsNone(await transport.prepare_tool(first,{}))
+            self.assertIsNone((await transport.action(first,{}))[1])
+            self.assertIsNone(await transport.prepare_tool(second,{}))
+            self.assertIsNone((await transport.action(second,{}))[1])
+            self.assertIsNone(await transport.prepare_tool(first,{}))
+            self.assertIsNone((await transport.action(first,{}))[1])
+            transport.reset_session()
+            self.assertIsNone(await transport.initialize())
+            self.assertIsNone(await transport.prepare_tool(first,{}))
+        asyncio.run(run())
+        self.assertEqual(calls,['initialize','notifications/initialized','search','help','search','action','action',
+                                'search','action','search','action','initialize','notifications/initialized','search'])
+
+    def test_no_session_refetch_and_reject_wrong_type_remote_reference(self):
+        from types import SimpleNamespace
+        settings=SimpleNamespace(lingxing_mcp_url='https://example.test/mcp',lingxing_mcp_key='test',lingxing_mcp_auth_header='X-Mcp-Key')
+        transport=QueueTransport(settings)
+        tool='multiplatform_order_v2_list'
+        responses=[]
+        async def fake(payload):
+            name=payload['params'].get('name',payload['method']);responses.append(name)
+            if name=='search':
+                return rpc_result(payload,schema_for(tool,{}))
+            return rpc_result(payload,{'list':[],'total':0})
+        transport.client._post_raw=AsyncMock(side_effect=fake)
+        async def run():
+            for _ in range(2):
+                self.assertIsNone(await transport.prepare_tool(tool,{}))
+                self.assertIsNone((await transport.action(tool,{}))[1])
+            self.assertEqual((await transport.action(tool,{}))[1]['category'],'schema_unavailable')
+        asyncio.run(run())
+        self.assertEqual(responses,['search','action','search','action'])
+        from app.erp_order_transport import _current_schema
+        write={**schema_for(tool,{}),'toolType':'write'}
+        remote=schema_for(tool,{'a':{'$ref':'https://example.test/unsafe'}})
+        self.assertIsNone(_current_schema(write,tool))
+        self.assertIsNone(_current_schema(remote,tool))
