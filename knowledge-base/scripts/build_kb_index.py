@@ -70,6 +70,7 @@ def build_index(root=ROOT):
         sections = split_sections(body)
         cards.append({
             **{key: fields[key] for key in FIELDS},
+            **{key: fields[key] for key in ("aliases_en", "negative_triggers") if key in fields},
             "path": relative.as_posix(),
             "headings": [s["heading"] for s in sections if s["heading"]],
             "summary": summarize(sections),

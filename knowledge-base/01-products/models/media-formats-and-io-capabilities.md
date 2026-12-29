@@ -2,6 +2,7 @@
 id: "products-media-formats-and-io-capabilities"
 title: "本地媒体与信号接口｜存储格式、音视频方向及无线参数"
 domain: "01-products"
+aliases_en: ["usb mp4 video formats", "local media usb tf card"]
 models: ["Break X1", "Break X2", "Shell S1", "Shell S2", "Sparkle K1"]
 hardware_rev: "ALL"
 channels: ["ALL"]

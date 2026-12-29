@@ -2,6 +2,7 @@
 id: "troubleshooting-home-theater-and-buying-setup"
 title: "家庭影院接线与跨区选购"
 domain: "02-troubleshooting"
+aliases_en: ["show lyrics on tv", "connect to tv projector", "external speaker setup", "lyrics on projector"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]

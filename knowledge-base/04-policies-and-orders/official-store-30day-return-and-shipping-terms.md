@@ -2,6 +2,7 @@
 id: "policies-official-store-30day-return-and-shipping"
 title: "官网独立站｜30 天退换货细则与美加发货关税条款"
 domain: "04-policies-and-orders"
+aliases_en: ["30 day return shipping fee", "prepaid return label", "duplicate order return", "free return label"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["official_site"]

@@ -2,6 +2,7 @@
 id: "policies-and-orders-returns-exchanges-and-refunds"
 title: "取消订单、退换货与退款追踪"
 domain: "04-policies-and-orders"
+aliases_en: ["amazon order refund", "return replacement policy", "amazon faulty refund"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]

@@ -2,6 +2,7 @@
 id: "troubleshooting-microphone-and-audio"
 title: "麦克风充电、配对与音频输出"
 domain: "02-troubleshooting"
+aliases_en: ["one wireless mic no sound", "microphone no sound", "hdmi video no sound on tv", "aux out external speaker", "one mic not working", "dead mic"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]

@@ -238,34 +238,46 @@ class LingxingClient:
             resp.raise_for_status()
             return resp.json()
 
-    def search_after_sales_kb(self, topic: str) -> Dict[str, Any]:
-        """Search approved KB cards first, followed by local Markdown SOPs."""
+    def search_after_sales_kb(self, topic: str, *, include_internal_paths: bool = False) -> Dict[str, Any]:
+        """Budget the serialized tool response, including escaping, metadata and URLs."""
+        from app.structured_kb import prompt_payload, retrieve_kb, strip_internal_links, truncate_snippet
+
         matches: List[Dict[str, Any]] = []
-        try:
-            from app.structured_kb import retrieve_kb
-            result = retrieve_kb(topic, top_k=5)
-            matches = [
-                {"source": f"knowledge-base/{m['path']} ({m['id']})", "title": m["title"],
-                 "domain": m["domain"], "score": m["score"], "content": m["snippet"]}
-                for m in result["matches"]
-            ]
-        except Exception:
-            pass
-        topic_l = (topic or "").strip().lower()
         search_roots = [p for p in (self.skills_dir, self.rules_dir) if p and p.exists()]
+        remaining = 8000 - len(json.dumps({"status": "found", "matches": []}))
+
+        def add_match(row, reserve=0):
+            nonlocal remaining
+            size = len(json.dumps(row)) + (2 if matches else 0)
+            if size <= remaining - reserve:
+                matches.append(row)
+                remaining -= size
+
+        try:
+            cards = prompt_payload(retrieve_kb(topic, top_k=3))["matches"]
+        except OSError:
+            cards = []
+        for card in cards:
+            row = {"source": f"knowledge-base/{card['domain']} ({card['id']})", "title": card["title"],
+                   "domain": card["domain"], "score": card["score"], "content": card["snippet"]}
+            if card.get("public_urls"):
+                row["public_urls"] = card["public_urls"]
+            # Keep complete URLs and leave room for a local SOP excerpt.
+            add_match(row, reserve=1200 if search_roots and matches else 0)
+
+        topic_l = (topic or "").strip().lower()
         if not matches and not search_roots:
             return {"status": "empty", "matches": []}
 
         keywords = [w for w in topic_l.split() if len(w) >= 2]
         for root in search_roots:
             for md_file in sorted(root.rglob("*.md")):
-                text = md_file.read_text(encoding="utf-8")
+                text = strip_internal_links(md_file.read_text(encoding="utf-8"))
                 text_l = text.lower()
-                if not keywords or any(kw in text_l for kw in keywords):
-                    matches.append(
-                        {
-                            "source": str(md_file.relative_to(root.parent)),
-                            "content": text,
-                        }
-                    )
+                hit = min((pos for kw in keywords if (pos := text_l.find(kw)) >= 0), default=-1)
+                if keywords and hit < 0:
+                    continue
+                start = max(0, hit - 160)
+                source = str(md_file.relative_to(root.parent)) if include_internal_paths else "Local SOP"
+                add_match({"source": source, "content": truncate_snippet(text[start:], 700)})
         return {"status": "found" if matches else "not_found", "matches": matches}

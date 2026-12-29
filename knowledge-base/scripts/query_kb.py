@@ -7,6 +7,7 @@ import unicodedata
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 
 DEFAULT_INDEX_PATH = Path(__file__).resolve().parents[1] / "index/kb_index.json"
@@ -15,6 +16,7 @@ RESULT_FIELDS = ("id", "title", "domain", "models", "channels", "regions",
 ALIASES = {"x1": "break x1", "x2": "break x2", "s1": "shell s1",
            "s2": "shell s2", "s3": "shell s3", "k1": "sparkle k1"}
 WILDCARDS = {"all", "global", "any"}
+TEMPLATES = "06-templates-and-tone"
 # One-hop expansion only. Keep related symptoms separate from broad product terms.
 SYNONYMS = (
     ("麦", "话筒", "麦克风", "mic", "mics", "microphone", "microphones"),
@@ -52,6 +54,11 @@ SYNONYMS = (
 # concepts together. Otherwise "not charging" mostly matches charger listings.
 PHRASES = (
     (r"\b(?:not charging|won['’]t charge|doesn['’]t charge|cannot charge)\b", "不充电"),
+    (r"\b(?:won't|doesn't|cannot|can't) turn on\b", "不开机"),
+    (r"\bno sound\b", "无声"),
+    (r"\bno (?:power |charging )?light\b", "无灯"),
+    (r"\bdoesn't work\b", "失效"),
+    (r"\bwon't load\b", "无法加载"),
     (r"\bserial number\b", "sn"),
     (r"\b(?:battery life|run time)\b", "续航 battery"),
     (r"\b(\d+)[ -]days?\b", r"\1天"),
@@ -60,6 +67,10 @@ CJK = r"[\u3400-\u9fff]"
 WORDS = re.compile(r"[a-z0-9]+|" + CJK + "+")
 STOP = set("a an the and or for to of my is in it on with i can how do does what are".split())
 STOP.update("me your you this that where from why has have will should about".split())
+STOP.update("""get got been but doesn don won didn isn aren still just also very really
+               please thanks thank hello hi hey want need trying tried using use would could
+               only when after before into they them their there here some more like back
+               even keep keeps t m s d re ve""".split())
 STOP.update("怎么 什么 是否 能否 客户 哪种 哪些 多少 么办".split())
 
 
@@ -69,7 +80,7 @@ def load_index(index_path=None):
 
 
 def normalize(text):
-    text = unicodedata.normalize("NFKC", text).casefold()
+    text = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
     text = re.sub(r"\b(wi|type|usb)[\s‐‑–-]+(fi|c)\b", r"\1\2", text, flags=re.ASCII)
     text = re.sub(r"([≥≤<>])\s+(?=\d)", r"\1", text)
     text = re.sub(r"(?<=\d)\s+(?=(?:mah|wh|w|v|a|h|hz|gb|mb|tb|mm|cm)\b|天|小时)",
@@ -89,7 +100,8 @@ def tokens(text):
 
 
 def query_weights(text):
-    english = text.isascii()
+    english = (not re.search(CJK, text) and
+               any("LATIN" in unicodedata.name(ch, "") for ch in text))
     for pattern, replacement in PHRASES:
         text = re.sub(pattern, replacement, text, flags=re.ASCII)
     weights = {}
@@ -107,8 +119,21 @@ def query_weights(text):
     return weights
 
 
+MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\(([^)\n]+)\)")
+URL = re.compile(r"""https?://[^\s)\x60"'，。；、！？（）]+""", re.I)
+INTERNAL_FILE = re.compile(r"[\w./\\-]+\.(?:md|json|ya?ml|toml)\b(?:#[\w-]+)?", re.I)
+# Offline allowlist of public destinations used in ready cards. Never consult
+# source_ref, follow redirects or resolve a host during retrieval.
+PUBLIC_HOSTS = frozenset({
+    "ikarao.com", "www.ikarao.com", "cdn.shopify.com", "www.youtube.com",
+    "drive.google.com", "docs.google.com", "www.swiship.com", "www.track123.com",
+})
+
+
 def plain(text):
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    """Scoring only: destinations and raw file paths contribute no tokens."""
+    text = MARKDOWN_LINK.sub(r"\1", text)
+    text = INTERNAL_FILE.sub(" ", URL.sub(" ", text))
     return " ".join(text.replace("**", "").replace("`", "").strip("> -").split())
 
 
@@ -118,7 +143,12 @@ def counts(text):
 
 
 def model_name(value):
-    name = " ".join((value or "all").casefold().split())
+    name = normalize(value or "all")
+    # Strip known revision forms only; an unknown model must not become a wildcard.
+    name = re.sub(r"\s+(?:wbt\d+[a-z]?|rev\.?\s*[a-z0-9]+|[a-z])$", "", name)
+    compact = re.fullmatch(r"(?:bk)?(x[12])[a-z]?", name)
+    if compact:
+        name = compact[1]
     return ALIASES.get(name, name)
 
 
@@ -127,30 +157,128 @@ def matches(values, requested):
                                 v.casefold() == requested.casefold() for v in values)
 
 
-def best_excerpt(card, weights):
-    # Rank short passages by term coverage, without rewarding repeated boilerplate.
+def is_public_url(url):
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    decoded = unquote(url)
+    return (url.startswith("https://") and parts.netloc.lower() in PUBLIC_HOSTS
+            and not re.search(r"[<>{}\[\]\\\x00-\x1f]", decoded)
+            and not INTERNAL_FILE.search(decoded))
+
+
+def display_section(text):
+    """Render anchors as text and collect only approved links in reading order."""
+    urls = {}
+
+    def render_url(match):
+        raw = match[0]
+        url = raw.rstrip(".,;:!?")
+        if not is_public_url(url):
+            return ""
+        urls[url] = None
+        return raw
+
+    def render_link(match):
+        label, target = match.groups()
+        return f"{label} ({target})" if is_public_url(target) else label
+
+    text = MARKDOWN_LINK.sub(render_link, text)
+    text = URL.sub(render_url, text)
+    text = INTERNAL_FILE.sub("", text).replace("**", "").replace("\x60", "")
+    text = re.sub(r"^> ?", "", text, flags=re.M)
+    return text.strip(), list(urls)
+
+
+@lru_cache(maxsize=512)
+def trigger_text(text):
+    # Keep negation and small words for exact phrases, ignore punctuation.
+    return " " + " ".join(WORDS.findall(normalize(text))) + " "
+
+
+def alias_bonus(card, phrase, terms):
+    # Only the best alias counts. One shared word (e.g. "free") is insufficient.
+    best = 0
+    for alias in card.get("aliases_en", ()):
+        target = trigger_text(alias)
+        if target in phrase:
+            return 30
+        keywords = set(target.split()) - STOP
+        overlap = len(keywords & terms)
+        if overlap >= 2 and overlap * 3 >= len(keywords) * 2:
+            best = max(best, 24 * (overlap / len(keywords)) ** 2)
+    return best
+
+
+# Section cues only disambiguate passages inside a retrieved card. They never
+# introduce a candidate or change the card ranking.
+SECTION_CUES = (
+    (r"\b(?:register(?:ing|ed)?|registration)\b", "登记 保修 凭证 渠道"),
+    (r"\b(?:cancel|refund|charged|renewal)\b", "退款 续订 扣款"),
+    (r"\b(?:sign up|asterisk|password)\b", "反应 星号 重试"),
+    (r"\b(?:faulty|defective)\b", "故障"),
+    (r"\b(?:trial|redeem|membership|preview)\b", "首次 兑换 试听"),
+    (r"\b(?:phone|bluetooth)\b", "手机 蓝牙"),
+    (r"\b(?:tv|projector|lyrics)\b", "电视 投影 歌词"),
+    (r"\b(?:one|single) (?:wireless )?mic(?:rophone)?\b", "一支 单麦 槽位"),
+    (r"\b(?:buy|spare|replacement)\b", "补配 原装"),
+    (r"\b(?:cracked|broken|repair)\b", "损坏 寄修 换屏"),
+    (r"\b(?:battery|runtime)\b", "续航 亮屏 息屏"),
+)
+
+
+def excerpt_weights(text, weights):
+    # A broad expansion (e.g. KaraFun -> activation, email, payment) may
+    # outweigh the customer's specific intent within the very same card.
+    direct = set(tokens(text))
+    result = {term: w if term in direct else w * 0.35 for term, w in weights.items()}
+    for pattern, cues in SECTION_CUES:
+        if re.search(pattern, text, re.ASCII):
+            for term in cues.split():
+                result[term] = max(result.get(term, 0), 4)
+    return result
+
+
+def best_excerpt(card, weights, max_chars=900):
     def relevance(text):
         terms = counts(text)
         return sum(w for term, w in weights.items() if term in terms)
 
-    best = -1
-    heading, snippet = card["title"], card["summary"]
+    best = (-1, -1)
+    heading, content = card["title"], card["summary"]
     for section in card["sections"]:
-        heading_score = 0.6 * relevance(section["heading"])
-        for paragraph in re.split(r"\n\s*\n", section["content"]):
-            text = plain(paragraph)
-            if not text:
-                continue
-            for start in range(0, len(text), 120):
-                part = text[start:start + 180]
-                score = heading_score + relevance(part)
-                if score > best:
-                    best = score
-                    heading = section["heading"] or card["title"]
-                    snippet = ("…" if start else "") + part
-                    if start + len(part) < len(text):
-                        snippet += "…"
-    return heading, snippet
+        if not section["content"].strip():
+            continue
+        title = section["heading"]
+        score = relevance(section["content"]) + 0.6 * relevance(title)
+        # An alias can select a card with no literal overlap. Prefer actual
+        # guidance even when all passage scores are zero.
+        meta = (not title.strip()
+                or re.search(r"触发条件|负向排除|negative triggers", title, re.I)
+                or re.fullmatch(r"覆盖\s+.*场景[\s\d.、，,。]+", section["content"].strip()))
+        rank = (not meta, score)
+        if rank > best:
+            best = rank
+            heading, content = title or card["title"], section["content"]
+
+    snippet, urls = display_section(content)
+    if len(snippet) > max_chars:
+        # Keep a late matching paragraph (e.g. channel exceptions) in the window.
+        lines = list(re.finditer(r"(?m)^\S.*", snippet))
+        focus = max(lines, key=lambda m: relevance(m[0]), default=None)
+        if focus and focus.end() > max_chars:
+            start = max(0, focus.end() - max_chars + 1)
+            start = next((m.start() for m in lines if m.start() >= start), focus.start())
+            snippet = "…" + snippet[start:]
+        if len(snippet) > max_chars:
+            end = max_chars - 1
+            for match in URL.finditer(snippet):
+                if match.start() < end < match.end():
+                    end = match.start()
+                    break
+            snippet = snippet[:end].rstrip() + "…"
+    return heading, snippet, urls
 
 
 def search_kb(query, index=None, model=None, channel=None, region=None, stage=None,
@@ -165,6 +293,8 @@ def search_kb(query, index=None, model=None, channel=None, region=None, stage=No
         return []
 
     text = normalize(query)
+    phrase = trigger_text(text)
+    terms = set(phrase.split()) - STOP
     requested = model_name(model)
     mentioned = {name for code, name in ALIASES.items()
                  if re.search(r"\b" + code + r"\b", text, re.ASCII)}
@@ -181,6 +311,8 @@ def search_kb(query, index=None, model=None, channel=None, region=None, stage=No
 
     ranked = []
     for card, body in zip(cards, bodies):
+        if any(trigger_text(t) in phrase for t in card.get("negative_triggers", ())):
+            continue
         models = {model_name(m) for m in card["models"]}
         if requested != "all" and requested not in models and "all" not in models:
             continue
@@ -201,6 +333,7 @@ def search_kb(query, index=None, model=None, channel=None, region=None, stage=No
             score += weight * (2.2 * tf / (tf + norm) + 1.8 * (term in title)
                                + 0.95 * (term in headings) + 0.55 * (term in summary)
                                + 1.2 * (term in domain_terms))
+        score += alias_bonus(card, phrase, terms)
         if score <= 0:
             continue
         if requested != "all" and requested in models:
@@ -214,10 +347,19 @@ def search_kb(query, index=None, model=None, channel=None, region=None, stage=No
 
     ranked.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
     results = []
-    for score, card in ranked[:top_k]:
-        heading, snippet = best_excerpt(card, weights)
+    template_seen = False
+    section_weights = excerpt_weights(text, weights)
+    for score, card in ranked:
+        if domain != TEMPLATES and card["domain"] == TEMPLATES:
+            if template_seen:
+                continue
+            template_seen = True
+        heading, snippet, urls = best_excerpt(card, section_weights)
         results.append({**{key: card[key] for key in RESULT_FIELDS},
-                        "score": score, "matched_heading": heading, "snippet": snippet})
+                        "score": score, "matched_heading": heading, "snippet": snippet,
+                        "public_urls": urls})
+        if len(results) == top_k:
+            break
     return results
 
 

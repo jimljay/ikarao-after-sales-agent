@@ -2,6 +2,8 @@
 id: "apps-and-services-karafun-6month-membership"
 title: "KaraFun 六个月会员激活与扣费"
 domain: "03-apps-and-services"
+aliases_en: ["6-month free trial", "karafun subscription", "karafun sign up stuck", "karafun password asterisk", "30 second preview", "karafun redeem", "karafun activation", "karafun membership", "karafun refund", "cancel karafun", "karfun membership", "karafun trial"]
+negative_triggers: ["free return label", "register my device", "login for youtube", "sign up for a warranty", "mic is dead", "quick start", "karafun crashes", "karafun keeps crashing"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]
@@ -10,7 +12,7 @@ turn_stage: "any"
 status: "ready"
 source_id: ["internal-case-sop-40", "internal-skills-production", "official-support-v4-guided", "historical-dec-welcome-audit-30"]
 source_ref: ["../ikarao-after-sales-agent-optimized/rules/case_sop.json","../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md","../ikarao-after-sales-agent-optimized/skills/app-6month-activation/SKILL.md","raw-sources/official-pages/guided-help.json","raw-sources/official-pages/support-guided-help.json"]
-updated_at: "2026-12-24"
+updated_at: "2026-12-29"
 ---
 
 # KaraFun 六个月会员激活与扣费
@@ -32,7 +34,7 @@ updated_at: "2026-12-24"
 
 适用 Shell S1/S2/S3、Break X1/X2，先核地区、渠道、活动版本和设备资格。首次兑换须同时满足**从未注册 KaraFun 的全新邮箱**和**从未兑换该权益的设备 SN**。无需为激活专门升级固件。
 
-1. **A 首次申请**。说明双前提，按[官方激活教程](https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view)在机内完成注册兑换，以完整歌曲可播验证。
+1. **A 首次申请**。说明双前提，按[官方激活教程](https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view)在机内完成注册兑换（注册密码避免使用星号 `*` 字符；全程无需手动输入 SN，建号成功后按页面跳转进入权益激活页），以完整歌曲可播验证。
 2. **B 已有账号**。原账号不符合新用户条件。仅在 SN 未兑换且确属首次申请时指导使用新邮箱，不承诺例外。
 3. **C1 新邮箱照做仍只见付费，资料不齐**。复用附件和历史记录，只补缺失的注册邮箱、机型、SN、购买平台、订单号及购买日期。
 4. **C2 资料齐全**。转人工，附上述六项和待核问题，由专员联系 KaraFun 核兑换记录和资格。未核实前不声称已开通。
@@ -40,9 +42,10 @@ updated_at: "2026-12-24"
 
 **官网 Guided Help · 只听到 30 秒试听**。比对当前登录邮箱与目标账号，记录试播表现及会员或优惠页。看不到邮箱就标记无法确认，持续受限交支持核查。不要为排障重新注册或付费测试。
 
-## 01.2 验证信未到或注册循环
+## 01.2 注册无反应、验证信未到或注册循环
 
-定位建号、验证或兑换环节，核拼写与垃圾邮件。已试仍循环只补报错及必要账号标识，由授权人员区分未建号、未验证和已绑定，确认可进入目标账号。不索密码或验证码。
+- **点击 Sign Up 无反应 / 卡在注册页**：先提醒检查所设密码是否包含星号 `*`（asterisk），建议去掉 `*` 后重试注册（无需手动输入 SN，建号成功后会自动跳转权益页）。严禁索要客户密码或验证码。
+- **验证信未到或持续循环**：定位建号、验证或兑换环节，核拼写与垃圾邮件。已试仍循环只补报错及必要账号标识，由授权人员区分未建号、未验证和已绑定，确认可进入目标账号。不索密码或验证码。
 
 ## 01.3 已领或陌生账号 · 强制转人工
 

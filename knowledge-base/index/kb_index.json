@@ -1,7 +1,21 @@
 {
   "cards": [
     {
-      "body": "# KaraFun 六个月会员激活与扣费\n\n## 触发条件与负向排除规则（Negative Triggers）\n\n**正向触发条件**。仅当客户明确提及 **KaraFun** 会员、6 个月免费试用/激活/兑换、30 秒试听限制或 KaraFun 扣费/取消续订时触发。\n\n**负向排除（严禁兜底接管）**\n\n- Quick Start / 说明书二维码或链接失效（`1a20f1663729bad0`）→ [官方说明书与视频教程](../01-products/official-links/manuals-and-video-tutorials.md)。\n- 开机报“邮箱错误”或非 KaraFun 账号登录、密码重置（`1a2761ac4f57eac5`、`1a23c4681a8d263d`、`1a25b873f8b2d702`）→ 常规账号/密码排查（待审新卡 `apps-account-password-email-error-and-parental-control`），严禁套用 KaraFun 试用模板。\n- 仅提到“New device”或咨询新机上手（`1a257c81531f5a8f`）→ [首次回复自查](../02-troubleshooting/guided-help-step-by-step-flows.md)。\n- 一般 Wi-Fi、蓝牙、配件兼容、退换货或保修咨询，严禁触发本卡。\n\n覆盖 case_sop.json 场景 01.1、01.2、01.3、01.4。\n\n## 01.1 首次权益与五分支排障\n\n适用 Shell S1/S2/S3、Break X1/X2，先核地区、渠道、活动版本和设备资格。首次兑换须同时满足**从未注册 KaraFun 的全新邮箱**和**从未兑换该权益的设备 SN**。无需为激活专门升级固件。\n\n1. **A 首次申请**。说明双前提，按[官方激活教程](https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view)在机内完成注册兑换，以完整歌曲可播验证。\n2. **B 已有账号**。原账号不符合新用户条件。仅在 SN 未兑换且确属首次申请时指导使用新邮箱，不承诺例外。\n3. **C1 新邮箱照做仍只见付费，资料不齐**。复用附件和历史记录，只补缺失的注册邮箱、机型、SN、购买平台、订单号及购买日期。\n4. **C2 资料齐全**。转人工，附上述六项和待核问题，由专员联系 KaraFun 核兑换记录和资格。未核实前不声称已开通。\n5. **D 无法连接**。核稳定 Wi-Fi，设备和路由器都支持时分别测试 2.4 GHz 和 5 GHz。仍失败带 SN 及报错短视频转技术。\n\n**官网 Guided Help · 只听到 30 秒试听**。比对当前登录邮箱与目标账号，记录试播表现及会员或优惠页。看不到邮箱就标记无法确认，持续受限交支持核查。不要为排障重新注册或付费测试。\n\n## 01.2 验证信未到或注册循环\n\n定位建号、验证或兑换环节，核拼写与垃圾邮件。已试仍循环只补报错及必要账号标识，由授权人员区分未建号、未验证和已绑定，确认可进入目标账号。不索密码或验证码。\n\n## 01.3 已领或陌生账号 · 强制转人工\n\n复用 SN、渠道与凭证，交权益专员核绑定时间和更正可能。不得推断二手、披露陌生邮箱或要求登录他人账号。记录权益恢复、改绑结论或替代方案。\n\n## 01.4 取消续订或退款 · 强制转人工\n\n明确是停未来续费、退已扣款还是两者。核订阅管理平台及必要的脱敏账单，分别追踪停续生效日和退款决定。转交后不得提前宣称成功。",
+      "aliases_en": [
+        "6-month free trial",
+        "karafun subscription",
+        "karafun sign up stuck",
+        "karafun password asterisk",
+        "30 second preview",
+        "karafun redeem",
+        "karafun activation",
+        "karafun membership",
+        "karafun refund",
+        "cancel karafun",
+        "karfun membership",
+        "karafun trial"
+      ],
+      "body": "# KaraFun 六个月会员激活与扣费\n\n## 触发条件与负向排除规则（Negative Triggers）\n\n**正向触发条件**。仅当客户明确提及 **KaraFun** 会员、6 个月免费试用/激活/兑换、30 秒试听限制或 KaraFun 扣费/取消续订时触发。\n\n**负向排除（严禁兜底接管）**\n\n- Quick Start / 说明书二维码或链接失效（`1a20f1663729bad0`）→ [官方说明书与视频教程](../01-products/official-links/manuals-and-video-tutorials.md)。\n- 开机报“邮箱错误”或非 KaraFun 账号登录、密码重置（`1a2761ac4f57eac5`、`1a23c4681a8d263d`、`1a25b873f8b2d702`）→ 常规账号/密码排查（待审新卡 `apps-account-password-email-error-and-parental-control`），严禁套用 KaraFun 试用模板。\n- 仅提到“New device”或咨询新机上手（`1a257c81531f5a8f`）→ [首次回复自查](../02-troubleshooting/guided-help-step-by-step-flows.md)。\n- 一般 Wi-Fi、蓝牙、配件兼容、退换货或保修咨询，严禁触发本卡。\n\n覆盖 case_sop.json 场景 01.1、01.2、01.3、01.4。\n\n## 01.1 首次权益与五分支排障\n\n适用 Shell S1/S2/S3、Break X1/X2，先核地区、渠道、活动版本和设备资格。首次兑换须同时满足**从未注册 KaraFun 的全新邮箱**和**从未兑换该权益的设备 SN**。无需为激活专门升级固件。\n\n1. **A 首次申请**。说明双前提，按[官方激活教程](https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view)在机内完成注册兑换（注册密码避免使用星号 `*` 字符；全程无需手动输入 SN，建号成功后按页面跳转进入权益激活页），以完整歌曲可播验证。\n2. **B 已有账号**。原账号不符合新用户条件。仅在 SN 未兑换且确属首次申请时指导使用新邮箱，不承诺例外。\n3. **C1 新邮箱照做仍只见付费，资料不齐**。复用附件和历史记录，只补缺失的注册邮箱、机型、SN、购买平台、订单号及购买日期。\n4. **C2 资料齐全**。转人工，附上述六项和待核问题，由专员联系 KaraFun 核兑换记录和资格。未核实前不声称已开通。\n5. **D 无法连接**。核稳定 Wi-Fi，设备和路由器都支持时分别测试 2.4 GHz 和 5 GHz。仍失败带 SN 及报错短视频转技术。\n\n**官网 Guided Help · 只听到 30 秒试听**。比对当前登录邮箱与目标账号，记录试播表现及会员或优惠页。看不到邮箱就标记无法确认，持续受限交支持核查。不要为排障重新注册或付费测试。\n\n## 01.2 注册无反应、验证信未到或注册循环\n\n- **点击 Sign Up 无反应 / 卡在注册页**：先提醒检查所设密码是否包含星号 `*`（asterisk），建议去掉 `*` 后重试注册（无需手动输入 SN，建号成功后会自动跳转权益页）。严禁索要客户密码或验证码。\n- **验证信未到或持续循环**：定位建号、验证或兑换环节，核拼写与垃圾邮件。已试仍循环只补报错及必要账号标识，由授权人员区分未建号、未验证和已绑定，确认可进入目标账号。不索密码或验证码。\n\n## 01.3 已领或陌生账号 · 强制转人工\n\n复用 SN、渠道与凭证，交权益专员核绑定时间和更正可能。不得推断二手、披露陌生邮箱或要求登录他人账号。记录权益恢复、改绑结论或替代方案。\n\n## 01.4 取消续订或退款 · 强制转人工\n\n明确是停未来续费、退已扣款还是两者。核订阅管理平台及必要的脱敏账单，分别追踪停续生效日和退款决定。转交后不得提前宣称成功。",
       "channels": [
         "ALL"
       ],
@@ -11,13 +25,23 @@
         "KaraFun 六个月会员激活与扣费",
         "触发条件与负向排除规则（Negative Triggers）",
         "01.1 首次权益与五分支排障",
-        "01.2 验证信未到或注册循环",
+        "01.2 注册无反应、验证信未到或注册循环",
         "01.3 已领或陌生账号 · 强制转人工",
         "01.4 取消续订或退款 · 强制转人工"
       ],
       "id": "apps-and-services-karafun-6month-membership",
       "models": [
         "ALL"
+      ],
+      "negative_triggers": [
+        "free return label",
+        "register my device",
+        "login for youtube",
+        "sign up for a warranty",
+        "mic is dead",
+        "quick start",
+        "karafun crashes",
+        "karafun keeps crashing"
       ],
       "path": "03-apps-and-services/karafun-6month-membership.md",
       "regions": [
@@ -33,12 +57,12 @@
           "heading": "触发条件与负向排除规则（Negative Triggers）"
         },
         {
-          "content": "适用 Shell S1/S2/S3、Break X1/X2，先核地区、渠道、活动版本和设备资格。首次兑换须同时满足**从未注册 KaraFun 的全新邮箱**和**从未兑换该权益的设备 SN**。无需为激活专门升级固件。\n\n1. **A 首次申请**。说明双前提，按[官方激活教程](https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view)在机内完成注册兑换，以完整歌曲可播验证。\n2. **B 已有账号**。原账号不符合新用户条件。仅在 SN 未兑换且确属首次申请时指导使用新邮箱，不承诺例外。\n3. **C1 新邮箱照做仍只见付费，资料不齐**。复用附件和历史记录，只补缺失的注册邮箱、机型、SN、购买平台、订单号及购买日期。\n4. **C2 资料齐全**。转人工，附上述六项和待核问题，由专员联系 KaraFun 核兑换记录和资格。未核实前不声称已开通。\n5. **D 无法连接**。核稳定 Wi-Fi，设备和路由器都支持时分别测试 2.4 GHz 和 5 GHz。仍失败带 SN 及报错短视频转技术。\n\n**官网 Guided Help · 只听到 30 秒试听**。比对当前登录邮箱与目标账号，记录试播表现及会员或优惠页。看不到邮箱就标记无法确认，持续受限交支持核查。不要为排障重新注册或付费测试。",
+          "content": "适用 Shell S1/S2/S3、Break X1/X2，先核地区、渠道、活动版本和设备资格。首次兑换须同时满足**从未注册 KaraFun 的全新邮箱**和**从未兑换该权益的设备 SN**。无需为激活专门升级固件。\n\n1. **A 首次申请**。说明双前提，按[官方激活教程](https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view)在机内完成注册兑换（注册密码避免使用星号 `*` 字符；全程无需手动输入 SN，建号成功后按页面跳转进入权益激活页），以完整歌曲可播验证。\n2. **B 已有账号**。原账号不符合新用户条件。仅在 SN 未兑换且确属首次申请时指导使用新邮箱，不承诺例外。\n3. **C1 新邮箱照做仍只见付费，资料不齐**。复用附件和历史记录，只补缺失的注册邮箱、机型、SN、购买平台、订单号及购买日期。\n4. **C2 资料齐全**。转人工，附上述六项和待核问题，由专员联系 KaraFun 核兑换记录和资格。未核实前不声称已开通。\n5. **D 无法连接**。核稳定 Wi-Fi，设备和路由器都支持时分别测试 2.4 GHz 和 5 GHz。仍失败带 SN 及报错短视频转技术。\n\n**官网 Guided Help · 只听到 30 秒试听**。比对当前登录邮箱与目标账号，记录试播表现及会员或优惠页。看不到邮箱就标记无法确认，持续受限交支持核查。不要为排障重新注册或付费测试。",
           "heading": "01.1 首次权益与五分支排障"
         },
         {
-          "content": "定位建号、验证或兑换环节，核拼写与垃圾邮件。已试仍循环只补报错及必要账号标识，由授权人员区分未建号、未验证和已绑定，确认可进入目标账号。不索密码或验证码。",
-          "heading": "01.2 验证信未到或注册循环"
+          "content": "- **点击 Sign Up 无反应 / 卡在注册页**：先提醒检查所设密码是否包含星号 `*`（asterisk），建议去掉 `*` 后重试注册（无需手动输入 SN，建号成功后会自动跳转权益页）。严禁索要客户密码或验证码。\n- **验证信未到或持续循环**：定位建号、验证或兑换环节，核拼写与垃圾邮件。已试仍循环只补报错及必要账号标识，由授权人员区分未建号、未验证和已绑定，确认可进入目标账号。不索密码或验证码。",
+          "heading": "01.2 注册无反应、验证信未到或注册循环"
         },
         {
           "content": "复用 SN、渠道与凭证，交权益专员核绑定时间和更正可能。不得推断二手、披露陌生邮箱或要求登录他人账号。记录权益恢复、改绑结论或替代方案。",
@@ -60,9 +84,17 @@
       "summary": "**正向触发条件**。仅当客户明确提及 **KaraFun** 会员、6 个月免费试用/激活/兑换、30 秒试听限制或 KaraFun 扣费/取消续订时触发。",
       "title": "KaraFun 六个月会员激活与扣费",
       "turn_stage": "any",
-      "updated_at": "2026-12-24"
+      "updated_at": "2026-12-29"
     },
     {
+      "aliases_en": [
+        "karafun crashes to home screen",
+        "karafun crashes",
+        "karafun keeps crashing",
+        "hdmi blackout during playback",
+        "hdmi screen flicker",
+        "app install login error"
+      ],
       "body": "# 已知软件与固件回归热表｜闪退、HDMI 断流与预装镜像异常（动态维护）\n\n## Break X1｜启动 KaraFun 后闪退回桌面\n\nDevice `1.4.37` + KaraFun `1.3.17`。清缓存、重启均无效，系统提示无可用更新。证据为 `1a2a3c1fb9e822f0`、`1a2a57f0b58853eb`。\n\n**严禁因 “home screen” 误判为屏幕硬件故障（`03.3`）或直接按硬件故障退机。** 向客户说明这是已知软件兼容异常，收集 SN、系统版本号和 App 版本号，转技术团队（`AI-Escalation`）。临近节日或演出时，优先建议用 YouTube 或蓝牙播放伴奏应急。\n\n## Break X2｜播放歌曲时电视 HDMI 画面间歇丢失\n\nFirmware `0.4.69`。菜单与暂停画面稳定，仅开始播放后间歇黑屏。证据为 `1a2a438767623e24`。\n\n按固件回归处理，勿判为屏幕或 HDMI 接口损坏。向客户重申**不支持固件降级回退**，收集 SN 和电视型号，转技术团队跟进补丁方案。\n\n## Shell S1｜预装应用安装或登录异常\n\nSN 批次 `SHS1a 2508` 在 Batch 2 中有 `8/16 = 50%` 的案例涉及 App 安装或登录，硬件故障仅 1 例。优先引导客户在 `Settings > About > Check for Updates` 检查更新，再排查账号和网络，避免误判为硬件缺陷。",
       "channels": [
         "ALL"
@@ -113,6 +145,13 @@
       "updated_at": "2026-12-28"
     },
     {
+      "aliases_en": [
+        "youtube 15 song playlist limit",
+        "playlist only shows 15 songs",
+        "youtube buffering",
+        "youtube playlist limit",
+        "youtube login"
+      ],
       "body": "# 第三方流媒体 App 使用与 OTA 更新沟通\n\n## 机内联网与播放控制\n\n先确认主机已联网，再从当前应用列表打开可用的 YouTube、Spotify、Apple Music、Smule 或 StarMaker。按应用提示登录，在屏幕内选歌并测试播放。以当前机型和版本实际显示的入口为准。\n\n麦克风实体播放、暂停和切歌键仅控制 **Local Music**，部分型号也支持基础蓝牙播放控制。第三方流媒体 App 不支持这些实体键，请使用 App 内的播放控件。若屏幕操作正常，仅实体键无法切歌，先解释控制范围。\n\n官方教学视频参考 ID 为 `sCTsgLwce_c`、`1Lnbj2-sU8A`、`l1cZt7frhrM`、`DWO5aJ6Bdqw`。发送前核对视频内容与客户界面。\n\n## 端内 App 已知限制与替代用法\n\n**YouTube 歌单显示数量上限**（如仅显示前 15 首，`1a28f7b2a25a214d`）属于端内客户端或第三方接口的显示限制，非硬件故障。**严禁因此索要 SN 或 10–30 秒视频挂起工单**。仅在全局闪退或无法加载时按动态故障取证。\n\n可直接建议客户打开 `More Apps → YouTube Web` 网页端、搜索单曲播放或把长歌单拆成短歌单，也可通过手机蓝牙播放伴奏。\n\n**建曲库与歌词/输入边界**。先区分在线流媒体歌单与本地 U 盘/TF 卡曲库。未核实具体机型时，不承诺离线歌词同步或支持特定第三方输入法。\n\n## 先判断客户遇到的具体问题\n\n| 痛点 | 判断与处理 |\n| --- | --- |\n| 真实硬件故障 | 确认故障能否在 Local Music 等其他音源复现，记录异常部件和复现条件后转相应硬件排查。 |\n| 使用方法误解 | 若仅在第三方 App 内无法用麦克风切歌，说明按键适用范围，并指引屏幕操作。 |\n| 物流响应摩擦 | 若客户在等待到货或回复，先核查物流节点和上次跟进记录，说明已确认的进度与下一步。 |\n| 场景期望错位 | 若大功率派对机型在小房间最低音量仍偏大，引导分别细调主音量、伴奏音量和麦克风音量。选型时可对比便携 Shell 系列。 |\n\n## OTA 后列表或界面变化\n\n先确认更新后缺少的入口、当前界面和客户想完成的操作。说明固件更新旨在修复第三方 App 闪退并改善底层兼容性，系统不支持固件降级回退。按客户当前可见的入口提供替代路径，例如打开 `More Apps -> YouTube Web`，或将机内相关 App 升级到当前可用的最新版本。\n\n**英文参考**\n\nI’m sorry the update made it harder to find the app you use. The firmware update was designed to address third-party app crashes and improve compatibility. The system doesn’t support rolling back to an earlier firmware version. If you see YouTube Web under More Apps, you can open it there. For other apps, please check whether a newer version is available on the speaker. If you still can’t find the app, please tell us its name and what you see under More Apps so we can guide you.\n\n## 已剔除的旧飞书口径\n\n严禁承诺下次 OTA 会重新预装 Netflix 或任何特定未经授权的第三方 App。严禁提供未经当前研发团队确认的上线时间。历史文档中的计划不能作为对客承诺。",
       "channels": [
         "ALL"
@@ -212,6 +251,10 @@
       "updated_at": "2026-12-16"
     },
     {
+      "aliases_en": [
+        "aika user feedback notification",
+        "aika device feedback"
+      ],
       "body": "# AIKA 设备端用户反馈通知｜防漏回提取与高优分诊规范\n\n`AIKA 用户反馈通知` 是设备端直发的客户反馈，邮件显示 `From: support@ikarao.com`、`To: support@ikarao.com`。Batch 2 共捕获 111 封（占总量 11.1%），其中 **44.1%（49/111）从未获得任何客服回复**。\n\n**严禁因系统自发自收而忽略或直接关闭通知。** 必须从通知正文提取客户的**真实邮箱、机型、SN 与问题描述**。回复时使用客户真实邮箱，**严禁直接回复发件地址 `support@ikarao.com`**。\n\n- 第三方流媒体或 App 异常（包括 Spotify、YouTube）占 22.5%，按软件/App 流程回复。\n- 涉及充电、麦克风等硬件故障时，直接标为高优先级并转人工（`AI-Escalation`）。",
       "channels": [
         "ALL"
@@ -535,6 +578,11 @@
       "updated_at": "2026-12-28"
     },
     {
+      "aliases_en": [
+        "amazon order refund",
+        "return replacement policy",
+        "amazon faulty refund"
+      ],
       "body": "# 取消订单、退换货与退款追踪\n\n覆盖 case_sop.json 场景 08.1、08.2、08.3、08.4。\n\n官网直购按下列流程办理，其他渠道按 08.2 分流。**08.* 审批全部转人工**，不得代批取消、面单、退换、费用或退款。\n\n## 08.1 取消或重复订单\n\n锁定要取消和要保留的订单或商品，目标清楚无需问原因。付款后未发货由人工查拦截，取消成功全额退款。已发货按官网政策不能取消，可另核承运商拦截可能。已送达仍要退款转退货。分别核取消结果和款项。\n\n## 08.2 官网 Return & Exchange Policy 与交寄\n\n- 签收后 30 个自然日内退回。先邮件联系 support@ikarao.com，提供订单号、照片或视频及购买凭证，客服在 3 个工作日内判定资格。未经授权不收件。保持收货原状、未穿用或使用、标签齐全及原包装，客户造成的损坏或遗失不退款。\n- 错发或质量问题全额退含原运费。一般退商品款含税，礼品包装费和原运费不退，无补货费。\n- **2026-12-25 定稿**。官网 30 天退货政策内的退货，包括重复购买、买错、改变主意等个人原因，获批后**统一由 Ikarao 承担退运费并提供 FedEx 预付退货面单（Prepaid Return Label）**。\n- 尊重退货决定。获批后在发送退件仓地址的同一封邮件中写清退运费归属、面单已附或何时发送、交寄方式及需退的主机、麦克风、线材和附件清单（反例 `1a2863a1171ba597`）。原箱已丢时经人工确认可用坚固替代箱并充分缓冲。箱内附写有 **SN 和简短问题描述** 的纸条。已封箱无需拆开，邮件确认 SN 即可。\n- 使用可追踪运输，建议签收服务，保留运单。面单打不开、方向错误或多包分退，由人工逐包核对并补发，说明旧单处理。收件后 3–5 个工作日内检查，再安排换货或退款。\n\n> 业务同步提醒：请核对官网公开退换货条款页的退运费与面单措辞，确保与上述口径一致。\n\n**其他渠道退货分流**\n\n| 渠道 | 原因 | 退运费、标签与回复要求 |\n|---|---|---|\n| Amazon | 单纯个人原因或错发，不涉及故障或体验问题 | 引导客户在 Amazon 订单页申请平台退货标签。 |\n| Amazon | 故障或体验问题 | 按下方邮件流程处理。超过平台退货窗的一手正品质量故障，收齐 SN 与购买凭证后，转 3 个工作日内部核查，品牌兜底须人工审批。 |\n| eBay / 第三方卖家 | 个人原因/质量缺陷/错发 | 优先由实际卖家或原平台办理退换。涉及品牌兜底时先核 SN 与购买凭证，未经人工批准**不得承诺跨平台免费 Prepaid Label**。 |\n\n**Amazon 故障或体验问题退货（2026-12-25 定稿）**。客户已通过邮件联系品牌，**严禁默认引导其回 Amazon 站内自助退货**。优先在站外按“快速排查 → 补发单件 → 品牌提供 FedEx 预付退货面单并通过 MCF 换新”处理。\n\n客户拒绝换新、坚持纯退款时，AI 仅收齐订单号、SN 与故障描述，标记 `AI-Escalation` 转人工。由人工客服协商部分退款或提出站外换新方案挽留，**AI 严禁自行报出任何退款比例或金额**。\n\n待审动作槽位模板 `RETURN_GUIDANCE_AND_LABEL`（`../06-templates-and-tone/action-slot-templates-and-rendering-contract.md`）。\n\n## 08.3 仅换不退\n\n保留换货选择，复用原凭证及故障结论，人工核同型号库存与资格。已寄回查入库和换新单，临近预计日期仍无运单主动查出库。分别确认收到新机和恢复使用。\n\n## 08.4 已签收未到账\n\n已有订单号或退件运单号就直接查，两者均缺只补一个。按承运商签收 → 仓库入库与验货 → 退款批准 → 实际发起 → 支付结果 → 到账逐项核实，首个缺口交对应责任人。官网批准后 2–3 个工作日内原路退款，银行入账可能另需时间。超期主动查失败、撤回及交易参考号，仅在确已发起后说明渠道时效，重新发起仍需核实到账。",
       "channels": [
         "ALL"
@@ -591,6 +639,14 @@
       "updated_at": "2026-12-28"
     },
     {
+      "aliases_en": [
+        "out of warranty paid repair",
+        "cracked screen repair",
+        "repurchase discount",
+        "shared warehouse out of stock",
+        "register my device",
+        "warranty registration"
+      ],
       "body": "# 有限保修、渠道兜底与配件维修\n\n覆盖 case_sop.json 场景 06.1、06.2、06.3、06.4。\n\n## 06.1 保修期限与四类渠道\n\n官网 Support Policy 是政策目录。按购买地区、卖家、日期和机型核适用的 Limited Warranty 正文、除外条件及登记要求。官网 FAQ 说明保修 1 年，填写资料可额外延长 6 个月。延保页快照只有 Warranty Extension 标题，表单为占位状态，无法据此确认提交或生效。人工核入口与登记回执，不自动承诺 18 个月。仅问登记无需视频或地址。\n\n- 官网订单核 #IKA 订单及购买日期。\n- Amazon 核订单号和实际卖家，区分直营和第三方。\n- Walmart 核订单或小票及销售方，区分平台订单与品牌保修。\n- 经销商、线下零售及平台第三方核发票或订单截图上的卖家、日期与商品。\n\n**一手正品兜底**。即使卖家未经授权，也不让客户自行追经销商。故障案复用 SN 照片、购买凭证及 10–30 秒故障视频，转人工。收到 SN 和购买凭证后 3 个工作日内由内部核查供货记录。届满仍未解决，由 Ikarao 品牌直接接手安排保修方案，具体处理须团队批准，不预承诺免费换新。\n\n## 06.2 单买配件\n\n核机型、版本、部件、数量和国家。麦、线、适配器、支架逐项核兼容性、价格、库存、配送和购买入口，不推荐未经确认的通用件。\n\n**两仓共享库存铁律（严禁导流 Amazon）**。独立站（`ikarao.com`）与 Amazon 共享同一套仓储库存，官网缺货即全渠道无货。**严禁引导客户去 Amazon 搜购缺货配件**，仅可登记补货通知或按质保规则评估替代方案。\n\n## 06.3 多件补寄\n\n写明线、墙插或两者。批准后只补承运商必需的地址和联系方式。分包逐件对应运单和状态，少一件查该包裹。逐件确认收到并适配，换线后仍不开机转 03.1。\n\n## 06.4 寄修或换机进度\n\n仅针对已获批准的售后工单，按退件单号 → 承运商签收 → 仓库入库 → 维修决定 → 换新订单 → 出库运单核查。首个未知节点交人工，要求取回原机时另查其去向。核实交付和原故障恢复后结案。\n\n## 购买渠道与损坏处理\n\n- **线上购买**（Amazon、官网独立站、Walmart 等所有线上渠道）均不提供付费寄修、付费换件或付费换屏服务。客服不得向线上客户提及、暗示或承诺可付费寄回维修、换件或换屏。\n- **线下实体门店购买**可收集门店名称、购买日期和购买凭证，协助联系对应线下门店处理。\n- 保外损坏或外力摔碎屏幕等非保修损坏，先提示停用并停止充电，转人工（`AI-Escalation`）核定替代方案。\n- **线上老客户过保（>1 年）或人为物理损坏**。核对保修及延保状态后，走复购折扣码方案，折扣比例不固定。AI 先温和说明不支持付费寄修，再主动询问意向机型和期望折扣或可接受价位。收齐后标记 `AI-Escalation` 转人工审批，**AI 严禁自行报出固定折扣比例**。\n\n## 大促降价与保价补差（Price Match / Price Drop）\n\n客服或 AI 仅收齐订单号与购买平台，直接转人工（AI-Escalation）判断是否允许补差。不得自行承诺可补、不可补或具体金额。",
       "channels": [
         "ALL"
@@ -658,6 +714,12 @@
       "updated_at": "2026-12-28"
     },
     {
+      "aliases_en": [
+        "30 day return shipping fee",
+        "prepaid return label",
+        "duplicate order return",
+        "free return label"
+      ],
       "body": "# 官网独立站｜30 天退换货细则与美加发货关税条款\n\n仅适用于 IKARAO.COM 独立站美加订单。Support Policy 是目录，人工按现行政策正文、订单和结账明细核定。\n\n## 退换货与费用\n\n1. 签收后 30 个自然日内须退回。先邮件联系 support@ikarao.com，附订单号、照片或视频及购买凭证。客服在 3 个工作日内判定资格。取得授权、退货地址和指引再寄，未经授权退回将拒收。\n2. 保持收货原状，未穿戴或使用，保留标签、原包装，按装箱清单核齐配件。客户造成的损坏或遗失不退款。使用可追踪物流，建议加签收服务并保存单号。\n3. 获批可视库存同型号换新，或退还含税商品全款。不收重新入库费，礼品包装费和原运费通常不退。错发、质量问题等我方责任全额退款含原运费。责任不清转人工。\n   **2026-12-25 定稿**。官网 30 天退货政策内的退货，包括重复购买、买错、改变主意等个人原因，获批后**统一由 Ikarao 承担退运费并提供 FedEx 预付退货面单（Prepaid Return Label）**。\n4. 收到退件后 3–5 个工作日验货，再换货或通知退款审核结果。获批后 2–3 个工作日原路退款，银行入账可能更晚。已付款未发货可及时申请取消并全额退款，发货后不能取消或改址。\n\n> 业务同步提醒：请核对官网公开退换货条款页的退运费与面单措辞，确保与上述口径一致。\n\n## 美国仓直发美国和加拿大\n\n- 付款后 Express 通常 3–5 个工作日，Standard 多数 4–6 个工作日。周末或工作时间外（周一至周五 9:00–17:30 CST）下单、14:30 CST 后下加急单，下一工作日发货。偏远地址、天气和清关可能延误，不保证到货日。\n- 美国多数订单免运费，夏威夷、阿拉斯加、波多黎各、美属维京群岛及美军邮区除外。加拿大商品和运费看结账页。\n- 仅美国订单明确由商家代缴，结账含预估税费。适用预估条款时，海关实际收费超估算由我方补差，低于估算不退差额。加拿大不可直接套用美国含税承诺。跨区或跨国非本地仓发货且未声明关税时，收件人承担关税、税款（含 VAT）和可能的报关代理费。遇额外收费核对结账记录和海关单据，交人工判断。\n\n## 其他渠道\n\n**Amazon 故障或体验问题退货（2026-12-25 定稿）**。客户已通过邮件联系品牌，**严禁默认引导其回 Amazon 站内自助退货**。优先在站外按“快速排查 → 补发单件 → 品牌提供 FedEx 预付退货面单并通过 MCF 换新”处理。\n\n客户拒绝换新、坚持纯退款时，AI 仅收齐订单号、SN 与故障描述，标记 `AI-Escalation` 转人工。由人工客服协商部分退款或提出站外换新方案挽留，**AI 严禁自行报出任何退款比例或金额**。\n\nAmazon 其他退换、Walmart 和线下经销商订单按实际卖家和对应渠道办理。按[内部保修兜底](warranty-and-channel-backstop.md)，一手正品故障案收齐 SN 和购买凭证后，内部在 3 个工作日内核查供货。逾期未解决由品牌直接接手保修方案，不推回经销商，不预承诺换新。",
       "channels": [
         "official_site"
@@ -1094,6 +1156,10 @@
       "updated_at": "2026-12-17"
     },
     {
+      "aliases_en": [
+        "usb mp4 video formats",
+        "local media usb tf card"
+      ],
       "body": "# 本地媒体与信号接口｜存储格式、音视频方向及无线参数\n\n## 本地媒体\n\nBreak X1、Break X2、Shell S1、Shell S2 手册的 Supported Storage Formats 段均列 TF（MicroSD）256 GB、USB 1 TB。容量表与机身插槽分开记录。\n\n## 音频信号方向\n\n|机型|外部音源 → 主机|主机 → 外部音响|有线麦与乐器 → 主机|\n|---|---|---|---|\n|Break X1、X2|3.5 mm AUX IN|3.5 mm AUX OUT|6.5 mm 共用输入，接有线麦、吉他或电钢琴|\n|Shell S1、S2|3.5 mm AUX IN|3.5 mm AUX OUT|3.5 mm 动圈有线麦输入|\n\n四款的 AUX OUT 输出伴奏和麦克风混音，连接时机身扬声器静音。AUX IN 检测到设备后，X1 显示 Aux PLAY，X2、S1 和 S2 显示 LOCAL PLAY。Break 系列插孔尺寸沿用手册的 6.5 mm 标法。",
       "channels": [
         "ALL"
@@ -1145,6 +1211,11 @@
       "updated_at": "2026-12-17"
     },
     {
+      "aliases_en": [
+        "buy replacement wireless microphone",
+        "spare mic compatibility",
+        "buy replacement mic"
+      ],
       "body": "# MICBOX PRO｜配对、UV 消毒盒与官方备件\n\nBreak X1 有支持扩展至 **6 麦**的配置。先确认原机、接收器、扩展套装和可用接口，不能据此承诺任意六支裸麦直连。补配原装无线麦先核对 SN 第 5 位。\n\n## 接收器与麦克风\n\n按说明书同时长按接收器与麦克风电源键，观察配对指示灯。充电使用 Type-C，红色呼吸灯表示充电中。UV 消毒盒须按说明闭盖使用，勿直视 UV 光或让皮肤暴露。\n\n## 10 页手册摘录 · 装箱、规格、配对与消毒\n\n> Package Contents  \n> Wireless Microphones  \n> Disinfection Box  \n> Wireless Receiver  \n> Manual  \n> USB Type-C Cable  \n> Warranty Card  \n> >2S  \n> >2S  \n> First-Time Use  \n> Hold the receiver and microphone power buttons for 2s. Pairing is  \n> complete when the white light stays on. Connect to an audio device.  \n> Prompt: If unpaired for 10 minutes, the microphone  \n> powers off automatically.  \n> Hold Power 2s: On/Off  \n> Double-press Power: Mute/Unmute  \n> Press Volume: Adjust one level  \n> Hold Volume: Continuous adjustment  \n> Note: White light flashes at max/min volume.  \n> PAIRING  \n> *WHITE LIGHT FLASHING  \n> Muted  \n> *WHITE BREATHING LIGHT  \n> CHARGING  \n> *RED LIGHT FLASHING  \n> FULL  \n> *RED LIGHT OFF  \n> CONNECTED  \n> *WHITE LIGHT BRIGHT  \n> Low Battery(<20%)  \n> *RED LIGHT BRIGHT  \n> Microphone operation  \n> Microphone Button Function:  \n> Wireless Receiver  \n> Operation  \n> >2S  \n> Low Battery: Red flashes  \n> On/Off: Hold 2s, white light on/off  \n> Full: White on / red off  \n> Charging: Type-C, red breathing  \n> Unconnected: Auto-off after 15 min  \n> Connected: Mic white light stays on  \n> 6.35MM  \n> 3.5MM  \n> AUX OUT/IN  \n> GUITAR IN  \n> MIC IN  \n> LINE IN / OUT  \n> PHONES  \n> Plug the receiver into the correct port  \n> to avoid device malfunction.  \n> Indicator Light Status.  \n> Press the power button 5 times in quick  \n> succession within 10s after boot.  \n> Note: Rebinding is only required when replacing  \n> the receiver, pairing fails, or after service repair.  \n> For temporary disconnection, restart the  \n> microphone and receiver first.  \n> Rebinding  \n> 1. Move closer or restart both the microphone  \n> and receiver.  \n> 2. If the microphone is too far from the receiver  \n> or blocked by obstacles, the connection may  \n> drop.  \n> Reconnection  \n> Reconnection  \n> and Rebinding  \n> 1 . Place both microphones in the case.  \n> 2. Close the lid. Sanitizing starts automatically.  \n> 3. Wait 60 seconds, then remove the microphones.  \n> Sanitizing Process  \n> Note: Opening the lid stops the sanitizing cycle. Close it to restart.  \n> Warning: Do not look directly at the UV-C light.  \n> Sanitizing Storage Case  \n> Use/charge at 0°C–35°C.  \n> Temperature:  \n> Not waterproof; keep away from rain, splashes, and humidity.  \n> Moisture:  \n> 2.4G range up to 30 m+; walls, metal, or interference may  \n> reduce range.  \n> Range:  \n> Avoid sunlight, extreme temperatures, dust, drops, and strong  \n> impact.  \n> Restrictions:  \n> Keep away from heat, fire, water, and out of reach of children  \n> during charging or sanitizing.  \n> Safety:  \n> Do not look at UV light or expose skin. Start only with lid  \n> closed.  \n> UV:  \n> Power off before cleaning; keep dry and ventilated.  \n> Care:  \n> Use a compliant cable and keep away from flammables. Stop  \n> use if swelling, leakage, odor, smoke, or overheating occurs.  \n> Charging:  \n> Safety Precautions  \n\n## 官网配件及扩展商品\n\n按商品标注的适用机型选件，库存与配送以实际订单为准。\n\n- [Ikarao Portable Karaoke Machine for Adults with Built-in Lyrics Display & Screen, 140W Bluetooth Speaker, Bundle with 4 Wireless Mics, Dual Channel Plug & Play Mic System, 20H Battery, 100ft Range](https://www.ikarao.com/products/ikarao-portable-karaoke-machine-for-adults-with-built-in-lyrics-display-screen-140w-bluetooth-speaker-bundle-with-4-wireless-mics-dual-channel-plug-play-mic-system-20h-battery-100ft-range)\n- [Ikarao Karaoke Machine for Adults with Lyrics Display, 10.1\" Screen, 280W Karaoke Speaker, Bundle with 4 Wireless Mics, Dual Channel Plug & Play Mic System, 20H Battery, 100ft Range, HDMI for TV](https://www.ikarao.com/products/ikarao-karaoke-machine-for-adults-with-lyrics-display-10-1-screen-280w-karaoke-speaker-bundle-with-4-wireless-mics-dual-channel-plug-play-mic-system-20h-battery-100ft-range-hdmi-for-tv)\n- [Ikarao Karaoke Machine for Adults with Lyrics Screen, 2 Microphones, HDMI TV Connection, Autotune & Echo, Portable Speaker for Home & Outdoor Parties](https://www.ikarao.com/products/ikarao-karaoke-machine-for-adults-with-lyrics-screen-2-microphones-hdmi-tv-connection-autotune-echo-portable-speaker-for-home-outdoor-parties)\n- [Ikarao Shell S1 Blue Karaoke Machine for Adults, 280W Karaoke System with 10.1\" Touchscreen, 2 Self-Charging Wireless Mics, 6-Month KaraFun Membership](https://www.ikarao.com/products/ikarao-shell-s1-gold-karaoke-machine-for-adults-280w-karaoke-system-with-10-1-touchscreen-2-self-charging-wireless-mics-6-month-karafun-membership-副本)\n- [Ikarao Shell S1 Gold Karaoke Machine for Adults, 280W Karaoke System with 10.1\" Touchscreen, 2 Self-Charging Wireless Mics, 6-Month KaraFun Membership](https://www.ikarao.com/products/ikarao-shell-s1-gold-karaoke-machine-for-adults-280w-karaoke-system-with-10-1-touchscreen-2-self-charging-wireless-mics-6-month-karafun-membership)\n- [Ikarao Sparkle Karaoke Machine for Kids, Interactive TV Karaoke System with AR Camera, AI Auto-Framing, 2 Wireless Mics, Ages 3-12](https://www.ikarao.com/products/ikarao-sparkle-karaoke-machine-for-kids-interactive-tv-karaoke-system-with-ar-camera-ai-auto-framing-2-wireless-mics-ages-3-12)\n- [Ikarao Shell S2 Karaoke Machine for Adults, Orange, 8\" HD Lyrics Display, 2 Self-Charging Wireless Microphones, 140W Speaker, Bluetooth 5.4, WiFi](https://www.ikarao.com/products/ikarao-shell-s2-karaoke-machine-for-adults-orange-8-hd-lyrics-display-2-self-charging-wireless-microphones-140w-speaker-bluetooth-5-4-wifi)\n- [Ikarao Karaoke Machine for Adults, Professional Karaoke System with 2 Wireless Microphones, Karaoke System with 8\" Lyrics Display Screen, Blue](https://www.ikarao.com/products/ikarao-karaoke-machine-for-adults-professional-karaoke-system-with-2-wireless-microphones-karaoke-system-with-8-lyrics-display-screen-blue)\n- [Ikarao Karaoke Machine with Mic Stand, 10.1-Inch Touchscreen & Lyrics Display, Portable Karaoke System for Adults with 2 Wireless Microphones, Break X2](https://www.ikarao.com/products/ikarao-karaoke-machine-with-mic-stand-10-1-inch-touchscreen-lyrics-display-portable-karaoke-system-for-adults-with-2-wireless-microphones-break-x2)\n- [Ikarao Shell S3 PRO Karaoke Machine Bundle with Rechargeable Disco Ball Party Light for Adults & Kids, 7\" Screen, 2 Wireless Microphones, 80W Speaker, Autotune & Echo, HDMI, 6-Month KaraFun](https://www.ikarao.com/products/shell-s3-karaoke-machine-with-party-light-set)\n- [Ikarao Karaoke Machine, 140W Portable System with Lyrics Screen, 2 Wireless Mics, Autotune & EQ, TV Connect, Perfect for Home, Party, Travel](https://www.ikarao.com/products/ikarao-karaoke-machine-140w-portable-system-with-lyrics-screen-2-wireless-mics-autotune-eq-tv-connect-perfect-for-home-party-travel-1)\n- [Ikarao Portable Karaoke Machine for Adults with Disco Ball Party Light, Built-in Lyrics Display Screen, 2 Wireless Microphones, 140W Speaker, HDMI TV Connection, Karaoke App, Bluetooth 5.4](https://www.ikarao.com/products/shell-s2-karaoke-machine-with-party-light-set)\n- [Ikarao Karaoke Machine, 140W Portable System with Lyrics Screen, 2 Wireless Mics, Autotune & EQ, TV Connect, Perfect for Home, Party, Travel](https://www.ikarao.com/products/ikarao-karaoke-machine-140w-portable-system-with-lyrics-screen-2-wireless-mics-autotune-eq-tv-connect-perfect-for-home-party-travel)\n- [Ikarao Karaoke Machine for Adults, Built-in 13.3-inch Screen, Portable Bluetooth Speaker with 2 Wireless Mics for TV, Music Party](https://www.ikarao.com/products/ikarao-karaoke-machine-for-adults-built-in-13-3-inch-screen-portable-bluetooth-speaker-with-2-wireless-mics-for-tv-music-party)\n- [Ikarao MICBOX PRO Wireless Microphone System](https://www.ikarao.com/products/ikarao-micbox-pro-wireless-microphone-system)\n- [New AC DC Adapter for Break  X2](https://www.ikarao.com/products/new-ac-dc-adapter-for-break-x2)\n- [1 pcs Ikarao Wireless Mic](https://www.ikarao.com/products/break-x1-smart-charging-wireless-microphone)\n- [Ikarao Rolling Speaker Bag with 10mm Thick Padding and Folding Hand Truck](https://www.ikarao.com/products/rolling-speaker-bag)\n- [Ikarao 69-inch Shoulder Strap with cushioned shoulder pads](https://www.ikarao.com/products/shoulder-strap)\n- [Ikarao Adjustable Speaker Stand - 4.1 to 6.6-Foot, Universal](https://www.ikarao.com/products/speaker-stand)\n\n[说明书与视频](../official-links/manuals-and-video-tutorials.md) · [SN 与版本核对](../revisions-sn/sn-and-hardware-revisions.md)",
       "channels": [
         "ALL"
@@ -1999,6 +2070,12 @@
       "updated_at": "2026-12-17"
     },
     {
+      "aliases_en": [
+        "connect phone bluetooth",
+        "bluetooth audio pairing",
+        "first time setup",
+        "pair phone bluetooth"
+      ],
       "body": "# 首次回复自查｜六类官方自助指引与适用边界\n\n先确认型号、当前连接方式和故障表现。按对应型号说明书操作。以下待核项仅供内部审核，不能作为已确认的官方操作发给客户。\n\n## 1. 开箱开唱与音量\n\n1. 对照本机指南找到屏幕、麦克风收纳位和播放控件，按指南开机并播放伴奏。\n2. 确认麦克风已开机，以舒适音量试唱，分清伴奏无声还是人声无声。记录麦克风指示灯和听到的声音。\n3. 按本机指南核对主音量、伴奏音量、麦克风音量。DSP 混响调节须先核实该机型的控件，通用指引未给出统一按键或参数。\n\n## 2. 手机蓝牙伴奏与 App 投唱\n\n1. 仅需播放手机声音时，确认机型支持手机蓝牙音频，按本机指南配对兼容手机，在手机播放伴奏并确认音箱出声。\n2. 使用手机 App 点歌时，先确认 App 名称和希望传输的是声音还是画面。蓝牙音频连接不能证明支持手机镜像、无线投屏或任意蓝牙麦克风。电视 HDMI 属于有线连接，App 投唱步骤须按型号另核。\n\n## 3. 电吉他与外接音源\n\n先确认本机接口标识并索取接线照片。按说明书区分电吉他接入端 Guitar In、外部音源输入端 AUX IN 和送往外部音箱的输出端 AUX OUT。无声时先核对信号方向、哪一端无声及本机指南中的连接和音量说明。指定通用资料未给出各机型切换步骤，勿承诺全系具备这些接口。\n\n## 4. USB 与 MicroSD（TF）本地曲库\n\nFAQ 提及可通过 USB 导入本地文件。先按本机指南导入，再检查本地播放。未识别时区分设备未出现、找不到歌曲和歌曲无法播放，记录介质类型、文件格式及屏幕提示。MicroSD（TF）支持情况、容量和格式限制待查本机手册，不建议直接格式化。\n\n## 5. 户外使用\n\nFAQ 仅明确 Break X1、Break X2 为 IPX4。避免开放接口接触水，远离雨水、泳池溅水和潮湿环境，不据此推定可淋雨或浸水。其他机型须另查防护等级。高温直晒限制待核对应手册，勿给出未经证实的温度阈值。\n\n## 6. 电池与长期存放\n\n先询问存放时长、上次充电时间及当前电源指示。无法开机时按对应型号指南核对供电并记录反应。存放前补电、定期复充及长期亏电可能触发电池保护的说法需产品核实。指定通用指引未明确复充周期或保护恢复方法，不能据此认定无法开机的原因。",
       "channels": [
         "ALL"
@@ -2064,6 +2141,12 @@
       "updated_at": "2026-12-17"
     },
     {
+      "aliases_en": [
+        "show lyrics on tv",
+        "connect to tv projector",
+        "external speaker setup",
+        "lyrics on projector"
+      ],
       "body": "# 家庭影院接线与跨区选购\n\n覆盖 case_sop.json 场景 05.1、05.2、05.3、05.4。\n\n## 05.1 跨国购买与送礼\n\n核购买地、实际使用国、必需功能和到货期限。分别核配送、当地售后及供电。将原配适配器铭牌输入电压、频率及插头与当地规格比对，转接插头不能变压。官网无法配送时先人工核当地渠道。\n\n## 05.2 中文使用与跨区支付\n\n逐项确认系统界面是否可选中文、键盘能否输入中文、目标应用在当地曲库能否搜到并完整播放指定歌曲、账号地区和支付方式能否订阅。注册或付款受限交平台支持，勿清数据、侧载未知安装包或绕区支付。\n\n## 05.3 多问对比与户外使用\n\n按来信顺序逐机型比较连续排歌、手机点歌、应用兼容和户外条件，每项写明支持条件或待核事项。预装应用不能证明全部功能可用。户外按对应型号手册核防泼水等级，未确认时避雨避水，防泼水不代表能浸水。\n\n## 05.4 电视、投影与功放组合\n\n先明确要显示歌词、输出伴奏还是混入麦克风人声，核每台设备端口方向与线材。以下接法以对应机型具备所列接口和输出能力为前提。\n\n- 只需大屏歌词，主机 HDMI OUT 接电视或投影 HDMI IN，选对应输入，核主机能否继续出声。\n- 通过功放转接，主机 HDMI OUT 接功放 HDMI IN，功放 HDMI OUT 接屏幕。先核功放视频透传和音频支持。\n- 画面直连屏幕、声音另走功放时，核主机音频输出与功放输入是否匹配。分别验证伴奏、人声及同步输出，未确认混音或双路能力前不建议购买转接线。",
       "channels": [
         "ALL"
@@ -2178,6 +2261,14 @@
       "updated_at": "2026-12-17"
     },
     {
+      "aliases_en": [
+        "one wireless mic no sound",
+        "microphone no sound",
+        "hdmi video no sound on tv",
+        "aux out external speaker",
+        "one mic not working",
+        "dead mic"
+      ],
       "body": "# 麦克风充电、配对与音频输出\n\n覆盖 case_sop.json 场景 04.1、04.2、04.3、04.4。\n\n## 04.1 双麦都不充电\n\n首封只核尚未确认的共同条件。主机是否有电、双麦是否放正、可见触点是否接触。仅在该机说明书有依据时核运输保护贴。**不换槽，不索 SN 或订单号。** 已确认供电和接触正常仍双双无灯，转技术查共用底座。两支均能充电并出声才算恢复。\n\n## 04.2 仅一支异常\n\n机型允许且尚未试过时，用正常麦作对照，互换一次槽位。故障跟麦走，核单麦更换及兼容性。故障留在原槽，核机身槽位维修。已有结果直接分流，修复后复测原故障麦和槽。\n\n**2026-12-25 单麦缺货升级规则**　左右麦互换槽位后，确认故障仅随一支麦移动时，按[两仓共享库存](../04-policies-and-orders/warranty-and-channel-backstop.md)核对兼容备件。**有货优先补发单支麦挽留，全渠道单麦备件无货则直接升级为整机换新**。严禁让客户无限期等待补货。\n\n## 04.3 闪灯、无声与按键\n\n- 区分独立接收器和内置接收器，按匹配版本配对，确认连接稳定且有人声。仍闪灯时进入 `Settings > About`，快速连点 `About` 5 次，下滑拍下 `Microphone RX Version` 和可见的 TX 版本，交技术核兼容性，避免反复重置。Break X1 和旧批 X2 核主机 SN 第 5 位与麦版本，a/b 不通用。\n- 开唱即断伴奏，关闭 Mic Priority / Music Ducking。麦上播放、暂停、切歌按键仅按 Local Music 本地音乐指导，不能控制 Spotify、YouTube 或 KaraFun。KaraFun Battle 扫码后用手机麦克风计分。\n\n## 04.4 电视 HDMI 有画无声或外接音箱无声\n\n先确认想从电视、主机、外箱还是多端出声，分别试听伴奏与人声。核主机 HDMI OUT 到 TV HDMI IN、电视所选输入和音频输出、静音及音量。外箱核主机音频 OUT 到音箱 IN、对应音源与音量。已接对就按机型核 HDMI 音频、混音和双路输出能力，给出限制并在目标端复测。",
       "channels": [
         "ALL"
@@ -2234,6 +2325,14 @@
       "updated_at": "2026-12-28"
     },
     {
+      "aliases_en": [
+        "won't turn on",
+        "dead speaker",
+        "no power light",
+        "not charging",
+        "shuts off unplugged",
+        "no charging light"
+      ],
       "body": "# 主机不开机、充电异常与续航\n\n覆盖 case_sop.json 场景 03.1、03.2。\n\n**安全优先。** 有火花、冒烟、焦味、异常发热、鼓包或外伤，立即停止使用和充电，不触碰、不搬动、不拆机、不复现，转人工安全处理。存在即时危险时先远离并联系当地紧急服务。\n\n## 2026-12-25 补发 PD 充电头授权规则\n\n仅适用于 USB-C 供电且随箱不含充电头的机型。排除安全风险后，首轮先核对**当前充电头功率铭牌照片**，缺少时请客户拍摄。按机型和硬件版本核对实际使用端口的输出功率。\n\n- **仅当明确确认充电头功率不足导致无法充电时**，经人工审批后免费补发符合该机型要求的 PD 充电头。\n- **已使用该机型达标的 PD 充电头仍无法充电**，立即停止换头测试和补发充电头，直接转整机换新。\n\n## 03.1 不开机或无充电灯 · Guided Help power/dead、power/notcharging\n\n- 复用上次接电表现。无灯先核原配适配器输出、可见连接、充电口与本批说明书是否相符。有灯但屏幕不亮，区分有无声音或启动反应。有声音走[显示排查](display-and-hardware-damage.md)，卡启动画面记录原文，出现 Recovery 走[系统处理](system-firmware-and-network.md)。\n- 无法开机用机背或底部标签、包装或购买记录识别型号及 SN。已有照片、视频直接交人工，打不开接受文字。不要追加通电测试、强制重启或要求重拍。到货即坏、临近活动或持续无反应立即转人工，核购买年份、凭证和保修资格。\n\n## 03.2 拔电即关、续航短或突然关机 · power/unplugged、power/shutdown\n\n记录插电是否稳定、此前能否脱线、关机前充电指示、播放内容、运行时长和警告。区分从未脱线成功、拔电即关、运行一段时间后关机。按对应手册核便携与边充边用条件，不要求再次拔电，也不直接判电池坏。若使用达标 PD 头仍无法充电，按上文规则直接转整机换新。其他续航或关机问题更换匹配电源后仍未解决，停止换线交技术。分别验证能开机、能脱线、实际续航恢复。\n\n## 充电器丢失或损坏 · power/replacement\n\n人工先核型号、硬件批次、机身输入、原配输出和接口协议。Break X1 按原配与铭牌，不能套用 X2。确认属不附充电头的新款 Break X2 时用 USB-C PD ≥45 W，推荐 65 W。Shell S1/S2 手册列 5–20 V、最高 45 W，不推及 S3。规格不清不得凭瓦数试接。仅需单买转[配件 06.2](../04-policies-and-orders/warranty-and-channel-backstop.md)。",
       "channels": [
         "ALL"
@@ -2293,6 +2392,11 @@
       "updated_at": "2026-12-28"
     },
     {
+      "aliases_en": [
+        "firmware acquisition failed 904",
+        "ota update failed",
+        "hidden wifi network"
+      ],
       "body": "# 系统更新、联网与本地播放\n\n覆盖 case_sop.json 场景 02.1、02.2、02.3、02.4。\n\n## 02.1 找不到更新或版本不匹配\n\n区分系统和应用，逐台核机型、硬件批次及 About 当前版本。内置 KaraFun 随系统 OTA 推送，应用内没有手动更新按钮。保持 Wi-Fi 在线、电量高于 50%，进入 `Settings > About > Check for Updates`。30 分钟自动休眠不阻断排队推送。入口缺失或版本不符交技术核推送资格。\n\nShell S3 在 `Settings > Parental Controls` 限制 YouTube 等应用或设置屏幕时间。功能分批开放，入口缺失时收 SN 转技术核远程推送，保持联网。\n\n## 02.2 Wi-Fi、下载循环与 Recovery\n\n**家庭 Wi-Fi 反复掉线或断连**\n\n先确认同一家庭网络上的其他设备能否正常上网，排除宽带断网。无需客户修改路由器频段或加密设置。\n\n1. 请客户让设备保持联网，可临时连接手机热点。\n2. 请客户提供机身 SN，可在 `Settings > About` 或机背贴纸查看。\n3. 客服将 SN 转交技术团队，直接为该设备定向推送固件（OTA Firmware Push）。\n\n**在线功能或下载失败**\n\n用另一项已安装的在线功能对照。全部失败先核 Wi-Fi 连接，再用稳定热点对照。仅更新失败记录版本、阶段和提示。\n\n**Error 904 四步**，切换应用会暂停下载。\n\n1. 重启主机。\n2. 连接稳定 Wi-Fi。\n3. 停留在更新页，不打开或播放其他应用。\n4. 等约 10 分钟完成下载和安装，再打开目标功能确认不再循环。\n\n稳定网络或热点仍立即报错，带 SN 和报错截图转技术。卡 Android Recovery 时短按电源键关机再重启一次。仍卡住或已重启无效，收 SN 和画面照片，转技术按 SN 远程取消 OTA 推送，不要求反复恢复出厂。\n\n## 02.3 应用闪退或歌单冻结\n\n区分启动、播放中和私人歌单故障。用同应用普通歌曲对照，保留歌单及数据，版本异常转技术。活动临近先用已验证的播放备选，以目标歌单或整曲播完验收。\n\n## 02.4 U 盘 / TF 卡\n\n先核机型是否支持对应介质和接口。未识别查插口及存储规格，已识别但无文件查本地播放器、目录和支持格式，能打开却中断则用已知可播文件对照。不要反复格式化。同一文件仍失败，记录表现和版本交兼容性复核。退机后停止排障。",
       "channels": [
         "ALL"
@@ -2349,6 +2453,12 @@
       "updated_at": "2026-12-17"
     },
     {
+      "aliases_en": [
+        "youtube buffering lagging",
+        "wifi disconnects",
+        "mic not charging in dock",
+        "youtube won't load"
+      ],
       "body": "# 现场排障｜家庭网络、YouTube、麦槽与触屏分流\n\n## 家庭 Wi-Fi 反复掉线、断连或连不上\n\n先确认同一家庭网络上的其他设备能否正常上网，排除宽带断网。无需客户修改路由器频段或加密设置。\n\n1. 请客户让设备保持联网，可临时连接手机热点。\n2. 请客户提供机身 SN，可在 `Settings > About` 或机背贴纸查看。\n3. 客服将 SN 转交技术团队，直接为该设备定向推送固件（OTA Firmware Push）。\n\n## YouTube 播放故障与系统改版\n\n无法播放、搜歌中断或播放到一半退出，优先更新至机内最新版 YouTube App。若询问 OTA 改版后能否卸载更新，直接说明系统固件不支持回退降级，提供 More Apps → YouTube Web，并记录界面反馈。\n\n## 麦槽充至 70% 或放不稳\n\nShell S3 无线麦克风使用 Type-C 线充电，跳过换槽测试。仅对有充电槽的机型，先查麦底出厂透明防刮绝缘保护膜是否已揭除、槽内磁吸触点是否有异物。两麦换槽，若故障跟随同一支麦且主机与另一支正常，核对 SN 第 5 位 a/b 版本，提交单支替换麦补发审批，避免整机退货。若故障固定在槽位，转查充电槽。\n\n## 触控失灵\n\n首次开机卡在语言页且触控无响应，按出厂触控硬件异常收证换修。35mm 支架倾倒跌落碎屏，即使音箱仍可出声也须停用，按物理外伤转人工核定替代方案，勿做软件重置。\n\n## 购买渠道与损坏处理\n\n- **线上购买**（Amazon、官网独立站、Walmart 等所有线上渠道）均不提供付费寄修、付费换件或付费换屏服务。客服不得向线上客户提及、暗示或承诺可付费寄回维修、换件或换屏。\n- **线下实体门店购买**可收集门店名称、购买日期和购买凭证，协助联系对应线下门店处理。\n- 保外损坏或外力摔碎屏幕等非保修损坏，先提示停用并停止充电，转人工（AI-Escalation）核定替代方案。\n\n## 大促降价与保价补差（Price Match / Price Drop）\n\n客服或 AI 仅收齐订单号与购买平台，直接转人工（AI-Escalation）判断是否允许补差。不得自行承诺可补、不可补或具体金额。",
       "channels": [
         "ALL"
@@ -2417,7 +2527,7 @@
       "updated_at": "2026-12-17"
     }
   ],
-  "content_digest": "f73607262f262ecbed3ee0812b7d1a0899b8bf98bd06afebb483a03823eb87ab",
+  "content_digest": "e5ebb078878118c2b2c9b34639b56934627c365a019a7f4abfc41b3eaf5ed8c8",
   "excluded_cards": [
     {
       "id": "apps-account-password-email-error-and-parental-control",
@@ -2464,7 +2574,7 @@
       "sha256": "62beb1ae337b382a10fccbb7f90ca290887eb0b2de998a630e1191d507ccc62d"
     }
   ],
-  "latest_updated_at": "2026-12-28",
+  "latest_updated_at": "2026-12-29",
   "schema_version": "1.0",
   "stats": {
     "by_domain": {

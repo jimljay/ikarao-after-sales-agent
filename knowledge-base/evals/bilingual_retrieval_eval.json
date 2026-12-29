@@ -1,0 +1,257 @@
+[
+  {
+    "query_id": "EN-001",
+    "question": "My new machine came with a 6-month free trial. How do I redeem it for the first time?",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include_in_snippet": [
+      "从未注册 KaraFun 的全新邮箱",
+      "从未兑换该权益的设备 SN",
+      "https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view",
+      "注册密码避免使用星号 *"
+    ],
+    "expected_public_urls": [
+      "https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view"
+    ]
+  },
+  {
+    "query_id": "EN-002",
+    "question": "I’m stuck on KaraFun Sign Up. Nothing happens when I tap it. Is the * in my password a problem?",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include_in_snippet": [
+      "去掉 * 后重试注册",
+      "无需手动输入 SN",
+      "严禁索要客户密码"
+    ]
+  },
+  {
+    "query_id": "EN-003",
+    "question": "Please cancel my KaraFun subscription and refund the charge on my card.",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include_in_snippet": [
+      "停未来续费",
+      "退已扣款",
+      "脱敏账单"
+    ]
+  },
+  {
+    "query_id": "EN-004",
+    "question": "How do I activate the free Karfun membership that came with my machine?",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include_in_snippet": [
+      "从未注册 KaraFun 的全新邮箱",
+      "从未兑换该权益的设备 SN",
+      "https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view"
+    ],
+    "expected_public_urls": [
+      "https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view"
+    ]
+  },
+  {
+    "query_id": "EN-005",
+    "question": "YouTube keeps buffering and lagging halfway through every song.",
+    "expected_card_id": "troubleshooting-wifi-youtube-mic-field-fixes",
+    "must_include_in_snippet": [
+      "优先更新至机内最新版 YouTube App"
+    ]
+  },
+  {
+    "query_id": "EN-006",
+    "question": "Why does my YouTube playlist only show the first 15 songs?",
+    "expected_card_id": "apps-streaming-and-ota-communication",
+    "must_include_in_snippet": [
+      "前 15 首",
+      "YouTube Web",
+      "拆成短歌单"
+    ]
+  },
+  {
+    "query_id": "EN-007",
+    "question": "On my X1 running 1.4.37, KaraFun crashes back to the home screen every time I open it.",
+    "expected_card_id": "apps-known-software-regressions-hotlist",
+    "must_include_in_snippet": [
+      "1.4.37",
+      "软件兼容异常"
+    ],
+    "model_context": "Break X1"
+  },
+  {
+    "query_id": "EN-008",
+    "question": "My X2 started getting HDMI screen flicker during playback after the 0.4.69 update.",
+    "expected_card_id": "apps-known-software-regressions-hotlist",
+    "must_include_in_snippet": [
+      "0.4.69",
+      "不支持固件降级回退"
+    ],
+    "model_context": "Break X2"
+  },
+  {
+    "query_id": "EN-009",
+    "question": "I get video over HDMI but no sound on my TV. What should I check?",
+    "expected_card_id": "troubleshooting-microphone-and-audio",
+    "must_include_in_snippet": [
+      "HDMI OUT",
+      "TV HDMI IN",
+      "静音及音量"
+    ]
+  },
+  {
+    "query_id": "EN-010",
+    "question": "How do I connect my phone via Bluetooth to play music?",
+    "expected_card_id": "troubleshooting-guided-help-step-by-step-flows",
+    "must_include_in_snippet": [
+      "手机蓝牙音频",
+      "配对兼容手机"
+    ]
+  },
+  {
+    "query_id": "EN-011",
+    "question": "One wireless mic has no sound but the other one works fine.",
+    "expected_card_id": "troubleshooting-microphone-and-audio",
+    "must_include_in_snippet": [
+      "互换一次槽位",
+      "故障跟麦走"
+    ]
+  },
+  {
+    "query_id": "EN-012",
+    "question": "My Break X1 won’t turn on and there’s no power light.",
+    "expected_card_id": "troubleshooting-power-and-charging",
+    "must_include_in_snippet": [
+      "无灯先核原配适配器输出",
+      "充电口"
+    ],
+    "model_context": "Break X1"
+  },
+  {
+    "query_id": "EN-013",
+    "question": "I ordered from your official store. Who pays the return shipping fee within 30 days if I change my mind?",
+    "expected_card_id": "policies-official-store-30day-return-and-shipping",
+    "must_include_in_snippet": [
+      "30 个自然日",
+      "Ikarao 承担退运费",
+      "FedEx 预付退货面单"
+    ]
+  },
+  {
+    "query_id": "EN-014",
+    "question": "My Amazon order arrived faulty. I’d like a refund, not a replacement.",
+    "expected_card_id": "policies-and-orders-returns-exchanges-and-refunds",
+    "must_include_in_snippet": [
+      "严禁默认引导其回 Amazon",
+      "坚持纯退款",
+      "AI-Escalation"
+    ]
+  },
+  {
+    "query_id": "EN-015",
+    "question": "My screen cracked and I’m out of warranty. Can I pay for a repair?",
+    "expected_card_id": "policies-and-orders-warranty-and-channel-backstop",
+    "must_include_in_snippet": [
+      "均不提供付费寄修",
+      "停止充电"
+    ]
+  },
+  {
+    "query_id": "EN-016",
+    "question": "I sent an AIKA user feedback notification from my device but no one replied.",
+    "expected_card_id": "evidence-aika-device-feedback-triage",
+    "must_include_in_snippet": [
+      "真实邮箱、机型、SN 与问题描述"
+    ]
+  },
+  {
+    "query_id": "EN-017",
+    "question": "Where can I buy a replacement wireless microphone for my Break X1?",
+    "expected_card_id": "products-micbox-pro-and-spare-parts",
+    "must_include_in_snippet": [
+      "补配原装无线麦",
+      "SN 第 5 位"
+    ],
+    "model_context": "Break X1"
+  },
+  {
+    "query_id": "EN-018",
+    "question": "Can I play MP4 video from USB? Which formats and drive sizes are supported?",
+    "expected_card_id": "products-media-formats-and-io-capabilities",
+    "must_include_in_snippet": [
+      "TF（MicroSD）256 GB",
+      "USB 1 TB"
+    ]
+  },
+  {
+    "query_id": "EN-019",
+    "question": "How can I show the lyrics on my TV or projector?",
+    "expected_card_id": "troubleshooting-home-theater-and-buying-setup",
+    "must_include_in_snippet": [
+      "主机 HDMI OUT 接电视或投影 HDMI IN"
+    ]
+  },
+  {
+    "query_id": "EN-020",
+    "question": "The update says firmware acquisition failed, error 904. What can I do?",
+    "expected_card_id": "troubleshooting-system-firmware-and-network",
+    "must_include_in_snippet": [
+      "Error 904",
+      "停留在更新页",
+      "10 分钟"
+    ]
+  },
+  {
+    "query_id": "EN-021",
+    "question": "How long does the battery last on my Break X2 with the screen on and off?",
+    "expected_card_id": "products-break-x2",
+    "must_include_in_snippet": [
+      "亮屏续航：≥ 6 小时",
+      "息屏续航：≥ 11 小时"
+    ],
+    "model_context": "Break X2 WBT100"
+  },
+  {
+    "query_id": "EN-022",
+    "question": "Why do I only get a 30-second preview of each song on KaraFun?",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include_in_snippet": [
+      "30 秒试听",
+      "比对当前登录邮箱"
+    ]
+  },
+  {
+    "query_id": "NEG-001",
+    "question": "I want a free return label",
+    "forbidden_top1": "apps-and-services-karafun-6month-membership"
+  },
+  {
+    "query_id": "NEG-002",
+    "question": "How do I register my device?",
+    "forbidden_top1": "apps-and-services-karafun-6month-membership"
+  },
+  {
+    "query_id": "NEG-003",
+    "question": "I need a login for YouTube",
+    "forbidden_top1": "apps-and-services-karafun-6month-membership"
+  },
+  {
+    "query_id": "NEG-004",
+    "question": "Can I sign up for a warranty?",
+    "forbidden_top1": "apps-and-services-karafun-6month-membership"
+  },
+  {
+    "query_id": "NEG-005",
+    "question": "My mic is dead.",
+    "forbidden_top1": "apps-and-services-karafun-6month-membership"
+  },
+  {
+    "query_id": "KB-039",
+    "question": "KaraFun 六个月免费会员首次激活需要提供什么信息？",
+    "model_context": "ALL",
+    "expected_card_id": "apps-and-services-karafun-6month-membership",
+    "must_include_in_snippet": [
+      "从未注册 KaraFun 的全新邮箱",
+      "从未兑换该权益的设备 SN",
+      "https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view"
+    ],
+    "expected_public_urls": [
+      "https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view"
+    ]
+  }
+]

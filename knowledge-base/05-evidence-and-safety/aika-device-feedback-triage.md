@@ -2,6 +2,7 @@
 id: "evidence-aika-device-feedback-triage"
 title: "AIKA 设备端用户反馈通知｜防漏回提取与高优分诊规范"
 domain: "05-evidence-and-safety"
+aliases_en: ["aika user feedback notification", "aika device feedback"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]

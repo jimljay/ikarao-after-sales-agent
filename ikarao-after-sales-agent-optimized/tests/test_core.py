@@ -170,7 +170,7 @@ class TestAgentGuardrailsAndKnowledge(unittest.TestCase):
             rules_dir=PROJECT_ROOT / "rules",
             skills_dir=PROJECT_ROOT / "skills",
         )
-        kb = client.search_after_sales_kb("6-month activation")
+        kb = client.search_after_sales_kb("6-month activation", include_internal_paths=True)
         self.assertEqual(kb["status"], "found")
         self.assertTrue(any("app-6month-activation" in m["source"] for m in kb["matches"]))
 

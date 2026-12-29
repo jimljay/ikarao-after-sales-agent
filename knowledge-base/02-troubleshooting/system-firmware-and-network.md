@@ -2,6 +2,7 @@
 id: "troubleshooting-system-firmware-and-network"
 title: "系统更新、联网与本地播放"
 domain: "02-troubleshooting"
+aliases_en: ["firmware acquisition failed 904", "ota update failed", "hidden wifi network"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]

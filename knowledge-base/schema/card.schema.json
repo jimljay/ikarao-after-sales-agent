@@ -35,6 +35,18 @@
         "06-templates-and-tone"
       ]
     },
+    "aliases_en": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1, "pattern": "\\S"}
+    },
+    "negative_triggers": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1, "pattern": "\\S"}
+    },
     "models": {
       "type": "array",
       "minItems": 1,

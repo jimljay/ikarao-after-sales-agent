@@ -2,6 +2,7 @@
 id: "products-micbox-pro-and-spare-parts"
 title: "MICBOX PRO｜配对、UV 消毒盒与官方备件"
 domain: "01-products"
+aliases_en: ["buy replacement wireless microphone", "spare mic compatibility", "buy replacement mic"]
 models: ["MICBOX PRO", "Accessory", "Break X1"]
 hardware_rev: "ALL"
 channels: ["ALL"]

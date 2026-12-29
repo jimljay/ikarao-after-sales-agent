@@ -2,6 +2,7 @@
 id: "troubleshooting-wifi-youtube-mic-field-fixes"
 title: "现场排障｜家庭网络、YouTube、麦槽与触屏分流"
 domain: "02-troubleshooting"
+aliases_en: ["youtube buffering lagging", "wifi disconnects", "mic not charging in dock", "youtube won't load"]
 models: ["Break X1", "Break X2", "Shell S1", "Shell S2", "Shell S3"]
 hardware_rev: "ALL"
 channels: ["ALL"]

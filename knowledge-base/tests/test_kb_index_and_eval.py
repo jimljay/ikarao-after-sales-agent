@@ -3,12 +3,14 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_kb_index
 import eval_kb_retrieval
 import query_kb
+import validate_kb
 
 REVIEW_IDS = {
     "evidence-social-media-dm-triage-and-handoff",
@@ -118,3 +120,215 @@ class IndexAndRetrievalTests(unittest.TestCase):
         self.assertEqual(report["leakage"], 0, report["leaks"])
         self.assertGreaterEqual(report["top3_rate"], 0.95, report["misses"])
         self.assertEqual(report["top3_hits"], 51, report["misses"])
+
+
+class BilingualRetrievalTests(unittest.TestCase):
+    KARAFUN = "apps-and-services-karafun-6month-membership"
+    TUTORIAL = "https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.index = query_kb.load_index()
+        cls.cases = json.loads(eval_kb_retrieval.BILINGUAL_QUERIES.read_text(encoding="utf-8"))
+        cls.golden = {q["query_id"]: q for q in json.loads(
+            eval_kb_retrieval.DEFAULT_QUERIES.read_text(encoding="utf-8-sig"))}
+
+    def test_template_cap_backfills_in_score_order(self):
+        query = "english template reply SN order firmware microphone"
+        domain = "06-templates-and-tone"
+        templates = query_kb.search_kb(query, self.index, domain=domain)
+        self.assertGreater(len(templates), 1)
+        self.assertTrue(all(r["domain"] == domain for r in templates))
+        # Reconstruct the uncapped fact ranking from individual domains.
+        facts = [r for d in build_kb_index.DOMAINS if d != domain
+                 for r in query_kb.search_kb(query, self.index, domain=d)]
+        expected = sorted(facts + templates[:1], key=lambda r: (-r["score"], r["id"]))
+        for k in (1, 3, 5):
+            hits = query_kb.search_kb(query, self.index, top_k=k)
+            self.assertEqual(len(hits), k)
+            self.assertEqual(sum(r["domain"] == domain for r in hits), 1)
+            self.assertEqual(hits, expected[:k])
+        for key in ("KB-017", "KB-018"):
+            case = self.golden[key]
+            hits = query_kb.search_kb(case["question"], self.index,
+                                      model=case["model_context"], top_k=3)
+            self.assertIn(case["expected_card_id"], [r["id"] for r in hits])
+
+    def test_model_revision_filter(self):
+        query = "How long does the battery last on my Break X2 with the screen on and off?"
+        canonical = query_kb.search_kb(query, self.index, model="Break X2")
+        self.assertEqual(canonical[0]["id"], "products-break-x2")
+        for revision in ("Break X2 WBT100", "Break X2 WBT1030b", "BKX2d", "X2 D"):
+            with self.subTest(model=revision):
+                self.assertEqual(query_kb.model_name(revision), "break x2")
+                self.assertEqual(query_kb.search_kb(query, self.index, model=revision), canonical)
+        self.assertEqual(query_kb.model_name("Shell S1 Rev A"), "shell s1")
+        for other in ("Break X1 WBT100", "X20", "Shell S1 Rev A"):
+            hits = query_kb.search_kb(query, self.index, model=other, top_k=50)
+            self.assertNotIn("products-break-x2", {r["id"] for r in hits})
+
+    def test_language_boost_stopwords_and_negation(self):
+        for text in ("microphone", "I’m using my microphone", "café microphone"):
+            weights = query_kb.query_weights(query_kb.normalize(text))
+            self.assertEqual(weights["话筒"], 0.7)
+        self.assertEqual(query_kb.query_weights("我的 microphone")["话筒"], 0.28)
+        self.assertFalse(query_kb.query_weights("hi please just still trying very really thanks"))
+        for symptom, term in (("not charging", "不充"), ("won’t turn on", "开机"),
+                              ("no sound", "无声"), ("no light", "无灯"),
+                              ("doesn't work", "失效"), ("won't load", "加载")):
+            with self.subTest(symptom=symptom):
+                self.assertEqual(query_kb.query_weights(query_kb.normalize(symptom))[term], 1.0)
+
+    def test_optional_trigger_schema_and_index(self):
+        schema = json.loads((ROOT / "schema/card.schema.json").read_text(encoding="utf-8"))
+        for field in ("aliases_en", "negative_triggers"):
+            self.assertNotIn(field, schema["required"])
+            rule = schema["properties"][field]
+            self.assertTrue(validate_kb.valid(["one mic no sound"], rule))
+            for invalid in ("text", [], [" "], [42], ["same", "same"]):
+                self.assertFalse(validate_kb.valid(invalid, rule))
+        cards = self.index["cards"]
+        self.assertGreaterEqual(sum(bool(c.get("aliases_en")) for c in cards), 15)
+        card = next(c for c in cards if c["id"] == self.KARAFUN)
+        self.assertIn("karafun sign up stuck", card["aliases_en"])
+        self.assertIn("free return label", card["negative_triggers"])
+
+    def test_alias_only_match_is_bounded_and_blockable(self):
+        # No query words occur in the legacy fields of this card.
+        card = dict(self.index["cards"][0], aliases_en=["violet canoe"])
+        index = dict(self.index, cards=[card])
+        hit = query_kb.search_kb("violet canoe", index)[0]
+        self.assertGreater(hit["score"], query_kb.search_kb("canoe violet", index)[0]["score"])
+        card["aliases_en"].append("canoe violet")
+        self.assertEqual(query_kb.search_kb("violet canoe", index)[0]["score"], hit["score"])
+        self.assertEqual(query_kb.search_kb("violet", index), [])
+        card["negative_triggers"] = ["violet canoe"]
+        self.assertEqual(query_kb.search_kb("violet canoe", index), [])
+        del card["aliases_en"], card["negative_triggers"]
+        self.assertEqual(query_kb.search_kb("violet canoe", index), [])
+
+    def test_negative_trigger_excludes_even_a_strong_bm25_hit(self):
+        for question in ("KaraFun crashes", "KaraFun keeps crashing", "KARAFUN keeps crashing!"):
+            with self.subTest(question=question):
+                hits = query_kb.search_kb(question, self.index, top_k=50)
+                self.assertEqual(hits[0]["id"], "apps-known-software-regressions-hotlist")
+                self.assertNotIn(self.KARAFUN, [hit["id"] for hit in hits])
+        self.assertEqual(query_kb.search_kb("KaraFun membership", self.index)[0]["id"], self.KARAFUN)
+
+    def test_registration_selects_warranty_guidance_even_for_alias_only_hit(self):
+        for question in ("How do I register my device?", "warranty registration"):
+            with self.subTest(question=question):
+                hit = query_kb.search_kb(question, self.index)[0]
+                self.assertEqual(hit["id"], "policies-and-orders-warranty-and-channel-backstop")
+                self.assertTrue(hit["matched_heading"].startswith("06.1"))
+                self.assertIn("登记回执", hit["snippet"])
+                self.assertFalse(hit["snippet"].startswith("覆盖"))
+        card = {"title": "Test", "summary": "", "sections": [
+            {"heading": "", "content": "Intro"},
+            {"heading": "Scope", "content": "覆盖 case_sop.json 场景 06.1、06.2。"},
+            {"heading": "Guidance", "content": "Check registration."}]}
+        self.assertEqual(query_kb.best_excerpt(card, {})[0], "Guidance")
+
+    def test_section_public_urls_and_scoring_text(self):
+        support = "https://www.ikarao.com/pages/support"
+        content = (f"[Guide]({self.TUTORIAL})\n\n[Details](../internal-only.md#notes) "
+                   f"[Policy](../schema/rules.json) {support} {self.TUTORIAL}\n"
+                   "https://www.track123.com/track?trackNos=<TRACKING_NO> "
+                   "https://www.swiship.com/track?id=%3CTRACKING_NO%3E "
+                   "http://www.ikarao.com/unsafe https://www.ikarao.com.fake.test/page "
+                   "https://www.ikarao.com@fake.test/page https://localhost/private "
+                   "https://www.ikarao.com/internal.md ../more.md")
+        card = {"title": "Test", "summary": "", "sections": [
+            {"heading": "Other", "content": "https://www.ikarao.com/pages/support-faqs"},
+            {"heading": "Help", "content": content}]}
+        heading, snippet, urls = query_kb.best_excerpt(card, {"guide": 1})
+        self.assertEqual(heading, "Help")
+        self.assertEqual(urls, [self.TUTORIAL, support])
+        self.assertIn("\n\nDetails Policy", snippet)
+        self.assertIn(self.TUTORIAL, snippet)
+        self.assertNotRegex(snippet, r"(?i)\.md|\.json|tracking_no|fake\.test|localhost|http://")
+        self.assertEqual(query_kb.plain(content), "Guide Details Policy")
+        _, short, all_urls = query_kb.best_excerpt(card, {"guide": 1}, max_chars=24)
+        self.assertLessEqual(len(short), 24)
+        self.assertNotIn("https:", short)
+        self.assertEqual(all_urls, urls)
+
+    def test_all_ready_sections_have_clean_display_fields(self):
+        for card in self.index["cards"]:
+            for section in card["sections"]:
+                snippet, urls = query_kb.display_section(section["content"])
+                self.assertNotRegex(snippet, r"(?i)\.md\b", card["id"])
+                self.assertEqual(len(urls), len(set(urls)))
+                for url in urls:
+                    self.assertTrue(url.startswith("https://"))
+                    self.assertNotRegex(url, r"(?i)\.md\b|[<>]|TRACKING_NO")
+                    self.assertIn(url, snippet)
+
+    def test_kb039_and_signup_have_distinct_guidance(self):
+        case = self.golden["KB-039"]
+        hit = query_kb.search_kb(case["question"], self.index, model=case["model_context"])[0]
+        self.assertEqual(hit["id"], self.KARAFUN)
+        self.assertTrue(hit["matched_heading"].startswith("01.1"))
+        for fact in ("从未注册 KaraFun 的全新邮箱", "从未兑换该权益的设备 SN",
+                     "注册密码避免使用星号 *", self.TUTORIAL):
+            self.assertIn(fact, hit["snippet"])
+        self.assertEqual(hit["public_urls"], [self.TUTORIAL])
+        stuck = query_kb.search_kb("KaraFun Sign Up stuck", self.index)[0]
+        self.assertEqual(stuck["id"], self.KARAFUN)
+        self.assertTrue(stuck["matched_heading"].startswith("01.2"))
+        self.assertIn("去掉 * 后重试注册", stuck["snippet"])
+        self.assertIn("严禁索要客户密码或验证码", stuck["snippet"])
+        self.assertEqual(stuck["public_urls"], [])
+
+    def test_negative_traps(self):
+        traps = [q for q in self.cases if "forbidden_top1" in q]
+        self.assertGreaterEqual(len(traps), 5)
+        for case in traps:
+            with self.subTest(query=case["question"]):
+                self.assertEqual(case["forbidden_top1"], self.KARAFUN)
+                hits = query_kb.search_kb(case["question"], self.index, top_k=1)
+                self.assertTrue(hits)
+                self.assertNotEqual(hits[0]["id"], self.KARAFUN)
+
+    def test_bilingual_suite(self):
+        self.assertEqual(len({q["query_id"] for q in self.cases}), len(self.cases))
+        english = [q for q in self.cases if q["query_id"].startswith("EN-")]
+        self.assertGreaterEqual(len(english), 22)
+        kb039 = next(q for q in self.cases if q["query_id"] == "KB-039")
+        self.assertEqual(kb039["question"], self.golden["KB-039"]["question"])
+        self.assertIn(self.TUTORIAL, kb039["expected_public_urls"])
+        report = eval_kb_retrieval.evaluate(self.cases, self.index)
+        self.assertEqual(report["total"], len(english) + 1)
+        self.assertEqual(report["top3_hits"], report["total"], report["misses"])
+        self.assertEqual(report["fact_hits"], report["total"], report["fact_misses"])
+        self.assertGreaterEqual(report["negative_total"], 5)
+        self.assertEqual(report["negative_hits"], report["negative_total"], report["negative_misses"])
+        self.assertEqual(report["leakage"], 0, report["leaks"])
+
+    def test_eval_rejects_missing_facts_wrong_card_and_lower_rank_leaks(self):
+        case = {"query_id": "probe", "question": "test", "expected_card_id": "expected",
+                "must_include_in_snippet": ["required"], "expected_public_urls": [self.TUTORIAL]}
+        hit = dict(id="expected", status="ready", snippet="required", public_urls=[self.TUTORIAL])
+        other = dict(hit, id="other")
+        for results in ([other, dict(hit, snippet="")], [other, dict(hit, public_urls=[])],
+                        [other, dict(other, id="second"), dict(other, id="third"), hit]):
+            with patch.object(query_kb, "search_kb", return_value=results):
+                report = eval_kb_retrieval.evaluate([case], self.index)
+                self.assertEqual(report["fact_total"], 1)
+                self.assertEqual(report["fact_hits"], 0)
+        for bad in (dict(other, snippet="../notes.MD#start"),
+                    dict(other, public_urls=["https://www.ikarao.com/notes%2Emd"]),
+                    dict(other, public_urls=["https://localhost/file"])):
+            with patch.object(query_kb, "search_kb", return_value=[hit, other, other, bad]):
+                report = eval_kb_retrieval.evaluate([case], self.index)
+                self.assertEqual(report["leakage"], 1)
+                self.assertEqual(report["fact_hits"], 1)
+
+    def test_eval_rejects_empty_or_forbidden_top1(self):
+        case = {"query_id": "trap", "question": "test", "forbidden_top1": self.KARAFUN}
+        for results in ([], [dict(id=self.KARAFUN, status="ready", snippet="", public_urls=[])]):
+            with patch.object(query_kb, "search_kb", return_value=results):
+                report = eval_kb_retrieval.evaluate([case], self.index)
+                self.assertEqual(report["negative_hits"], 0)
+                self.assertEqual(report["negative_total"], 1)
+                self.assertEqual(report["total"], 0)

@@ -4,6 +4,7 @@ All inputs are synthetic. No account, production messages, model or order lookup
 Run from the app root with python -m unittest discover -s tests -p test_case_sop_review.py -v
 """
 import unittest
+from pathlib import Path
 
 from app.case_sop import select_sop
 
@@ -81,6 +82,38 @@ class CaseSopReview(unittest.TestCase):
                 self.assertFalse(any(x.startswith("01.") for x in r["ids"]))
                 self.assertRegex(r["guidance"], r"入口|更新选项|update (?:option|path)")
                 self.assertRegex(r["guidance"], r"技术|核实|核对|verify|technical")
+
+    def test_first_redemption_and_stuck_signup_have_distinct_next_steps(self):
+        first = self.route("How do I claim my free six months of KaraFun membership?")
+        self.assertEqual(first["ids"], ["01.1"])
+        for term in ("从未注册过 KaraFun", "SN 从未兑换", "官方激活教程链接", "星号 *", "不承诺",
+                     "仍只见付费", "只补缺失", "注册邮箱", "机型", "购买平台", "订单号", "购买日期", "转人工"):
+            self.assertIn(term, first["guidance"])
+        stuck = self.route("I cannot sign up for KaraFun.")
+        self.assertEqual(stuck["ids"], ["01.2"])
+        self.assertIn("星号 *", stuck["guidance"])
+        self.assertIn("不索要密码或验证码", stuck["guidance"])
+
+    def test_runtime_activation_skill_matches_signup_and_paid_handoff(self):
+        from app.agent_runner import load_rules_and_skills
+
+        root = Path(__file__).resolve().parents[1]
+        prompt = load_rules_and_skills(root / "rules", root / "skills")
+        first, rest = prompt.split("### Branch A: Initial Activation Inquiry", 1)[1].split("### Branch B:", 1)
+        existing, rest = rest.split("### Branch C:", 1)
+        missing = rest.split("#### C1.", 1)[1].split("#### C2.", 1)[0]
+        for branch in (first, existing, missing):
+            self.assertIn("K_SIGNUP", branch)
+            self.assertIn("asterisk", branch)
+            self.assertIn("`*`", branch)
+        for term in ("never registered", "unredeemed", "Never promise entitlement",
+                     "Never request a password or verification code", "https://drive.google.com/"):
+            self.assertIn(term, first)
+        self.assertIn("Ask only for missing fields", missing)
+        for field in ("Registration Email", "Device Model", "SN", "Purchase Platform", "Order Number", "Purchase Date"):
+            self.assertIn(field, missing)
+        self.assertIn("without an asterisk (*)", prompt.split("### Template 1: Standard First-Touch", 1)[1])
+        self.assertIn("Include only missing fields", prompt.split("### Template 2: Requesting Verification", 1)[1])
 
     def test_registration_only_does_not_start_a_repair(self):
         for body, title in (("Everything works. Where can I register it?", "Warranty registration"),

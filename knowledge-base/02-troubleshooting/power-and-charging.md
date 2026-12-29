@@ -2,6 +2,7 @@
 id: "troubleshooting-power-and-charging"
 title: "主机不开机、充电异常与续航"
 domain: "02-troubleshooting"
+aliases_en: ["won't turn on", "dead speaker", "no power light", "not charging", "shuts off unplugged", "no charging light"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]

@@ -2,6 +2,7 @@
 id: "policies-and-orders-warranty-and-channel-backstop"
 title: "有限保修、渠道兜底与配件维修"
 domain: "04-policies-and-orders"
+aliases_en: ["out of warranty paid repair", "cracked screen repair", "repurchase discount", "shared warehouse out of stock", "register my device", "warranty registration"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]

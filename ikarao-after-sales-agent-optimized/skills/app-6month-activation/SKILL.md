@@ -30,28 +30,31 @@ To claim the complimentary **6-month KaraFun VIP / Premium membership**, BOTH co
 ### Branch A: Initial Activation Inquiry ("How do I activate?" / asks us to activate)
 - **Label**: `AI-Draft-Ready`
 - **Action**:
-  - Share the two mandatory requirements above + the official KaraFun Activation Video Tutorial link (`https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view`).
-  - Invite them to reply if they still cannot complete activation after following the video.
+  - On first contact, explain both requirements (an email never registered with KaraFun and an unredeemed device SN). Eligibility depends on region, seller, promotion and device. Never promise entitlement. If the offer applies and both conditions are met, guide the customer through the official KaraFun Activation Video Tutorial (`https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view`).
+  - **K_SIGNUP** (01.1 and 01.2) — Avoid the asterisk (`*`) in the registration password. If Sign Up stalls, remove any asterisk and retry. Never request a password or verification code. The customer does not need to enter the SN manually. After registration, follow the activation screen and check full-song playback.
+  - If a new account still shows only paid options after these steps, follow Branch C.
   - Match the customer's language (English by default; French/German/etc. if they wrote in that language).
 
 ### Branch B: Customer Already Has an Existing KaraFun Account (Asks for Exception)
 - **Label**: `AI-Draft-Ready`
 - **Action**:
   - Politely explain that the complimentary 6-month offer is reserved for **new KaraFun accounts** and cannot be applied to an existing KaraFun account.
-  - Advise registering with an email address that has never been used with KaraFun before (as long as the device SN has not previously redeemed the offer), reassure them no special firmware update is needed, and include the video tutorial link.
+  - Only for an initial redemption with an unredeemed SN, explain how to use an email never registered with KaraFun. Include the verified tutorial and the K_SIGNUP reminder to avoid an asterisk (`*`) in the password. No special firmware update is needed. Never promise an exception or ask for credentials.
 
 ### Branch C: Followed Tutorial With a New Email, Still Only Sees Paid Subscription / No Free Option
 First check what details are already present in the email thread, readable attachments and human-verified notes.
 If self-service activation still fails after the eligibility steps, use the official KaraFun verification handoff below. Ask only for missing verification details, then prepare the case for a human agent to contact KaraFun Support directly.
 
 #### C1. Missing Required Verification Details
-To submit a **Membership Redemption Verification** request to the official KaraFun team, we need:
+If sign-up itself is still blocked, use K_SIGNUP first (remove the asterisk `*` and retry privately). Never ask for passwords or verification codes. Once registration succeeds, do not ask the customer to register again or pay to test the offer.
+
+For **Membership Redemption Verification**, reuse the thread, readable attachments and verified notes. Ask only for missing fields among these six:
 1. **KaraFun Registration Email** (the new email address used)
 2. **Device Model & Clear SN** (text or photo of **Settings → About**)
 3. **Purchase Platform** (Amazon, official website, or another retailer), **Order Number**, and **Purchase Date**
 
 - **Label**: `AI-Need-Order-ID` (if Order Number/Platform is required and missing from available evidence) or `AI-Draft-Ready` (if only SN / Registration Email is missing).
-- **Action**: Ask politely ONLY for the items still missing from the list above, explaining that we will forward them to the official KaraFun team to verify eligibility and help activate the 6-month membership.
+- **Action** — Request only the missing details. Explain that a specialist can ask KaraFun to verify eligibility once the information is complete. Do not claim a handoff or activation has occurred.
 
 #### C2. All Verification Details Collected (Ready for KaraFun Team Verification)
 - **Label**: `AI-Escalation`
@@ -78,37 +81,23 @@ Dear friend,
 
 Thank you for contacting the Ikarao support team.
 
-To claim your 6-month KaraFun VIP membership, please note the following two requirements:
+The six-month KaraFun offer has two requirements:
 
 1. You will need an email address that has never been registered with KaraFun before.
 2. Your device serial number (SN, found in Settings > About) must not have previously redeemed this offer.
 
-Once you have both ready, please follow our step-by-step video tutorial to activate your membership:
+If the offer applies to your purchase and you meet both requirements, follow this video on your device. Choose a password without an asterisk (*) when signing up. You do not need to enter the SN manually.
 https://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view
 
-If you still cannot complete the activation after trying, please feel free to contact us again.
-
-Thank you for your understanding and patience.
-
-Quick Start Guide: https://drive.google.com/file/d/1qLfyVQU84D_vlVWdm2HUSqCyXhVEm09V/view?usp=drive_link
-Contact Us: +1 302 367 7033
+After you register, follow the activation screen and try playing a full song. If you still see only paid options, please reply and let us know.
 ```
 
 ### Template 2: Requesting Verification Details for KaraFun Escalation (Branch C1)
 ```text
-Hi [Customer Name],
+Thank you for trying the steps. I'm sorry you still see only paid options. A support specialist can ask KaraFun to verify eligibility.
 
-Thank you for getting back to us. We're sorry to hear that you're still unable to activate your complimentary 6-month KaraFun Premium membership.
+Could you send the following missing details?
+[Include only missing fields: registration email, device model, SN from Settings > About, purchase platform, order number, purchase date.]
 
-We'd be happy to investigate this further and contact the official KaraFun team to verify your membership eligibility. To help us check the activation details, could you please provide the following information (if not already shared)?
-
-1. Registration Email: The new email address you used to register your KaraFun account.
-2. Device Serial Number (SN): A clear photo or text of your SN (found under Settings > About).
-3. Purchase Platform: Where did you purchase your Ikarao machine (Amazon, our official website, or another retailer)?
-4. Order Number & Purchase Date: Your original purchase order number and date of purchase.
-
-Once we receive these details, we'll forward your case to KaraFun for further verification and do our best to help you activate your complimentary membership.
-
-Thank you for your patience and cooperation!
-
+Please keep your password and verification codes private.
 ```

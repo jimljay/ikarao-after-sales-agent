@@ -5,6 +5,7 @@ domain: "02-troubleshooting"
 gate_tier: "yellow"
 status: "ready"
 approved_by: "human"
+aliases_en: ["connect phone bluetooth", "bluetooth audio pairing", "first time setup", "pair phone bluetooth"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]

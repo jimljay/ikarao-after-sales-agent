@@ -55,8 +55,9 @@ def valid(v, rule):
     if "enum" in rule:
         return v in rule["enum"]
     if rule["type"] == "array":
-        return isinstance(v, list) and len(v) >= rule["minItems"] and all(
-            valid(item, rule["items"]) for item in v)
+        return (isinstance(v, list) and len(v) >= rule["minItems"]
+                and all(valid(item, rule["items"]) for item in v)
+                and (not rule.get("uniqueItems") or len(set(v)) == len(v)))
     return isinstance(v, str) and bool(re.search(rule["pattern"], v))
 
 

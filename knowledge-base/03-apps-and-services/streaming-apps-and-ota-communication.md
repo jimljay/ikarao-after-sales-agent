@@ -5,6 +5,7 @@ domain: "03-apps-and-services"
 gate_tier: "yellow"
 status: "ready"
 approved_by: "human"
+aliases_en: ["youtube 15 song playlist limit", "playlist only shows 15 songs", "youtube buffering", "youtube playlist limit", "youtube login"]
 models: ["Break X1", "Break X2", "Shell S1", "Shell S2", "Shell S3"]
 hardware_rev: "ALL"
 channels: ["ALL"]

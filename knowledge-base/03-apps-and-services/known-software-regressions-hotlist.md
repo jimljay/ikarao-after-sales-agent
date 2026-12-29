@@ -2,6 +2,7 @@
 id: "apps-known-software-regressions-hotlist"
 title: "已知软件与固件回归热表｜闪退、HDMI 断流与预装镜像异常（动态维护）"
 domain: "03-apps-and-services"
+aliases_en: ["karafun crashes to home screen", "karafun crashes", "karafun keeps crashing", "hdmi blackout during playback", "hdmi screen flicker", "app install login error"]
 models: ["Break X1", "Break X2", "Shell S1"]
 hardware_rev: "ALL"
 channels: ["ALL"]
