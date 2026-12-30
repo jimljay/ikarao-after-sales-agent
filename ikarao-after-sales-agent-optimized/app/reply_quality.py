@@ -23,9 +23,25 @@ def detect_language(text: str) -> str:
 
 
 def batch_reply_choice(state):
-    """Preserve the mailbox's saved batch choice, including legacy English."""
+    """Read the saved mailbox language without changing its legacy meaning."""
     choice = state.get('reply_language')
     return choice if choice in LANGUAGES else 'auto'
+
+
+def batch_reply_options(state):
+    """Treat unmarked legacy English as an automatic reply default only."""
+    explicit = state.get('reply_language_explicit') is True
+    choice = batch_reply_choice(state)
+    options = {'reply_language': 'auto' if choice == 'en' and not explicit else choice}
+    if explicit:
+        options['reply_language_explicit'] = True
+    return options
+
+
+def background_reply_request(state, turns):
+    from app.reply_language import customer_reply_preference
+    choice = batch_reply_options(state)['reply_language']
+    return 'auto' if choice != 'auto' and customer_reply_preference(turns) else choice
 
 
 def target_language(turns, explicit='auto'):

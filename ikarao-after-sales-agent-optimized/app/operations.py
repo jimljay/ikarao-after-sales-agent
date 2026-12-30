@@ -141,6 +141,7 @@ class OperationsStore:
             value.setdefault('reply_language','auto')
             if reply_language is not None:
                 value['reply_language']=reply_language
+                value['reply_language_explicit']=True
         if starting:
             # Resume starts a new window; paused backlog is never imported.
             value.update(received_after_ms=int(now * 1000), generation=uuid.uuid4().hex,
@@ -165,7 +166,7 @@ class OperationsStore:
             return old, True
         return self._atomic("auto-scan:" + mailbox, update)
 
-    def initialize_workbench_auto(self, mailbox: str, reply_language: str = "auto") -> dict:
+    def initialize_workbench_auto(self, mailbox: str, reply_language: str | None = None) -> dict:
         """Explicit workbench launch enables new-mail drafts once, never on GET.
 
         Preserve subsequent administrator pauses and the original cutoff on
@@ -178,7 +179,9 @@ class OperationsStore:
             now = time.time()
             value = {**old, 'kind': 'auto_scan', 'enabled': True,
                      'interval_seconds': 60, 'max_threads': 3,
-                     'workbench_initialized': True, 'reply_language': old.get('reply_language',reply_language), 'updated_at': now}
+                     'workbench_initialized': True, 'reply_language': old.get('reply_language',reply_language or 'auto'), 'updated_at': now}
+            if reply_language is not None and 'reply_language' not in old:
+                value['reply_language_explicit'] = True
             if not old.get('enabled'):
                 value.update(received_after_ms=int(now*1000), generation=uuid.uuid4().hex,
                              page_token='', last_job_id=None, next_run_at=now+60)

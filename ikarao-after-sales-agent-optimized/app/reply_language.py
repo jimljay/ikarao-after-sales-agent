@@ -130,13 +130,35 @@ _LANGUAGE_NAMES = {
     'dutch':'nl','nederlands':'nl','german':'de','deutsch':'de','french':'fr','français':'fr',
     'spanish':'es','español':'es','italian':'it','italiano':'it','portuguese':'pt','português':'pt',
     'russian':'ru','русски':'ru','английски':'en','немецки':'de','испански':'es','русском':'ru','俄语':'ru','俄文':'ru','английском':'en','немецком':'de','французском':'fr','испанском':'es','итальянском':'it','japanese':'ja','korean':'ko','日语':'ja','韩语':'ko','德语':'de','法语':'fr','西班牙语':'es','荷兰语':'nl',
+    'anglais':'en','allemand':'de','espagnol':'es','italien':'it','portugais':'pt','néerlandais':'nl','chinois':'zh','russe':'ru','japonais':'ja','coréen':'ko',
+    'englisch':'en','französisch':'fr','spanisch':'es','italienisch':'it','portugiesisch':'pt','niederländisch':'nl','russisch':'ru',
+    'inglés':'en','francés':'fr','alemán':'de','holandés':'nl','ruso':'ru','japonés':'ja','portugués':'pt',
+    'engels':'en','frans':'fr','duits':'de','spaans':'es','italiaans':'it','portugees':'pt',
+    'inglese':'en','francese':'fr','tedesco':'de','spagnolo':'es','olandese':'nl','russo':'ru',
+    'inglês':'en','francês':'fr','alemão':'de','espanhol':'es','holandês':'nl',
+    '葡萄牙语':'pt','意大利语':'it','汉语':'zh','英語':'en','日本語':'ja','フランス語':'fr','한국어':'ko','영어':'en',
 }
 _REQUEST_LANGUAGE = re.compile(
     r"(?i)(?:^|[.!?。！？，,\n]\s*|\b(?:please|kindly|could you|can you|would you)\s+)"
     r"(?:please\s+)?(?:reply|respond|answer|write(?: back)?|email)(?:\s+to)?(?:\s+me)?\s+in\s+"
     r"([a-zÀ-ž]+)\b|(?:^|[。！？,，\n]\s*)(?:请|麻烦)?(?:使?用|以)([一-鿿]{2,5})(?:回答|回复|回信|答复)")
+_LOCAL_REQUEST = re.compile(
+    r"(?i)\b(?:"
+    r"(?:répondez(?:-moi)?|(?:pourriez[- ]vous|pouvez[- ]vous|merci de|veuillez)\s+(?:me\s+répondre|répondre|m['’]écrire))\s+en"
+    r"|(?:resp[oó]ndame|responda|conteste|(?:podr[ií]a(?:n)?|puede(?:n)?)\s+(?:responder(?:me)?|contestar(?:me)?))\s+en"
+    r"|(?:antworten\s+sie(?:\s+mir)?|bitte\s+(?:mir\s+)?antworten)\s+(?:bitte\s+)?auf"
+    r"|(?:reageer|antwoord|(?:kunt u|wilt u)\s+(?:antwoorden|reageren))\s+(?:alstublieft\s+)?in(?:\s+het)?"
+    r"|(?:risponda|rispondetemi|(?:può|potrebbe|potete)\s+(?:rispondere|scrivermi))\s+in"
+    r"|(?:responda(?:-me)?|(?:pode|poderia)\s+responder(?:-me)?)\s+em"
+    r"|(?:ответьте|отвечайте|пишите|напишите)[, \t]+(?:мне\s+)?(?:пожалуйста[, \t]+)?(?:на|по-)"
+    r")[- \t]*([a-zà-žа-яё]+)\b"
+)
+_EAST_ASIAN_REQUEST = re.compile(
+    r"(日本語|英語|フランス語)で(?:ご)?(?:回答|返信)|"
+    r"(한국어|영어)로\s*(?:답변|회신)"
+)
 _RECEIPT_START = re.compile(
-    r'(?im)^[ \t]*(?:[-=]{3,}\s*(?:forwarded message|original message|原始邮件|转发邮件).*|'
+    r'(?im)^[ \t]*(?:[-=]{3,}\s*(?:forwarded message|original message|原始邮件|转发邮件).*|begin forwarded message:|'
     r'(?:on|于) [^\n]{1,250}(?:wrote|写道)[:：]|'
     r'(?:订单摘要|订单概览|查看您的订单|感谢您的购买|order summary|view your order|thank you for your purchase)[!！:：.。 ]*|'
     r'(?:from|发件人)[:：][^\n]+\n[ \t]*(?:sent|date|发送时间|日期)[:：].*)$')
@@ -152,7 +174,7 @@ def customer_samples(turns):
     identity = None
     for turn in reversed(turns or []):
         if (turn.get('is_support') or turn.get('role') in ('support','draft') or turn.get('is_draft')
-                or turn.get('profile_eligible') is False or turn.get('human_reply') is False):
+                or turn.get('profile_file') or turn.get('profile_eligible') is False or turn.get('human_reply') is False):
             continue
         raw = (turn.get('body') or '').replace('\r\n','\n')
         headers = {'from':turn.get('sender') or turn.get('from',''), 'subject':turn.get('subject','')}
@@ -170,28 +192,55 @@ def customer_samples(turns):
         yield value
 
 
+def language_request(text):
+    names = [match[1] or match[2] for match in _REQUEST_LANGUAGE.finditer(text)]
+    names.extend(_LOCAL_REQUEST.findall(text))
+    names.extend(match[1] or match[2] for match in _EAST_ASIAN_REQUEST.finditer(text))
+    codes = {_LANGUAGE_NAMES.get(name.casefold()) for name in names} - {None}
+    return next(iter(codes)) if len(codes) == 1 else ''
+
+
+def customer_reply_preference(turns):
+    sample = next(customer_samples(turns), '')
+    return language_request(_WITHOUT_QUOTED_LABELS.sub(' ', sample))
+
+
+# A file delivery can accompany an ongoing issue without switching its language.
+# Match only the acknowledgement itself, so separate questions still count.
+_MEDIA_NOTE = re.compile(
+    r"(?i)(?:here (?:is|are)|i(?:\s+(?:have\s+)?|['’]ve\s+)attached|(?:please )?(?:see|find))\s+"
+    r"(?:(?:the|my|a|an|some|two)\s+)?(?:photo|picture|image|video|screenshot|file)s?(?:\s+attached)?"
+    r"|(?:voici|ci-joint)\s+(?:(?:la|le|les|une|un)\s+)?(?:photo|image|vid[ée]o|fichier)s?"
+    r"|(?:hier is|hierbij)\s+(?:(?:de|het|een)\s+)?(?:foto|video|bestand)"
+    r"|(?:anbei|hier ist)\s+(?:(?:das|die|der|ein|eine)\s+)?(?:foto|bild|video|datei)"
+    r"|(?:adjunto|aquí (?:está|tiene))\s+(?:(?:el|la|una?)\s+)?(?:foto|imagen|video|archivo)"
+)
+_WITHOUT_QUOTED_LABELS = re.compile(r'["“«][^"”»\n]{1,100}["”»]')
+_NEUTRAL_ANSWERS = {'ok', 'okay', 'yes', 'no'}
+
+
 def customer_language(turns):
+    fallback = ''
     for index,sample in enumerate(customer_samples(turns)):
         # Ignore English product/UI labels embedded in a substantive request.
-        text = re.sub(r'["“«][^"”»\n]{1,100}["”»]', ' ', sample)
+        text = _WITHOUT_QUOTED_LABELS.sub(' ', sample)
         if index == 0:
-            requested = {_LANGUAGE_NAMES.get((m[1] or m[2]).casefold()) for m in _REQUEST_LANGUAGE.finditer(text)} - {None}
-            for match in re.finditer(r'(?i)\b(?:ответьте|отвечайте|пишите|напишите)\s+(?:мне\s+)?(?:пожалуйста[, ]+)?(?:на\s+|по-)([а-яё]+)', text):
-                code = _LANGUAGE_NAMES.get(match[1].casefold())
-                if code:
-                    requested.add(code)
-            if len(requested)==1:
-                return requested.pop()
+            if requested := language_request(text):
+                return requested
         # A greeting in another language is weaker evidence than the request.
         request = re.sub(r'(?i)^\s*(?:hi|hello|hallo|bonjour|hola|ciao|olá|beste|dear)(?: +(?:support|team|ikarao))*[ ,!:.\n]+', '', text)
         language = identify(request) or identify(text)
+        weak_text = prose(request).casefold().strip(' .!')
+        if weak_text in _NEUTRAL_ANSWERS or _MEDIA_NOTE.fullmatch(weak_text):
+            fallback = fallback or language
+            continue
         if language:
             return language
         # A short neutral update or an ambiguous greeting can inherit history.
         votes = {identify(part) for part in _SENTENCES.split(text) if len(part.split()) >= 3} - {''}
         if len(votes) == 1:
             return votes.pop()
-    return ''
+    return fallback
 
 
 def check_output(body, target):

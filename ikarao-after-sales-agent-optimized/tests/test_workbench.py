@@ -345,13 +345,21 @@ class TestReplyLanguageAndBatch(unittest.TestCase):
         from dataclasses import replace
         with patch.dict(os.environ,{},clear=True):settings=main.Settings.from_env()
         provider=MagicMock();provider.provider_name='fake'
-        provider.generate_with_tools=AsyncMock(return_value=LLMGenerationResult(json.dumps({'status_label':'AI-Draft-Ready','draft_reply':'Guten Tag, bitte senden Sie Ihre Bestellnummer.'}), 'fake','fake',[],[]))
+        draft = LLMGenerationResult(json.dumps({
+            'status_label':'AI-Draft-Ready',
+            'draft_reply':'Guten Tag, wir prüfen die drei Fragen zur Shell S1.',
+        }), 'fake','fake',[],[])
+        verdict = LLMGenerationResult('{"accepted": true, "reason": "Grounded."}', 'fake','fake',[],[])
+        provider.generate_with_tools=AsyncMock(side_effect=[draft, verdict])
         runner=AfterSalesAgentRunner(replace(settings,lingxing_mcp_url=''),provider=provider)
-        asyncio.run(runner.process_ticket({'turns':[{'role':'customer','body':self.GERMAN},{'role':'support','body':'Thanks.'}],'reply_language':'de'}))
-        args=provider.generate_with_tools.call_args.kwargs
+        result = asyncio.run(runner.process_ticket({'turns':[{'role':'customer','body':self.GERMAN},{'role':'support','body':'Thanks.'}],'reply_language':'de'}))
+        generation, review = provider.generate_with_tools.call_args_list
+        args = generation.kwargs
         self.assertIn('Operator chose 德语 (de)',args['user_prompt'])
         self.assertIn('answer each one',args['system_instruction'])
         self.assertIn(self.GERMAN,args['user_prompt'])
+        self.assertEqual(json.loads(review.kwargs['user_prompt'])['reply_language'], 'de')
+        self.assertEqual(result['reply_focus_review']['status'], 'accepted')
 
     def test_metadata_listing_batches_preserve_order_and_skip_deleted(self):
         client=MagicMock();client.label_map={'AI-Draft-Ready':'AI-Draft-Ready'}

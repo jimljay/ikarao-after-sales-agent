@@ -748,6 +748,9 @@ class TestDualTierRouting(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["draft_reply"], READY["draft_reply"])
 
     async def test_each_elevated_path_uses_escalation(self):
+        self.primary.generate_with_tools.return_value = LLMGenerationResult(
+            '{"accepted": true, "reason": "Covers the follow-up."}', "deepseek", "deepseek-chat", [], [],
+        )
         for turns, subject, level, priority, status, tag in (
             ([customer("I'm frustrated.")], "", "E2", "L2", "AI-Draft-Ready", None),
             ([customer("Hello")], "Official complaint", "E3", "L3", "AI-Escalation", "差评/拒付风险"),
@@ -776,7 +779,10 @@ class TestDualTierRouting(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertIn(f"Historical peak (context only, not current tone): {level}", prompt)
                 self.assertIn("pending human review", prompt)
-        self.primary.generate_with_tools.assert_not_awaited()
+                expected_review = "accepted" if turns[-1]["body"] == "Any update?" else "not_needed"
+                self.assertEqual(result["reply_focus_review"]["status"], expected_review)
+        self.primary.generate_with_tools.assert_awaited_once()
+        self.assertEqual(self.primary.generate_with_tools.call_args.kwargs["tools"], [])
 
     async def test_fallback_reports_primary_and_still_applies_guardrails(self):
         self.escalation.generate_with_tools.side_effect = RuntimeError("synthetic failure")

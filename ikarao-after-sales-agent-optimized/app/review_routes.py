@@ -352,14 +352,17 @@ async def draft_details(value: dict, requested_language='auto', explicit_preview
     elif language=='auto' and replacement is None and knowledge.get('requested_language') not in ('auto','',None):
         # A draft id can survive an external Gmail edit. Reuse an explicit choice
         # only for the exact committed text and parent; never for a later rewrite.
-        committed=next((e['data'] for e in (record or {}).get('events',[])
+        event=next((e for e in (record or {}).get('events',[])
                         if e.get('draft_id')==value['id'] and e.get('action') in ('generated','edited')), {})
+        committed=event.get('data',{})
         from app.mail_display import DEFAULT_SIGNOFF, without_footer
         def comparable(text, signature):
             return without_footer((text or '').replace('\r\n','\n').strip(), signature).strip()
         saved=comparable(committed.get('after') or committed.get('draft_reply'),DEFAULT_SIGNOFF)
         actual=comparable(value.get('body'),value.get('managed_signature',DEFAULT_SIGNOFF))
-        if (saved and committed.get('parent_message_id')==score_message(value)
+        unconfirmed_english=(event.get('action')=='generated' and knowledge['requested_language']=='en'
+                             and committed.get('reply_language_explicit') is not True)
+        if (not unconfirmed_english and saved and committed.get('parent_message_id')==score_message(value)
                 and (saved==actual or committed.get('after') and committed['after']==value.get('body'))):
             language=knowledge['requested_language']
     generation=knowledge.get('attachment_readings',reading)
@@ -942,10 +945,10 @@ async def workbench_automation():
     s = main.get_settings()
     state = await asyncio.to_thread(main.get_operations().auto_scan, s.support_email)
     job = await asyncio.to_thread(main.get_operations().get, 'job:'+state['last_job_id']) if state.get('last_job_id') else None
-    from app.reply_quality import batch_reply_choice
+    from app.reply_quality import batch_reply_options
     return {'health':await asyncio.to_thread(_workbench_health,s),
             'enabled': bool(state.get('enabled')), 'interval_seconds': state['interval_seconds'],
-            'max_threads': state['max_threads'], 'reply_language': batch_reply_choice(state),
+            'max_threads': state['max_threads'], 'reply_language': batch_reply_options(state)['reply_language'],
             'received_after_ms': state.get('received_after_ms'),
             'ready': bool(s.worker_enabled and s.llm_api_key and s.gmail_client_id and s.gmail_client_secret and s.gmail_refresh_token),
             'last_status': job.get('status') if job else None,
@@ -965,7 +968,8 @@ async def initialize_workbench_automation(payload: AutoDraftConsent, request: Re
     main.require_llm()
     if not main.get_settings().worker_enabled:
         raise HTTPException(503, detail='后台 Worker 未启用，无法自动起草。')
-    await asyncio.to_thread(main.get_operations().initialize_workbench_auto, main.get_settings().support_email, payload.reply_language)
+    language = payload.reply_language if 'reply_language' in payload.model_fields_set else None
+    await asyncio.to_thread(main.get_operations().initialize_workbench_auto, main.get_settings().support_email, language)
     return await workbench_automation()
 
 
@@ -1931,8 +1935,11 @@ async def _prepare_reply(thread_id: str, payload: PrepareSelected, *, manual_gen
         from app.inbound_drafts import active_job
         running=await asyncio.to_thread(active_job,main.get_operations(),main.get_settings().support_email.lower(),
                                         thread_id,turns[-1]['id'])
-        if running and (payload.reply_language=='auto' or payload.reply_language==running['payload']['reply_language']):
-            return await asyncio.to_thread(current_disposition) or {**preparing,'job_id':running['id']}
+        if running:
+            from app.reply_quality import background_reply_request, target_language
+            automatic_language = target_language(turns, background_reply_request(running['payload'], turns))
+            if payload.reply_language in ('auto', automatic_language):
+                return await asyncio.to_thread(current_disposition) or {**preparing,'job_id':running['id']}
     if from_storage:
         return {**preparing,'status':'paused','reason':'waiting_for_saved_draft'}
     lookup=draft_lookup(thread_id,parent,turns[-1]['id'],hint)

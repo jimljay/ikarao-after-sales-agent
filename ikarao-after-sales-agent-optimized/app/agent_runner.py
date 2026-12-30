@@ -589,8 +589,8 @@ class AfterSalesAgentRunner:
                           (not t.get('role') and not t.get('is_support'))]
         latest_customer_text = customer_turns[-1].get("body", "") if customer_turns else ""
         from app.reply_focus import context as focus_context,review as review_focus
-        focus=focus_context(turns)
         subject = thread_ctx.get("subject") or ""
+        focus = focus_context(turns, subject=subject, mailbox=self.settings.support_email)
 
         async def current_rating():
             if not thread_ctx.get('thread_id') or not customer_turns:

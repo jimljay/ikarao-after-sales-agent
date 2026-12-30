@@ -52,6 +52,7 @@ class Routing(unittest.TestCase):
     def test_short_update_never_uses_agent_or_different_buyer(self):
         turns=[customer(NL),dict(role='support', body=EN),customer('OK!')]
         self.assertEqual(target_language(turns),'nl')
+        self.assertEqual(target_language([*turns[:-1], customer('No.')]),'nl')
         self.assertEqual(target_language(turns+[customer('OK','other@example.test')]),'en')
         self.assertEqual(target_language(turns+[customer('Merci beaucoup !')]),'fr')
         self.assertEqual(target_language(turns+[customer('我的设备无法启动。')]),'zh')
@@ -62,6 +63,29 @@ class Routing(unittest.TestCase):
         self.assertEqual(target_language([customer('Hello, geen geluid.')]),'nl')
         self.assertEqual(target_language([customer('Hello, ich brauche Hilfe.')]),'de')
         self.assertTrue(mismatched_generated_language('Hello, '+REPLY,'nl'))
+
+    def test_media_note_can_inherit_same_customer_without_dropping_a_new_request(self):
+        latest = customer('Here is the screenshot.\nphoto.png\nOn Monday, Support wrote:\n'+EN)
+        history = [customer(NL), dict(role='support', body=EN)]
+        self.assertEqual(target_language([*history, latest]), 'nl')
+        self.assertEqual(target_language([*history, {**latest, 'sender':'other@example.test'}]), 'en')
+        latest['body'] = 'Here is the screenshot. Can you cancel my order and tell me which model to use?'
+        self.assertEqual(target_language([*history, latest]), 'en')
+
+    def test_localized_preferences_and_no_inheritance_from_quotes(self):
+        for text, expected in [
+            ('Le son se coupe. Pourriez-vous me répondre en anglais ?', 'en'),
+            ('Mi dispositivo no funciona. ¿Podría responderme en francés?', 'fr'),
+            ('Das Gerät funktioniert nicht. Antworten Sie bitte auf Französisch.', 'fr'),
+            ('Караоке не работает, ответьте, пожалуйста, на английском.', 'en'),
+            ('我的设备无法启动。请使用法语回复。', 'fr'),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(target_language([customer(text)]), expected)
+                self.assertEqual(target_language([customer(text)], 'de'), 'de')
+        for close in ('On Monday, Support wrote:', 'Begin forwarded message:'):
+            self.assertEqual(target_language([customer(NL+'\n'+close+'\nPlease reply in German.')]), 'nl')
+        self.assertEqual(target_language([customer('Bonjour. Je vais répondre en anglais si nécessaire. Merci !')]),'fr')
 
     def test_form_fields_and_quoted_errors(self):
         form=customer('Name: Test\nEmail: test@example.test\nDescription Of Problem: '+NL+
@@ -120,7 +144,8 @@ class Generation(unittest.TestCase):
             self.gmail.contexts[tid]={**test_api.context(tid),'turns':[customer(NL)],'latest_received_ms':20}
             self.runner.process_ticket.return_value={**test_api.good_result(),'draft_reply':text}
             with patch('app.main.automatic_scan_active',return_value=True):
-                response=asyncio.run(main.handle_thread(tid,auto_payload=dict(received_after_ms=1,reply_language=choice)))
+                response=asyncio.run(main.handle_thread(tid,auto_payload=dict(
+                    received_after_ms=1,reply_language=choice,reply_language_explicit=True)))
             self.assertEqual(response['action'],'draft_created')
             self.assertEqual(self.runner.process_ticket.call_args.args[0]['reply_language'],code)
 

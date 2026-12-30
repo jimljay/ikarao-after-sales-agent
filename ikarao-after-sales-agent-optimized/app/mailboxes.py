@@ -292,8 +292,10 @@ def public(b,admin):
     except HTTPException:
         status='reauth_required' if b['enabled'] else 'disabled'
     timer=recover_timer(b)
+    from app.reply_quality import batch_reply_options
     return dict(**data,auth_state=b.get('auth_state','unverified') if b['invalid'] else status,is_default=b['id']=='default',status=status,available=status=='connected',
-                auto_draft=bool(timer['enabled']),reply_language=timer.get('reply_language','auto'))
+                auto_draft=bool(timer['enabled']),reply_language=timer.get('reply_language','auto'),
+                auto_reply_language=batch_reply_options(timer)['reply_language'])
 
 
 def redirect():

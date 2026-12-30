@@ -23,7 +23,7 @@ def active_job(ops, mailbox, thread, message):
 
 def dispatch(ops, state):
     """A crash between enqueue and acknowledgement replays the same deduplicated job."""
-    from app.reply_quality import batch_reply_choice
+    from app.reply_quality import batch_reply_options
     archive=store()
     with archive.connection() as db:
         rows=db.execute("""SELECT q.thread_id,q.message_id,t.state,t.summary FROM mail_inbound_draft q
@@ -43,7 +43,7 @@ def dispatch(ops, state):
                 and not summary.get('has_agent_draft') and summary.get('priority_code')!='away_receipt'):
             payload=dict(thread_id=thread,message_id=message,mailbox=archive.mailbox,mailbox_revision=mailboxes.version(),
                          auto_generation=state['generation'],received_after_ms=state['received_after_ms'],
-                         reply_language=batch_reply_choice(state),thread_versions={thread:summary.get('gmail_history_id')})
+                         thread_versions={thread:summary.get('gmail_history_id')},**batch_reply_options(state))
             _,created=ops.enqueue('inbound_draft',payload,key(archive.mailbox,thread,message,state['generation']))
             queued+=int(created)
         with archive.connection() as db:

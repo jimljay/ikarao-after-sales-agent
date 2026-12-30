@@ -515,9 +515,10 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
     rfc_id = ctx.get("rfc_message_id", "")
     if not rfc_id:
         raise RuntimeError("missing_rfc_message_id")
-    from app.reply_quality import target_language,batch_reply_choice
-    requested=batch_reply_choice(auto_payload) if auto_payload else requested_language
-    reply_language=target_language(ctx.get('turns',[]),requested)
+    from app.reply_quality import background_reply_request, target_language
+    turns = ctx.get('turns', [])
+    requested = background_reply_request(auto_payload, turns) if auto_payload else requested_language
+    reply_language=target_language(turns,requested)
     previous=None
     if workbench_prepare:
         from app.review_routes import draft_lookup, archive
@@ -582,7 +583,9 @@ async def _prepare_current_message(ctx,thread_id,message_id,workbench_prepare,au
     if problem:
         raise RuntimeError(problem)
     # Persist the server decision even if a provider omitted its language metadata.
-    result.update(requested_language=requested,target_reply_language=reply_language)
+    result.update(requested_language=requested,target_reply_language=reply_language,
+                  reply_language_explicit=requested!='auto' and
+                  (not auto_payload or auto_payload.get('reply_language_explicit') is True))
     result['draft_reply'] = initial_reply_body(format_reply(content, ctx, reply_language))
     # Do not attach an outdated reply after a customer/support reply arrives.
     if auto_payload and not automatic_scan_active(auto_payload):
@@ -932,10 +935,10 @@ async def automatic_scan_tick() -> dict | None:
             return None  # No unbounded accumulation if processing is slow.
         require_gmail()
         require_llm()
-        from app.reply_quality import batch_reply_choice
+        from app.reply_quality import batch_reply_options
         payload = {"dry_run": False, "max_threads": min(state["max_threads"], s.max_scan_threads),
                    "mailbox_revision":mailboxes.version(), "auto_generation": state["generation"], "received_after_ms": state["received_after_ms"],
-                   "page_token": state.get("page_token", ""), 'reply_language': batch_reply_choice(state)}
+                   "page_token": state.get("page_token", ""), **batch_reply_options(state)}
         dedupe = f"auto:{s.support_email}:{state['generation']}:{state['next_run_at']}:{payload['reply_language']}"
         job, _ = await asyncio.to_thread(ops.enqueue, "auto_scan", payload, dedupe)
         await asyncio.to_thread(ops.update_auto_scan, s.support_email, state["generation"],

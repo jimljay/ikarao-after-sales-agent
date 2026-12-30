@@ -1552,7 +1552,7 @@ function editBox(m){
   $('mb-signature').value=m.default_signature??'';$('mb-auto').checked=!!m.auto_draft;
   $('mb-auto').disabled=!boxValid(m)&&!m.auto_draft;
   $('mb-language').replaceChildren(...Array.from($('reply-language').options,o=>new Option(o.value==='auto'?'跟随客户语言':o.textContent,o.value)));
-  $('mb-language').value=m.reply_language||'auto';
+  $('mb-language').value=m.auto_reply_language??m.reply_language??'auto';
   $('mb-members').replaceChildren();
   for(const u of mbUsers){
     const label=document.createElement('label'),check=document.createElement('input');
@@ -1568,7 +1568,8 @@ function editBox(m){
 }
 function boxChanges(){
   const values={channel:$('mb-channel').value.trim(),sender_name:$('mb-name').value.trim(),default_signature:$('mb-signature').value,auto_draft:$('mb-auto').checked,reply_language:$('mb-language').value};
-  const result=Object.fromEntries(Object.entries(values).filter(([k,v])=>v!==mbEdit[k]));
+  const defaults={...mbEdit,reply_language:mbEdit.auto_reply_language??mbEdit.reply_language??'auto'};
+  const result=Object.fromEntries(Object.entries(values).filter(([k,v])=>v!==defaults[k]));
   const ids=[...$('mb-members').querySelectorAll('input:checked')].map(c=>c.value);
   if(mbEdit.member_ids==null?ids.length!==mbUsers.length:JSON.stringify(ids.slice().sort())!==JSON.stringify(mbEdit.member_ids.filter(id=>mbUsers.some(u=>u.id===id)).sort()))result.member_ids=ids;
   return result;

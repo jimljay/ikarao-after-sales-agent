@@ -299,6 +299,7 @@ class ReviewArchive:
         data = {k: result[k] for k in ('draft_reply', 'internal_summary', 'evidence', 'tool_calls', 'support_plan',
                                    'status_label', 'detected_category', 'llm_provider', 'llm_model', 'attachment_readings',
                                    'knowledge_references','knowledge_status','knowledge_models','knowledge_requires_version',
-                                   'erp_evidence','erp_status','human_decision_guarded','reply_focus_review','inquiry_devices','target_reply_language','language_repair','requested_language') if k in result}
+                                   'erp_evidence','erp_status','human_decision_guarded','reply_focus_review','inquiry_devices',
+                                   'target_reply_language','language_repair','requested_language','reply_language_explicit') if k in result}
         data['parent_message_id'] = score_message(context)
         self.event(context['thread_id'], draft_id, 'generated', data)

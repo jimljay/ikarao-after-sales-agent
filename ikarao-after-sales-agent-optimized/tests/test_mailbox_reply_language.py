@@ -15,6 +15,7 @@ from app.reply_language import check_output
 DUTCH = 'Beste, sinds de nieuwe internetverbinding krijg ik geen liedjes meer. Kunt u mij helpen?'
 QUOTE = 'On Monday, Support wrote:\nPlease check your internet connection and enter the code again.'
 REPLIES = {'ru':'Спасибо за уточнение. Подскажите, пожалуйста, когда именно пропадают песни?', 'nl':'Bedankt voor uw bericht. Wat ziet u op het scherm als u een liedje kiest?',
+           'fr':'Merci pour votre message. Vous avez choisi le Break X1. Nous allons vérifier si un code promotionnel est disponible et si la livraison est possible avant vendredi.',
            'en':'Thank you for your message. What appears on the screen when you select a song?'}
 
 
@@ -33,7 +34,12 @@ class ReplyLanguage(unittest.TestCase):
     def test_russian_selection_worker_rewrite_and_saved_body_in_both_mailboxes(self):
         self.check_selection_and_rewrite('В приложении иногда пропадают песни. Перезагрузка не помогла.', 'ru')
 
-    def check_selection_and_rewrite(self, inbound, expected):
+    def test_french_selection_worker_rewrite_and_saved_body_in_both_mailboxes(self):
+        self.check_selection_and_rewrite('Hello, je souhaite choisir le Break X1. Auriez-vous un code promo ? '
+                                         'Pouvez-vous aussi vérifier la livraison avant vendredi ?', 'fr',
+                                         ('code promo', 'livraison avant vendredi'))
+
+    def check_selection_and_rewrite(self, inbound, expected, requests=()):
         self.add()
         clients = {}
         view = {**self.data, 'id':'draft-1', 'latest_rfc_id':'<t1@example.com>', 'latest_customer_message_id':'m-t1',
@@ -53,6 +59,8 @@ class ReplyLanguage(unittest.TestCase):
         prompts = []
         async def generate(**kwargs):
             prompt = kwargs['user_prompt']
+            if kwargs['system_instruction'].startswith('You review a human-review-only'):
+                return LLMGenerationResult(json.dumps({'accepted': True}), 'mock', 'mock', [], [])
             prompts.append(prompt)
             lang = expected if f'({expected})' in prompt else 'en'
             result = dict(draft_reply=REPLIES[lang], status_label='AI-Draft-Ready')
@@ -84,6 +92,8 @@ class ReplyLanguage(unittest.TestCase):
                         self.assertEqual(len(client.created),1,main.get_operations().get('job:'+job_id))
                         self.assertEqual(check_output(client.created[0]['reply_body'],expected),'match')
                         self.assertIn(f'({expected})', prompts[-1])
+                        for request in requests:
+                            self.assertIn(request,prompts[-1])
                         history=review_routes.archive()
                         saved_evidence=history.draft_evidence(view['id'],view)
                         self.assertEqual(saved_evidence['requested_language'],'auto')
