@@ -255,16 +255,18 @@ AFTER_SALES_TOOLS: List[ToolSpec] = [
 
 def load_rules_and_skills(rules_dir: Path, skills_dir: Path) -> str:
     """Dynamically assemble system prompt from Markdown files under rules/ and skills/."""
+    from app.policy_sources import policy_files, read_policy
+
     sections: List[str] = []
 
     if rules_dir.exists():
-        for md in sorted(rules_dir.rglob("*.md")):
-            sections.append(f"<!-- RULE: {md.name} -->\n{md.read_text(encoding='utf-8').strip()}")
+        for md in policy_files(rules_dir, "*.md"):
+            sections.append(f"<!-- RULE: {md.name} -->\n{read_policy(md).strip()}")
 
     if skills_dir.exists():
-        for md in sorted(skills_dir.rglob("SKILL.md")):
+        for md in policy_files(skills_dir, "SKILL.md"):
             skill_name = md.parent.name
-            sections.append(f"<!-- SKILL: {skill_name} -->\n{md.read_text(encoding='utf-8').strip()}")
+            sections.append(f"<!-- SKILL: {skill_name} -->\n{read_policy(md).strip()}")
 
     output_contract = """
 ## Output Format Requirement (Strict JSON Only)

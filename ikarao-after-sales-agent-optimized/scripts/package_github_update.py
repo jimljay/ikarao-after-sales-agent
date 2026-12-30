@@ -21,7 +21,7 @@ def included(path: Path):
         return False
     if path.relative_to(ROOT).parts[:2] == ("knowledge-base", "00-inbox"):
         return False
-    if any(part in BLOCKED or part.startswith('.venv') for part in path.parts):
+    if any(part in BLOCKED or part.startswith(('.venv', '._')) or part in {'.DS_Store', '__MACOSX'} for part in path.parts):
         return False
     if name.startswith('.env') and name != '.env.example':
         return False
@@ -39,7 +39,7 @@ def build(output: Path):
     prefix = 'GitHub更新文件-v1.8.0/'
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         for directory, dirs, files in os.walk(ROOT):
-            dirs[:] = sorted(d for d in dirs if d not in BLOCKED and not d.startswith('.venv')
+            dirs[:] = sorted(d for d in dirs if d not in BLOCKED and not d.startswith(('.venv', '._')) and d not in {'.DS_Store', '__MACOSX'}
                              and not (Path(directory)/d).is_symlink())
             if Path(directory).relative_to(ROOT).as_posix() == 'ikarao-after-sales-agent-optimized':
                 dirs[:] = [d for d in dirs if d != 'knowledge-base']

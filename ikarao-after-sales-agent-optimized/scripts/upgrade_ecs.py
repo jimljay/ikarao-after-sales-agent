@@ -167,6 +167,15 @@ def mount_args(mounts):
     return args
 
 
+def verify_draft_runtime(image):
+    result = docker('run', '--rm', '--network', 'none', '--read-only',
+                    '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--entrypoint', 'python',
+                    image, '-B', '-m', 'scripts.draft_runtime_gate', timeout=90)
+    if 'DRAFT_RUNTIME_OK' not in result.stdout:
+        raise DeploymentPreflightError('Draft runtime smoke gate did not complete')
+    print(result.stdout.strip(), flush=True)
+
+
 def verify_recognition(image, version, *, paddle_env=None, paddle_mounts=(), allow_no_paddle=False):
     """Exercise the candidate before creating a backup or interrupting the old writer."""
     probe = Path(__file__).with_name('recognition_gate.py').read_text(encoding='utf-8')
@@ -1272,6 +1281,7 @@ def upgrade():
             db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
     candidate_id = verify_recognition(args.image, args.version, paddle_env=paddle_env,
                                       paddle_mounts=paddle_mounts, allow_no_paddle=args.allow_no_paddle)
+    verify_draft_runtime(candidate_id)
     writers(protected_roots, old['Id'])
     verify_idle(protected_roots, extra_dbs=(host_ops_db,))
     # Preserve existing sync, archive, and OCR settings verbatim.

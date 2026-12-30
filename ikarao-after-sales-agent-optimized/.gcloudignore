@@ -8,3 +8,11 @@
 client_secret*.json
 token*.json
 *.zip
+
+._*
+**/._*
+.DS_Store
+**/.DS_Store
+__MACOSX
+**/__MACOSX
+**/__MACOSX/**

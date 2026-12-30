@@ -35,6 +35,7 @@ class Upgrade(unittest.TestCase):
         self.commands=[]
         self.candidate='sha256:'+'1'*64
         self.probe_output='RECOGNITION_OK 1.8.0'
+        self.draft_probe_output='DRAFT_RUNTIME_OK policies=5 kb_ready=43 synthetic_provider_calls=1'
         self.created_image=self.candidate
         for mock in [patch.object(u,'CURRENT',root/'current'),patch.object(u,'docker',self.docker),
                      patch.object(u,'protected_https'),patch.object(u,'probe',self.probe),
@@ -69,6 +70,13 @@ class Upgrade(unittest.TestCase):
         value=''
         if op=='ps':value=' '.join(k for k,r in self.rows.items() if args[0]=='-aq' or r['State']['Running'])
         elif op=='image':value=self.candidate
+        elif op=='run' and args[-2:]==('-m','scripts.draft_runtime_gate'):
+            self.assertIn(self.candidate,args)
+            self.assertEqual(args[args.index('--network')+1],'none')
+            self.assertIn('--read-only',args)
+            self.assertNotIn('--mount',args)
+            self.assertNotIn('--env-file',args)
+            value=self.draft_probe_output
         elif op=='inspect':value=json.dumps([lookup(a) for a in args])
         elif op=='stop':lookup(args[-1])['State']['Running']=False
         elif op=='start':lookup(args[-1])['State']['Running']=True
@@ -102,6 +110,14 @@ class Upgrade(unittest.TestCase):
     def test_missing_gate_receipt_keeps_live_writer_and_skips_backup(self):
         self.probe_output='PASS about'
         with self.assertRaisesRegex(RuntimeError,'recognition gate'):
+            u.upgrade()
+        self.assertNotIn('stop',self.commands)
+        self.assertFalse(self.backup.exists())
+        self.assertTrue(self.old['State']['Running'])
+
+    def test_missing_draft_gate_receipt_keeps_live_writer_and_skips_backup(self):
+        self.draft_probe_output='no draft'
+        with self.assertRaisesRegex(RuntimeError,'Draft runtime smoke gate'):
             u.upgrade()
         self.assertNotIn('stop',self.commands)
         self.assertFalse(self.backup.exists())

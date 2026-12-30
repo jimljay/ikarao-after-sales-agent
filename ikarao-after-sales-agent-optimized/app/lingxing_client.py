@@ -269,10 +269,12 @@ class LingxingClient:
         if not matches and not search_roots:
             return {"status": "empty", "matches": []}
 
+        from app.policy_sources import policy_files, read_policy
+
         keywords = [w for w in topic_l.split() if len(w) >= 2]
         for root in search_roots:
-            for md_file in sorted(root.rglob("*.md")):
-                text = strip_internal_links(md_file.read_text(encoding="utf-8"))
+            for md_file in policy_files(root, "*.md"):
+                text = strip_internal_links(read_policy(md_file))
                 text_l = text.lower()
                 hit = min((pos for kw in keywords if (pos := text_l.find(kw)) >= 0), default=-1)
                 if keywords and hit < 0:

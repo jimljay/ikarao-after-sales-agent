@@ -1823,6 +1823,10 @@ class UpgradeDockerHarness:
         return {"status": 404, "body": {}}
 
     def docker(self, op, *args, **kwargs):
+        if op == "run" and args[-2:] == ("-m", "scripts.draft_runtime_gate"):
+            if self.candidate_image not in args or "--read-only" not in args or args[args.index("--network")+1] != "none":
+                raise AssertionError("Draft runtime gate must run on the exact isolated candidate")
+            return SimpleNamespace(stdout="DRAFT_RUNTIME_OK policies=5 kb_ready=43 synthetic_provider_calls=1")
         if op == "ps":
             all_states = "-aq" in args
             ids = [

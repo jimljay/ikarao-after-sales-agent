@@ -23,7 +23,7 @@ def included(path: Path) -> bool:
         return False
     if path.is_symlink() or not path.is_file():
         return False
-    if any(part in BLOCKED_DIRS or part.startswith(".venv") for part in relative.parts):
+    if any(part in BLOCKED_DIRS or part.startswith((".venv", "._")) or part in {".DS_Store", "__MACOSX"} for part in relative.parts):
         return False
     name = path.name
     if name in PRIVATE_DOCUMENTS or name.lower().startswith(('credentials', 'service-account', 'service_account')):
