@@ -74,14 +74,14 @@ def build_kb_query(latest_customer_text: str, subject: str) -> tuple[str, str]:
     return f"{body}\n{title}", "body_plus_subject"
 
 
-def _ticket_kb(body: str, subject: str, model: Optional[str]) -> tuple[dict, dict]:
+def _ticket_kb(body: str, subject: str, model: Optional[str], *, active_safety: bool) -> tuple[dict, dict]:
     """Keep optional KB evidence and its audit consistent, even on a failed ERP retry."""
     source = None
     try:
         from app.structured_kb import retrieve_kb
 
         query, source = build_kb_query(body, subject)
-        result = retrieve_kb(query, model=model, top_k=3)
+        result = retrieve_kb(query, model=model, top_k=3, active_safety=active_safety)
         return prompt_payload(result), audit_summary(result, query_source=source, model_used=model)
     except Exception as exc:
         logger.warning("Structured KB unavailable (%s)", type(exc).__name__)
@@ -791,7 +791,10 @@ class AfterSalesAgentRunner:
             kb_model = next(iter(hints))
         if inquiry.get('sn_conflict') and not inquiry.get('manual'):
             kb_model = None
-        kb_evidence, kb_audit = await asyncio.to_thread(_ticket_kb, latest_customer_text, subject, kb_model)
+        # Use the assessed turn, not the retrieval query with a possibly inherited subject.
+        active_safety = plan.get("priority_safety") == "active"
+        kb_evidence, kb_audit = await asyncio.to_thread(
+            _ticket_kb, latest_customer_text, subject, kb_model, active_safety=active_safety)
         from app.image_evidence import aggregate, prompt_evidence, repeat_request, snapshot
         image_snapshot=aggregate(readings,tid=thread_ctx.get('thread_id'))
         semantic = bool(image_snapshot['images'] and email and inquiry_store and thread_ctx.get('thread_id')) or inquiry.get('resolution_status') in {'resolved','failed','pending','superseded'}
@@ -848,7 +851,8 @@ class AfterSalesAgentRunner:
             if not manual_models or manual_models=={erp_model}:
                 knowledge=await asyncio.to_thread(retrieve,{'preferred_product':erp_model,'knowledge_subject':subject,'turns':[{'role':'customer','body':latest_customer_text}]})
                 if kb_model is None:
-                    kb_evidence, kb_audit = await asyncio.to_thread(_ticket_kb, latest_customer_text, subject, erp_model)
+                    kb_evidence, kb_audit = await asyncio.to_thread(
+                        _ticket_kb, latest_customer_text, subject, erp_model, active_safety=active_safety)
         elif semantic and not inquiry.get('models'):
             knowledge={'status':'model_unknown','references':[],'models':[],'requires_version':False}
         if inquiry.get('sn_conflict') and not inquiry.get('manual'):

@@ -92,6 +92,30 @@ class IndexAndRetrievalTests(unittest.TestCase):
             self.assertEqual(query_kb.search_kb(query, self.index), [])
         self.assertEqual(query_kb.search_kb("续航", self.index, top_k=0), [])
 
+    def test_safety_expansion_and_explicit_disarm(self):
+        hazard = "The speaker overheated and the charging cable melted and sparked!"
+        denied = "not overheating, no smoke, mic won't pair"
+        self.assertEqual(query_kb.search_kb(hazard, self.index)[0]["id"], query_kb.SAFETY_CARD)
+        self.assertIn("冒烟", query_kb.query_weights(denied))
+        disarmed = query_kb.query_weights(denied, expand_safety=False)
+        self.assertNotIn("冒烟", disarmed)
+        self.assertIn("话筒", disarmed)
+        hits = query_kb.search_kb(denied, self.index, active_safety=False)
+        self.assertNotEqual(hits[0]["id"], query_kb.SAFETY_CARD)
+
+    def test_active_safety_only_promotes_eligible_cards(self):
+        safety = next(c for c in self.index["cards"] if c["id"] == query_kb.SAFETY_CARD)
+        query = "My mic won't pair"
+        hits = query_kb.search_kb(query, self.index, active_safety=True)
+        self.assertEqual(hits[0]["id"], safety["id"])
+        for status, excluded in (("review", []), ("ready", [{"id": safety["id"]}])):
+            with self.subTest(status=status):
+                cards = [dict(c, status=status) if c is safety else c for c in self.index["cards"]]
+                index = dict(self.index, cards=cards, excluded_cards=self.index["excluded_cards"] + excluded)
+                hits = query_kb.search_kb(query, index, active_safety=True, top_k=50)
+                self.assertTrue(hits)
+                self.assertNotIn(safety["id"], {r["id"] for r in hits})
+
     def test_karafun_negative_triggers(self):
         for query in ("Quick Start 链接打不开", "New device how to set up"):
             with self.subTest(query=query):
@@ -142,6 +166,55 @@ class BilingualRetrievalTests(unittest.TestCase):
         cls.cases = json.loads(eval_kb_retrieval.BILINGUAL_QUERIES.read_text(encoding="utf-8"))
         cls.golden = {q["query_id"]: q for q in json.loads(
             eval_kb_retrieval.DEFAULT_QUERIES.read_text(encoding="utf-8-sig"))}
+
+    def test_factual_queries_collect_only_template_metadata(self):
+        for query in ("My wireless mic won't pair", "我的无线麦克风无法配对"):
+            with self.subTest(query=query):
+                ref = {}
+                hits = query_kb.search_kb(query, self.index, top_k=50, template_reference=ref)
+                self.assertTrue(hits)
+                self.assertNotIn(query_kb.TEMPLATES, {hit["domain"] for hit in hits})
+                template = next(c for c in self.index["cards"] if c["id"] == ref["id"])
+                self.assertEqual(ref, {k: template[k] for k in ("id", "domain", "title", "status")})
+                self.assertEqual((ref["domain"], ref["status"]), (query_kb.TEMPLATES, "ready"))
+
+    def test_template_reference_is_current_and_eligible(self):
+        query = "My wireless mic won't pair"
+        ref = {}
+        query_kb.search_kb(query, self.index, template_reference=ref)
+        template = next(c for c in self.index["cards"] if c["id"] == ref["id"])
+        for status, excluded in (("review", []), ("ready", [{"id": template["id"]}])):
+            with self.subTest(status=status):
+                query_kb.search_kb(query, self.index, template_reference=ref)
+                self.assertTrue(ref)
+                index = dict(cards=[dict(template, status=status)], excluded_cards=excluded)
+                self.assertEqual(query_kb.search_kb(query, index, template_reference=ref), [])
+                self.assertEqual(ref, {})
+
+    def test_explicit_templates_are_url_free(self):
+        case = self.golden["KB-017"]
+        for query, domain in ((case["question"], None),
+                              ("How should I phrase a reply about a faulty microphone?", None),
+                              ("My wireless mic won't pair", query_kb.TEMPLATES)):
+            with self.subTest(query=query):
+                ref = {}
+                hits = query_kb.search_kb(query, self.index, domain=domain, template_reference=ref)
+                templates = [r for r in hits if r["domain"] == query_kb.TEMPLATES]
+                self.assertTrue(templates)
+                self.assertEqual(ref, {})
+                if domain:
+                    self.assertEqual(hits, templates)
+                for hit in templates:
+                    self.assertEqual(hit["public_urls"], [])
+                    self.assertNotRegex(hit["snippet"], r"(?i)https?://")
+        # Force a real, otherwise approved URL into the selected section.
+        template = next(c for c in self.index["cards"] if c["id"] == case["expected_card_id"])
+        section = {"heading": "Reply", "content": f"Guide {self.TUTORIAL}"}
+        index = dict(cards=[dict(template, sections=[section])])
+        hit = query_kb.search_kb(case["question"], index)[0]
+        self.assertIn("Guide", hit["snippet"])
+        self.assertNotIn("https", hit["snippet"])
+        self.assertEqual(hit["public_urls"], [])
 
     def test_template_cap_backfills_in_score_order(self):
         query = "english template reply SN order firmware microphone"
@@ -238,6 +311,54 @@ class BilingualRetrievalTests(unittest.TestCase):
             {"heading": "Scope", "content": "覆盖 case_sop.json 场景 06.1、06.2。"},
             {"heading": "Guidance", "content": "Check registration."}]}
         self.assertEqual(query_kb.best_excerpt(card, {})[0], "Guidance")
+
+    def test_late_table_hit_keeps_its_own_header_and_complete_rows(self):
+        header = "| Model | Fix |\n| --- | --- |\n"
+        rows = "| X1 | none |\n" * 14 + "| X2 | target |\n" + "| S3 | none |\n" * 14
+        for intro in ("", "| Old | Data |\n| --- | --- |\n| A | B |\n\n"):
+            with self.subTest(intro=intro):
+                card = {"title": "Test", "summary": "", "sections": [
+                    {"heading": "Steps", "content": intro + header + rows}]}
+                heading, snippet, _ = query_kb.best_excerpt(card, {"target": 1}, 64)
+                self.assertEqual(heading, "Steps")
+                self.assertLessEqual(len(snippet), 64)
+                self.assertTrue(snippet.startswith(header), snippet)
+                self.assertIn("| X2 | target |", snippet)
+                for row in snippet[len(header):].strip("…").splitlines():
+                    self.assertIn(row, rows.splitlines())
+
+    def test_excerpt_snaps_to_complete_lines_and_paragraphs(self):
+        lines = ["Before this line."] * 10 + ["Find target here."] + ["After this line."] * 8
+        for sep in ("\n", "\n\n"):
+            with self.subTest(sep=sep):
+                snippet = query_kb._section_window(sep.join(lines), {"target": 1}, 64)
+                self.assertIn("Find target here.", snippet)
+                self.assertLessEqual(len(snippet), 64)
+                self.assertTrue(snippet.startswith("…") and snippet.endswith("…"))
+                for line in snippet.strip("…").split(sep):
+                    self.assertIn(line, lines)
+
+    def test_window_tight_limits_and_trailing_newline(self):
+        window = query_kb._section_window
+        for limit, expected in ((-1, ""), (0, ""), (1, "…"), (3, "ab…"), (4, "abc\n")):
+            self.assertEqual(window("abc\n", {}, limit), expected)
+        self.assertEqual(window("", {}, 64), "")
+        for padding in range(64, 96):
+            text = "x" * padding + "\ntarget\n"
+            snippet = window(text, {"target": 1}, 64)
+            self.assertLessEqual(len(snippet), 64)
+            self.assertIn("target", snippet)
+
+    def test_window_never_splits_url_at_either_edge(self):
+        url = self.TUTORIAL + "z" * 64
+        for text in (url, url + "\ntarget", "target\n" + url, "old\n" * 40 + url + "\ntarget"):
+            for limit in (1, 5, 12, 63, 64, 80, len(url), len(text)):
+                with self.subTest(limit=limit, length=len(text)):
+                    snippet = query_kb._section_window(text, {"target": 1}, limit)
+                    self.assertLessEqual(len(snippet), limit)
+                    self.assertIn(snippet.replace(url, "").strip("…"), text.replace(url, ""))
+                    if "target" in text and limit >= 64:
+                        self.assertIn("target", snippet)
 
     def test_section_public_urls_and_scoring_text(self):
         support = "https://www.ikarao.com/pages/support"

@@ -149,20 +149,30 @@ def kb_status() -> Dict[str, Any]:
 def retrieve_kb(
     query: str, *, model: Optional[str] = None, channel: Optional[str] = None,
     region: Optional[str] = None, stage: Optional[str] = None, domain: Optional[str] = None,
-    top_k: int = 3, max_snippet_chars: Optional[int] = None,
+    top_k: int = 3, max_snippet_chars: Optional[int] = None, active_safety: Optional[bool] = None,
 ) -> Dict[str, Any]:
     try:
+        if active_safety is None:
+            from app.turn_priority import authored, hazards
+            active_safety = hazards(authored(query))[0]
         search, (index, excluded, count) = _snapshot(*_paths())
+        first, secondary = (1000, 600) if max_snippet_chars is None else (max_snippet_chars, max_snippet_chars)
+        template = {}
         results = search(query, index=index, model=model, channel=channel, region=region,
-                         stage=stage, domain=domain, top_k=top_k)
+                         stage=stage, domain=domain, top_k=top_k, active_safety=active_safety,
+                         max_snippet_chars=first, secondary_chars=secondary, template_reference=template)
         matches = []
         for item in results:
             if item.get("status") != "ready" or item.get("id") in excluded:
                 continue
-            snippet = item["snippet"]
-            limit = max_snippet_chars if max_snippet_chars is not None else (600 if matches else 1000)
+            snippet = strip_internal_links(item["snippet"])
+            limit = secondary if matches else first
             matches.append({**item, "snippet": truncate_snippet(snippet, limit)})
-        return {"status": "found" if matches else "not_found",
-                "index_digest": index["content_digest"], "ready_count": count, "matches": matches}
+        result = {"status": "found" if matches else "not_found",
+                  "index_digest": index["content_digest"], "ready_count": count, "matches": matches}
+        # Discoverable separately, never included in the factual prompt or audit.
+        if template.get("status") == "ready" and template["id"] not in excluded:
+            result["template_reference"] = template
+        return result
     except Exception:
         return {"status": "unavailable", "index_digest": "", "ready_count": 0, "matches": []}

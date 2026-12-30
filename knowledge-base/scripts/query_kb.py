@@ -17,6 +17,18 @@ ALIASES = {"x1": "break x1", "x2": "break x2", "s1": "shell s1",
            "s2": "shell s2", "s3": "shell s3", "k1": "sparkle k1"}
 WILDCARDS = {"all", "global", "any"}
 TEMPLATES = "06-templates-and-tone"
+TEMPLATE_INTENT = re.compile(
+    r"模板|话术|固定回复|措辞|润色|(?:如何|怎样|怎么)(?:组织|写|用英文)?(?:回复|答复|回信)"
+    r"|(?:回复|答复|回信).{0,8}(?:组织|写|语气|表达)|(?:组织|撰写).{0,6}回复"
+    r"|\b(?:templates?|wording|phrasing|how (?:to|should (?:i|we)|do (?:i|we)) (?:reply|respond)"
+    r"|(?:reply|response|email) (?:tone|style|structure)|tone of (?:the |my |our )?(?:reply|response)"
+    r"|(?:draft|write|phrase|organize|structure) (?:a |an |the |my |our )?(?:reply|response|email))\b",
+    re.ASCII,
+)
+SAFETY_CARD = "evidence-and-safety-safety-compliance-and-triage"
+SAFETY_TERMS = ("冒烟", "起火", "火花", "急停", "安全", "overheat", "overheated", "overheating",
+                "melt", "melted", "melting", "spark", "sparked", "sparking", "smoke",
+                "smoking", "fire", "burning", "burnt", "scorched", "electric shock")
 # One-hop expansion only. Keep related symptoms separate from broad product terms.
 SYNONYMS = (
     ("麦", "话筒", "麦克风", "mic", "mics", "microphone", "microphones"),
@@ -39,7 +51,7 @@ SYNONYMS = (
     ("功率", "峰值", "rms", "wattage", "peak power"),
     ("未上线", "未发布", "没发布", "上市", "unreleased"),
     ("保修", "warranty"), ("配对", "pair", "pairing"),
-    ("冒烟", "起火", "smoke", "smoking", "fire", "急停", "安全"),
+    SAFETY_TERMS,
     ("序列号", "sn"),
     ("查找", "find", "locate"),
     ("各机型", "对比", "对照", "比较", "compare", "comparison", "lineup"),
@@ -99,7 +111,7 @@ def tokens(text):
     yield from re.findall(r"\d+(?:天|小时)", text)
 
 
-def query_weights(text):
+def query_weights(text, *, expand_safety=True):
     english = (not re.search(CJK, text) and
                any("LATIN" in unicodedata.name(ch, "") for ch in text))
     for pattern, replacement in PHRASES:
@@ -109,6 +121,8 @@ def query_weights(text):
         if term not in STOP:
             weights[term] = 0.1 if re.fullmatch(CJK, term) else 1.0
     for group in SYNONYMS:
+        if group is SAFETY_TERMS and not expand_safety:
+            continue
         if any(phrase in text if re.search(CJK, phrase) else
                re.search(r"\b" + re.escape(phrase) + r"\b", text, re.ASCII) for phrase in group):
             for term in tokens(" ".join(group)):
@@ -214,6 +228,8 @@ def alias_bonus(card, phrase, terms):
 # Section cues only disambiguate passages inside a retrieved card. They never
 # introduce a candidate or change the card ranking.
 SECTION_CUES = (
+    (r"充电时间.{0,8}续航|续航.{0,8}充电时间", "charging time battery life"),
+    (r"官网|独立站|\bofficial store\b", "官网"),
     (r"\b(?:register(?:ing|ed)?|registration)\b", "登记 保修 凭证 渠道"),
     (r"\b(?:cancel|refund|charged|renewal)\b", "退款 续订 扣款"),
     (r"\b(?:sign up|asterisk|password)\b", "反应 星号 重试"),
@@ -240,6 +256,70 @@ def excerpt_weights(text, weights):
     return result
 
 
+def _section_window(text, weights, limit):
+    """Find a child hit, then expand within its rendered parent, never across sections."""
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    start = 0
+    prefix = ""
+    if limit >= 64:
+        # Mask destinations without changing offsets. Child token sets are transient:
+        # don't fill the card/section cache with query-dependent cuts.
+        masked = URL.sub(lambda m: " " * len(m[0]), text)
+        width = min(160, limit // 2)
+
+        def score(offset, end=None):
+            child = masked[offset:end if end is not None else offset + width]
+            terms = set(tokens(normalize(child)))
+            # On ties prefer a coherent passage over unrelated paragraph tails.
+            return sum(w for term, w in weights.items() if term in terms), -child.count("\n\n")
+
+        focus = max(range(0, len(text) - width // 2, width // 2), key=score)
+        if not score(focus)[0]:
+            focus = 0
+        center = min(len(text), focus + width // 2)
+        # Keep table scope and column labels when jumping over unrelated rows.
+        line_start = text.rfind("\n", 0, center) + 1
+        if center > limit // 2 and text.startswith("|", line_start):
+            # Only reuse a header connected to this row by other table rows.
+            header = re.search(r"(?m)^(\|[^\n]*\n\|[ :|\-]+\|[ \t]*\n)(?:\|[^\n]*\n)*\Z",
+                               text[:line_start])
+            if header and len(header[1]) <= limit // 2:
+                prefix = text[:header.end(1)] if header.end(1) <= limit // 2 else header[1]
+        room = limit - len(prefix) - 2
+        start = max(len(prefix), min(center - room // 2, len(text) - room - 1))
+        for url in URL.finditer(text):
+            if url.start() < start < url.end():
+                line = text.rfind("\n", 0, url.start()) + 1
+                start = line if center + width // 2 <= line + room else url.end()
+                break
+        if start > len(prefix) and text[start - 1] != "\n":
+            # Snap forward to a whole step if that still leaves room for the hit.
+            boundary = text.find("\n", start, center)
+            if boundary >= 0 and (boundary < focus or
+                                  score(boundary + 1, focus + width)[0] >= score(focus)[0]):
+                start = boundary + 1
+        if start == len(prefix):
+            start, prefix = 0, ""
+    if start:
+        prefix += "…"
+    end = start + limit - len(prefix)
+    if end >= len(text):
+        return prefix + text[start:].lstrip()
+    end -= 1
+    for url in URL.finditer(text):
+        if url.start() < end < url.end():
+            end = url.start()
+            break
+    if limit >= 64 and text[end] != "\n":
+        boundary = text.rfind("\n", max(start, end - limit // 5), end)
+        if boundary >= 0:
+            end = boundary
+    return prefix + text[start:end].strip() + "…"
+
+
 def best_excerpt(card, weights, max_chars=900):
     def relevance(text):
         terms = counts(text)
@@ -263,27 +343,16 @@ def best_excerpt(card, weights, max_chars=900):
             heading, content = title or card["title"], section["content"]
 
     snippet, urls = display_section(content)
-    if len(snippet) > max_chars:
-        # Keep a late matching paragraph (e.g. channel exceptions) in the window.
-        lines = list(re.finditer(r"(?m)^\S.*", snippet))
-        focus = max(lines, key=lambda m: relevance(m[0]), default=None)
-        if focus and focus.end() > max_chars:
-            start = max(0, focus.end() - max_chars + 1)
-            start = next((m.start() for m in lines if m.start() >= start), focus.start())
-            snippet = "…" + snippet[start:]
-        if len(snippet) > max_chars:
-            end = max_chars - 1
-            for match in URL.finditer(snippet):
-                if match.start() < end < match.end():
-                    end = match.start()
-                    break
-            snippet = snippet[:end].rstrip() + "…"
-    return heading, snippet, urls
+    return heading, _section_window(snippet, weights, max_chars), urls
 
 
 def search_kb(query, index=None, model=None, channel=None, region=None, stage=None,
-              domain=None, top_k=5):
-    if top_k <= 0 or not query.strip():
+              domain=None, top_k=5, *, max_snippet_chars=900, secondary_chars=None,
+              active_safety=None, template_reference=None):
+    """Return ranked hits. Optionally collect a separate, metadata-only tone reference."""
+    if template_reference is not None:
+        template_reference.clear()
+    if top_k <= 0 or (not query.strip() and not active_safety):
         return []
     if index is None:
         index = load_index()
@@ -298,7 +367,13 @@ def search_kb(query, index=None, model=None, channel=None, region=None, stage=No
     requested = model_name(model)
     mentioned = {name for code, name in ALIASES.items()
                  if re.search(r"\b" + code + r"\b", text, re.ASCII)}
-    weights = query_weights(text)
+    wants_template = bool(TEMPLATE_INTENT.search(text))
+    # The standalone CLI has no turn context. Only the app can explicitly
+    # disarm expansion for a denied, hypothetical or historical incident.
+    weights = query_weights(text, expand_safety=active_safety is not False)
+    if wants_template:
+        for term in ("模板", "话术", "回复"):
+            weights.setdefault(term, 0.7)
     # Keep corpus IDF independent of which filters were selected.
     bodies = [counts(c["body"]) for c in cards]
     avg_len = sum(sum(body.values()) for body in bodies) / len(cards) or 1
@@ -334,7 +409,7 @@ def search_kb(query, index=None, model=None, channel=None, region=None, stage=No
                                + 0.95 * (term in headings) + 0.55 * (term in summary)
                                + 1.2 * (term in domain_terms))
         score += alias_bonus(card, phrase, terms)
-        if score <= 0:
+        if score <= 0 and not (active_safety and card["id"] == SAFETY_CARD):
             continue
         if requested != "all" and requested in models:
             score *= 1 + 0.7 / len(models)
@@ -345,21 +420,28 @@ def search_kb(query, index=None, model=None, channel=None, region=None, stage=No
             score *= 1 + 0.22 / len(models)
         ranked.append((round(score, 6), card))
 
-    ranked.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
+    # Promote only after all eligibility checks, without fabricating a BM25 score.
+    ranked.sort(key=lambda pair: (not (active_safety and pair[1]["id"] == SAFETY_CARD),
+                                  -pair[0], pair[1]["id"]))
     results = []
-    template_seen = False
+    if domain != TEMPLATES:
+        template = next((card for _, card in ranked if card["domain"] == TEMPLATES), None)
+        if template and not wants_template and template_reference is not None:
+            template_reference.update({key: template[key] for key in ("id", "domain", "title", "status")})
+        ranked = [(score, card) for score, card in ranked
+                  if card["domain"] != TEMPLATES or (wants_template and card is template)]
     section_weights = excerpt_weights(text, weights)
-    for score, card in ranked:
-        if domain != TEMPLATES and card["domain"] == TEMPLATES:
-            if template_seen:
-                continue
-            template_seen = True
-        heading, snippet, urls = best_excerpt(card, section_weights)
+    for score, card in ranked[:top_k]:
+        limit = secondary_chars if results and secondary_chars is not None else max_snippet_chars
+        passage = section_weights
+        if active_safety and card["id"] == SAFETY_CARD:
+            passage = {"火花": 1, "起火": 1, "冒烟": 1, "发热": 1}
+        heading, snippet, urls = best_excerpt(card, passage, limit)
+        if card["domain"] == TEMPLATES:
+            snippet, urls = URL.sub("", snippet), []
         results.append({**{key: card[key] for key in RESULT_FIELDS},
                         "score": score, "matched_heading": heading, "snippet": snippet,
                         "public_urls": urls})
-        if len(results) == top_k:
-            break
     return results
 
 
