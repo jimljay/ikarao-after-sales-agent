@@ -9,6 +9,7 @@ import re
 import sqlite3
 import time
 import uuid
+import zlib
 from dataclasses import dataclass, replace
 
 from app.away_receipt import receipt
@@ -508,7 +509,14 @@ def _reconcile_legacy_thread(db, archive):
                (next_row,archive.mailbox))
     if not row:
         return
-    entry = archive_thread_source(archive,row['thread_id'])
+    try:
+        entry = archive_thread_source(archive,row['thread_id'])
+    except (ValueError, TypeError, KeyError, zlib.error):
+        # Leave the original success untouched. A damaged mirror must not keep
+        # every subsequent conversation behind the same migration cursor.
+        from app.stability import alert
+        alert('chinese_reading_cache_failed')
+        return
     if not entry or row['revision'] in (entry.revision,entry.legacy_revision):
         return
     # Keep the old result available as stale while the normal worker updates it.

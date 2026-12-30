@@ -196,6 +196,24 @@ class ThreadCheckpoint(unittest.TestCase):
         self.assertFalse(self.process(MailArchive(self.path,self.archive.mailbox)))
         self.assertEqual(len(self.provider.calls),2)
 
+    def test_invalid_old_mirror_does_not_block_later_reconciliation(self):
+        for name in ('broken','sample'):
+            save(self.archive,[turn(0)],thread=name)
+            with self.archive.connection() as db:
+                db.execute("""INSERT INTO mail_chinese_reading
+                    (mailbox,thread_id,message_id,mode,revision,status,result)
+                    VALUES (?,?,?,?,?,'ready',?)""",
+                    (self.archive.mailbox,name,reading.THREAD_MESSAGE_ID,reading.THREAD_MODE,
+                     'older revision',json.dumps({'summary':value('prior')})))
+        with self.archive.connection() as db:
+            db.execute("UPDATE mail_threads SET snapshot=? WHERE mailbox=? AND id=?",
+                       (b'invalid archive',self.archive.mailbox,'broken'))
+        self.assertFalse(self.process())
+        self.assertFalse(self.process())
+        self.assertTrue(self.process())
+        self.assertEqual(self.result()['status'],'ready')
+        self.assertEqual(len(self.provider.calls),1)
+
     def test_legacy_repair_checks_only_existing_pending_threads_in_its_mailbox(self):
         save(self.archive,[turn(0)])
         self.legacy(self.source())
