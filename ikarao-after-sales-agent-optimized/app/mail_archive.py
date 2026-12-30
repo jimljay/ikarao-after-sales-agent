@@ -329,14 +329,15 @@ class MailArchive:
             if raw is not None:
                 db.execute('INSERT OR REPLACE INTO mail_raw VALUES (?,?,?)',
                            (self.mailbox,view['thread_id'],zlib.compress(json.dumps(raw,ensure_ascii=False).encode())))
+            reply_state = summary.get('reply_state', 'notice')
             db.execute('INSERT OR REPLACE INTO mail_threads VALUES (?,?,?,?,?,?,?,?,?,?)',
                 (self.mailbox,view['thread_id'],view.get('subject',''),summary.get('customer',''),
-                 summary.get('reply_state','notice'),latest,recent,json.dumps(summary,ensure_ascii=False),
+                 reply_state,latest,recent,json.dumps(summary,ensure_ascii=False),
                  zlib.compress(json.dumps(value,ensure_ascii=False).encode()),time.time()))
             if text_version is not None:
                 stored_mail.enqueue(db,self.mailbox,view['thread_id'],text_version)
             self._refresh_thread_reading(db, view['thread_id'],
-                                         view={**value, 'reply_state': summary['reply_state']}, prior=old)
+                                         view={**value, 'reply_state': reply_state}, prior=old)
             db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,view['thread_id']))
             db.executemany('INSERT OR IGNORE INTO mail_people VALUES (?,?,?)',
                           [(self.mailbox,p.lower(),view['thread_id']) for p in set(people)])
