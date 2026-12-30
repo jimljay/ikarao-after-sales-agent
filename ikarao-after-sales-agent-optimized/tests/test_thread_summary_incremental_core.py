@@ -175,6 +175,50 @@ class ThreadCheckpoint(unittest.TestCase):
         self.assertEqual([p['id'] for ask in self.provider.calls for p in ask['turns']],
                          [str(i) for i in range(15)])
 
+    def test_existing_ready_summary_with_late_attachment_is_repaired_once(self):
+        save(self.archive,[turn(0)])
+        original = self.source()
+        self.archive.save_message_reading('sample',document_reading.ENGINE,dict(
+            message_id='0',index=0,filename='evidence.txt',status='read',text='late document fact'))
+        self.legacy(original)
+        self.assertEqual(self.result()['previous_summary'],value('legacy'))
+        self.assertEqual(self.result()['status'],'missing')
+        self.provider.fail = True
+        self.assertFalse(self.process())  # idle tick queues only one stale result
+        self.assertTrue(self.process())
+        self.assertEqual(self.result()['status'],'pending')
+        self.assertEqual(self.result()['previous_summary'],value('legacy'))
+        self.provider.fail = False
+        self.due()
+        self.assertTrue(self.process())
+        self.assertEqual(self.provider.calls[-1]['turns'][0]['attachments'],['late document fact'])
+        self.assertEqual(self.result()['status'],'ready')
+        self.assertFalse(self.process(MailArchive(self.path,self.archive.mailbox)))
+        self.assertEqual(len(self.provider.calls),2)
+
+    def test_legacy_repair_checks_only_existing_pending_threads_in_its_mailbox(self):
+        save(self.archive,[turn(0)])
+        self.legacy(self.source())
+        save(self.archive,[turn(1)],thread='never-summarized')
+        other = MailArchive(self.path,'other@example.test')
+        save(other,[turn(0)])
+        with other.connection() as db:
+            db.execute("""INSERT INTO mail_chinese_reading
+                (mailbox,thread_id,message_id,mode,revision,status,result)
+                VALUES (?,?,?,?,?,'ready',?)""",
+                (other.mailbox,'sample',reading.THREAD_MESSAGE_ID,reading.THREAD_MODE,
+                 'old revision',json.dumps({'summary':value('other')})))
+        self.assertFalse(self.process())
+        self.assertFalse(self.process())
+        self.assertEqual(self.provider.calls,[])
+        self.assertEqual(self.result()['summary'],value('legacy'))
+        self.assertEqual(self.result(other)['status'],'missing')
+        self.assertEqual(reading.lookup_thread(self.archive,
+            reading.archive_thread_source(self.archive,'never-summarized'))['status'],'missing')
+        self.assertFalse(self.process(other))
+        self.assertTrue(self.process(other))
+        self.assertEqual(self.result(other)['status'],'ready')
+
     def test_edited_history_and_attachment_change_rebuild(self):
         original=[turn(i) for i in range(3)]
         save(self.archive,original)

@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS mail_chinese_reading(
     PRIMARY KEY(mailbox,thread_id,message_id,mode)
 );
 CREATE INDEX IF NOT EXISTS mail_chinese_reading_due ON mail_chinese_reading(mailbox,status,priority DESC,due);
+CREATE TABLE IF NOT EXISTS mail_thread_summary_reconcile(
+    mailbox TEXT PRIMARY KEY, last_row INTEGER NOT NULL, ceiling INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS mail_thread_summary_checkpoint(
     mailbox TEXT NOT NULL, thread_id TEXT NOT NULL,
     revision TEXT NOT NULL DEFAULT '', prefix TEXT NOT NULL DEFAULT '',
@@ -481,6 +484,37 @@ def labels(archive, thread, entries):
     return result
 
 
+def _reconcile_legacy_thread(db, archive):
+    """Recheck one existing pending-conversation summary per idle worker tick."""
+    cursor = db.execute("SELECT last_row,ceiling FROM mail_thread_summary_reconcile WHERE mailbox=?",
+                        (archive.mailbox,)).fetchone()
+    if cursor is None:
+        ceiling = db.execute("SELECT COALESCE(MAX(rowid),0) FROM mail_chinese_reading").fetchone()[0]
+        last = 0
+        db.execute("INSERT INTO mail_thread_summary_reconcile VALUES (?,?,?)",
+                   (archive.mailbox,last,ceiling))
+    else:
+        last, ceiling = cursor
+    if last >= ceiling:
+        return
+    row = db.execute("""SELECT r.rowid,r.thread_id,r.revision FROM mail_chinese_reading r
+        JOIN mail_threads t ON t.mailbox=r.mailbox AND t.id=r.thread_id
+        WHERE r.rowid>? AND r.rowid<=? AND r.mailbox=? AND r.mode=? AND r.message_id=?
+        AND r.status='ready' AND r.lease='' AND t.state='pending'
+        ORDER BY r.rowid LIMIT 1""",
+        (last,ceiling,archive.mailbox,THREAD_MODE,THREAD_MESSAGE_ID)).fetchone()
+    next_row = row['rowid'] if row else ceiling
+    db.execute("UPDATE mail_thread_summary_reconcile SET last_row=? WHERE mailbox=?",
+               (next_row,archive.mailbox))
+    if not row:
+        return
+    entry = archive_thread_source(archive,row['thread_id'])
+    if not entry or row['revision'] in (entry.revision,entry.legacy_revision):
+        return
+    # Keep the old result available as stale while the normal worker updates it.
+    enqueue_thread(db,archive.mailbox,entry)
+
+
 def claim(archive):
     now = time.time()
     with archive.connection() as db:
@@ -501,6 +535,7 @@ def claim(archive):
                          ORDER BY CASE WHEN mode=? THEN 0 ELSE 1 END,priority DESC,due,rowid LIMIT 1''',
                          (*args, THREAD_MODE)).fetchone()
         if not row:
+            _reconcile_legacy_thread(db,archive)
             return None
         if stored_text and row['priority']<0:
             db.execute('INSERT OR REPLACE INTO mail_history_summary_budget VALUES (?,?,?)',
