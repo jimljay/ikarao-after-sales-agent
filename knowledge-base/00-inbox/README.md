@@ -15,5 +15,5 @@
 ## 人工记录与待确认草稿
 
 - `watchlist.md` 记录独立客户线程数 < 3 的零散问题。合并时按独立客户线程去重，不能直接相加。达到 ≥ 3 个线程后，仍须完成全流程人工核验（HITL）才能转为正式卡片。
-- 待研发或产品确认的草稿直接放在 `00-inbox/` 下（如 `00-inbox/e200-303-karafun-community-songs.md`），在 `knowledge-base/.gitignore` 中逐文件放行。禁止放入 `pending-reviews/`，该目录仅供 `ingest_and_gate.py` 自动生成审批单。转为正式卡片后，删除草稿及对应的放行条目。
+- 待研发或产品确认的草稿直接放在 `00-inbox/` 下（如 `00-inbox/<topic>.md`），在 `knowledge-base/.gitignore` 中逐文件放行。禁止放入 `pending-reviews/`，该目录仅供 `ingest_and_gate.py` 自动生成审批单。转为正式卡片或确认关闭后，删除草稿及对应的放行条目。
 - 追溯来源仅用匿名化线程 ID，禁止记录客户姓名、邮箱或凭据。

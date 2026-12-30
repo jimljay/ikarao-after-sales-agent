@@ -8,7 +8,6 @@ __pycache__/
 !/00-inbox/CONSOLIDATED_APPROVAL_PACK.md
 !/00-inbox/approval_audit.jsonl
 !/00-inbox/watchlist.md
-!/00-inbox/e200-303-karafun-community-songs.md
 !/00-inbox/pending-reviews/
 /00-inbox/pending-reviews/*
 !/00-inbox/pending-reviews/.gitkeep
