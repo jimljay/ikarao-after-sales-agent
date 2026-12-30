@@ -3402,15 +3402,21 @@ function bindThreadSummary(panel,detail,box){
   const active=()=>threadSummary===state&&identity()===key&&currentBox();
   function render(){
     const data=state.data,ready=data.status==='ready',summary=data.summary;
+    const previous=!ready&&data.previous_summary;
     const head=summaryNode('div','ts-head');
     const action=summaryNode('button','ts-action');
     action.type='button';
-    card.className='thread-summary-card'+(ready&&!state.collapsed?'':' compact');
+    card.className='thread-summary-card'+((ready&&!state.collapsed)||previous?'':' compact');
     card.replaceChildren(head);
     if(!ready){
       const pending=data.status==='pending';
       head.setAttribute('role','status');
       head.textContent=pending?'全线程摘要准备中…':data.status==='changed'?'原文已变化，请重新打开来信。':'暂未生成全线程摘要';
+      if(previous){
+        const saved=data.previous_saved_at?new Date(data.previous_saved_at*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'';
+        const label='上次已保存摘要（可能已过时）'+(data.previous_turn_count?' · '+data.previous_turn_count+' 封':'')+(saved?' · '+saved:'');
+        card.append(summaryNode('div','ts-tag warn',label),summaryBody(previous));
+      }
       if(data.status==='changed')return;
       action.textContent=pending?'查看进度':data.status==='missing'?'生成摘要':'重试';
       action.disabled=!!state.request;
@@ -3458,7 +3464,7 @@ function bindThreadSummary(panel,detail,box){
     const request=state.request=new AbortController();
     const timeout=setTimeout(()=>request.abort(),15000);
     state.polls++;
-    state.data={status:'pending'};
+    state.data={...state.data,status:'pending'};
     render();
     try{
       const response=await fetch('/review/threads/'+encodeURIComponent(thread)+'/thread-summary',{
@@ -3468,10 +3474,10 @@ function bindThreadSummary(panel,detail,box){
       const data=await response.json();
       if(!active()||state.request!==request)return;
       if(data.thread_id!==thread||data.mode!=='thread_summary'||data.mailbox_id!==(box?.id||'default')||
-         data.source_revision!==state.revision)state.accept({status:'changed'});
+         data.source_revision!==state.revision)state.accept({...state.data,status:'changed'});
       else state.accept(data);
     }catch{
-      if(active()&&state.request===request)state.accept({status:'failed'});
+      if(active()&&state.request===request)state.accept({...state.data,status:'failed'});
     }finally{clearTimeout(timeout)}
   }
   panel.prepend(card);

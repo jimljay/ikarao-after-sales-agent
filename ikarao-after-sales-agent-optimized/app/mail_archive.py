@@ -200,10 +200,7 @@ class MailArchive:
                         0 if attempts>=3 else time.time()+60*2**attempts))
 
     def update_state(self, **values):
-        from app import chinese_reading
         arrivals = tuple(values.pop('inbound_arrivals', ()))
-        summaries = (list(chinese_reading.arrival_jobs(self, arrivals))
-                     if arrivals and chinese_reading.enabled() else [])
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._guard(db)
@@ -219,16 +216,64 @@ class MailArchive:
             # Neither opening the mirror nor an initial/history sweep enters this outbox.
             db.executemany('INSERT OR IGNORE INTO mail_inbound_draft VALUES (?,?,?)',
                            ((self.mailbox,tid,mid) for tid,mid in arrivals))
-            db.executemany("""INSERT INTO mail_chinese_reading (mailbox,thread_id,message_id,mode)
-                            VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET status='pending',attempts=0,
-                            due=0,lease='',priority=0,revision='',result=''
-                            WHERE (lease='' AND status NOT IN ('ready','pending'))
-                               OR (NULLIF(?5,'') IS NOT NULL AND (
-                                   (revision<>'' AND revision<>?5)
-                                   OR (lease='' AND status='pending' AND priority<0)))""", summaries)
+            for tid in dict.fromkeys(tid for tid, _ in arrivals):
+                self._refresh_thread_reading(db, tid, create=True, arrival=True)
             state.update(values,updated_at=time.time())
             db.execute('INSERT OR REPLACE INTO mail_sync VALUES (?,?)',(self.mailbox,json.dumps(state)))
         return state
+
+    def _refresh_thread_reading(self, db, tid, *, view=None, create=False, priority=0,
+                                attachment_engine=None, prior=None, prior_readings=None, arrival=False):
+        """Queue only the changed version, in the same transaction as its mirror."""
+        from app import chinese_reading
+        if not chinese_reading.enabled():
+            return
+        known = db.execute("""SELECT 1 FROM mail_chinese_reading
+            WHERE mailbox=? AND thread_id=? AND message_id=? AND mode=?""",
+            (self.mailbox, tid, chinese_reading.THREAD_MESSAGE_ID, chinese_reading.THREAD_MODE)).fetchone()
+        if not known and not create:
+            return
+        db.execute('SAVEPOINT refresh_thread_summary')
+        try:
+            previous = None
+            if attachment_engine is None:
+                entry = chinese_reading.archive_thread_source(self, tid, view)
+                if prior is not None:
+                    old_view = json.loads(zlib.decompress(prior['snapshot']))
+                    old_view['reply_state'] = prior['state']
+                    previous = chinese_reading.archive_thread_source(self, tid, old_view)
+            else:
+                source = view if view is not None else self.get(tid, include_state=True)
+                readings = self._message_readings(db, tid, attachment_engine)
+                entry = chinese_reading.thread_source(
+                    {**source, 'attachment_readings': readings} if source else None,
+                    self.mailbox, tid)
+                if prior_readings is not None and source:
+                    previous = chinese_reading.thread_source(
+                        {**source, 'attachment_readings': prior_readings}, self.mailbox, tid)
+            if entry is not None:
+                changed = (prior is not None or prior_readings is not None) and (
+                    previous is None or previous.revision != entry.revision)
+                chinese_reading.enqueue_thread(db, self.mailbox, entry, create=create,
+                                               priority=priority, force=changed)
+            elif known:
+                chinese_reading.cancel_thread(db, self.mailbox, tid)
+            elif arrival:
+                db.execute("""INSERT OR IGNORE INTO mail_chinese_reading
+                    (mailbox,thread_id,message_id,mode) VALUES (?,?,?,?)""",
+                    (self.mailbox,tid,chinese_reading.THREAD_MESSAGE_ID,chinese_reading.THREAD_MODE))
+        except Exception:
+            # Optional reading must not roll back the authoritative mail mirror.
+            db.execute('ROLLBACK TO refresh_thread_summary')
+            from app.stability import alert
+            alert('chinese_reading_cache_failed')
+            if arrival and not known:
+                db.execute("""INSERT OR IGNORE INTO mail_chinese_reading
+                    (mailbox,thread_id,message_id,mode) VALUES (?,?,?,?)""",
+                    (self.mailbox,tid,chinese_reading.THREAD_MESSAGE_ID,chinese_reading.THREAD_MODE))
+        finally:
+            db.execute('RELEASE refresh_thread_summary')
+
     def save(self, view, summary, people, raw=None):
         turns=view.get('turns') or []
         latest=max((int(t.get('received_ms',0)) for t in turns),default=0)
@@ -252,7 +297,7 @@ class MailArchive:
             if summary.get('reply_state') == 'pending':
                 summary['latest_customer_ms'] = _customer_ms(turns, mid)
                 summary.setdefault('subject', view.get('subject',''))
-            old=db.execute('SELECT latest_ms,summary FROM mail_threads WHERE mailbox=? AND id=?',
+            old=db.execute('SELECT latest_ms,summary,snapshot,state FROM mail_threads WHERE mailbox=? AND id=?',
                            (self.mailbox,view['thread_id'])).fetchone()
             # Both copies must represent the same Gmail snapshot. When available,
             # historyId also orders equal-timestamp changes (labels, deletions).
@@ -290,6 +335,8 @@ class MailArchive:
                  zlib.compress(json.dumps(value,ensure_ascii=False).encode()),time.time()))
             if text_version is not None:
                 stored_mail.enqueue(db,self.mailbox,view['thread_id'],text_version)
+            self._refresh_thread_reading(db, view['thread_id'],
+                                         view={**value, 'reply_state': summary['reply_state']}, prior=old)
             db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,view['thread_id']))
             db.executemany('INSERT OR IGNORE INTO mail_people VALUES (?,?,?)',
                           [(self.mailbox,p.lower(),view['thread_id']) for p in set(people)])
@@ -374,6 +421,7 @@ class MailArchive:
             db.execute('DELETE FROM mail_people WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_raw WHERE mailbox=? AND id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_chinese_reading WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
+            db.execute('DELETE FROM mail_thread_summary_checkpoint WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_history_text WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_profile_enrichment WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
             db.execute('DELETE FROM mail_activation_recovery WHERE mailbox=? AND thread_id=?',(self.mailbox,tid))
@@ -497,10 +545,17 @@ class MailArchive:
             return row
         key=(self.mailbox,tid,row['message_id'],row['index'],row['filename'],engine)
         with self.connection() as db:
+            from app import chinese_reading
+            from app.document_reading import ENGINE
+            db.execute('BEGIN IMMEDIATE')
+            prior_readings = None
+            if (engine == ENGINE and chinese_reading.enabled() and db.execute(
+                "SELECT 1 FROM mail_chinese_reading WHERE mailbox=? AND thread_id=? AND mode=?",
+                (self.mailbox,tid,chinese_reading.THREAD_MODE)).fetchone()):
+                prior_readings = self._message_readings(db,tid,engine)
             if local_image:
                 # Merge against the latest per-message reading, including any
                 # Vision result saved while local OCR was running.
-                db.execute('BEGIN IMMEDIATE')
                 stored=db.execute('''SELECT value FROM message_file_readings WHERE mailbox=? AND thread_id=?
                     AND message_id=? AND part_index=? AND filename=? AND engine=?''',key).fetchone()
                 previous=json.loads(zlib.decompress(stored[0])) if stored else None
@@ -513,18 +568,23 @@ class MailArchive:
                     from app.image_evidence import preserve_vision
                     row=preserve_vision(previous,row)
             payload=zlib.compress(json.dumps(row,ensure_ascii=False).encode())
-            db.execute("""INSERT INTO message_file_readings VALUES (?,?,?,?,?,?,?,?)
+            changed=db.execute("""INSERT INTO message_file_readings VALUES (?,?,?,?,?,?,?,?)
                 ON CONFLICT(mailbox,thread_id,message_id,part_index,filename,engine) DO UPDATE
                 SET value=excluded.value,status=excluded.status
                 WHERE message_file_readings.status!='read' OR excluded.status='read'""",
-                (*key,row['status'],payload))
+                (*key,row['status'],payload)).rowcount
+            if changed and prior_readings is not None:
+                self._refresh_thread_reading(db, tid, attachment_engine=engine, prior_readings=prior_readings)
         return row
 
     def message_readings(self,tid,engine):
         with self.connection() as db:
-            rows=db.execute("SELECT value FROM message_file_readings WHERE mailbox=? AND thread_id=? AND engine=? ORDER BY message_id,part_index",
-                            (self.mailbox,tid,engine))
-            return [json.loads(zlib.decompress(row[0])) for row in rows]
+            return self._message_readings(db,tid,engine)
+
+    def _message_readings(self,db,tid,engine):
+        rows=db.execute("SELECT value FROM message_file_readings WHERE mailbox=? AND thread_id=? AND engine=? ORDER BY message_id,part_index",
+                        (self.mailbox,tid,engine))
+        return [json.loads(zlib.decompress(row[0])) for row in rows]
 
     def reading(self,content,engine):
         key=hashlib.sha256(content).hexdigest()

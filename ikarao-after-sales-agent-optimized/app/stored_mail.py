@@ -109,7 +109,7 @@ def claim(archive):
 
 
 def prepare(archive, thread_id, *, queue_chinese=True):
-    from app import chinese_reading, history_tiers
+    from app import history_tiers
     view = archive.get(thread_id, include_state=True)
     if not view:
         return
@@ -119,8 +119,6 @@ def prepare(archive, thread_id, *, queue_chinese=True):
     # Persist extracted excerpts for the same displayed text used by the history UI.
     turns = with_display_fields(view).get('turns',[])
     items = history_tiers.excerpts(archive.mailbox,thread_id,turns)
-    entry = (chinese_reading.archive_thread_source(archive, thread_id, view)
-             if queue_chinese and view.get('reply_state') == 'pending' else None)
     with archive.connection() as db:
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT snapshot,state,latest_ms FROM mail_threads WHERE mailbox=? AND id=?',
@@ -137,14 +135,8 @@ def prepare(archive, thread_id, *, queue_chinese=True):
                           ON CONFLICT DO UPDATE SET revision=excluded.revision,due=0,attempt=0
                           WHERE mail_profile_enrichment.revision<>excluded.revision""",
                        (archive.mailbox,thread_id,version))
-        if entry and row[1] == 'pending':
-            db.execute("""INSERT INTO mail_chinese_reading(mailbox,thread_id,message_id,mode,revision,priority)
-                          VALUES (?,?,?,?,?,-1)
-                          ON CONFLICT DO UPDATE SET revision=excluded.revision,status='pending',attempts=0,
-                              due=0,lease='',result='',priority=excluded.priority
-                          WHERE mail_chinese_reading.revision<>''
-                            AND mail_chinese_reading.revision<>excluded.revision""",
-                       (archive.mailbox,thread_id,entry.message,chinese_reading.THREAD_MODE,entry.revision))
+        if queue_chinese and row[1] == 'pending':
+            archive._refresh_thread_reading(db, thread_id, create=True, priority=-1)
     return True
 
 

@@ -78,26 +78,26 @@ class ThreadReading(unittest.TestCase):
         self.assertIsNone(reading.thread_source(None, 'support', 't'))
         self.assertIsNone(reading.thread_source({'thread_id':'other','turns':turns}, 'support', 't'))
 
-    def test_size_and_turn_limits_keep_opening_and_recent_evidence(self):
+    def test_long_conversation_preserves_middle_and_all_attachment_evidence(self):
         turns = [customer(str(i),'body '+str(i)) for i in range(15)]
         entry = self.source(turns)
-        self.assertTrue(entry.truncated)
+        self.assertFalse(entry.truncated)
         self.assertEqual(entry.turn_count,15)
-        self.assertEqual([t['id'] for t in entry.turns], ['0', *map(str,range(4,15))])
-        turns[1]['body']='changed outside visible window'
+        self.assertEqual([t['id'] for t in entry.turns],list(map(str,range(15))))
+        turns[1]['body']='changed in middle of the conversation'
         self.assertNotEqual(entry.revision,self.source(turns).revision)
         for index in (0,-1):
             with self.subTest(index=index):
                 large = [customer('a','opening'),customer('b','recent')]
                 large[index]['body'] += '字'*30000
                 entry = self.source(large)
-                self.assertTrue(entry.truncated)
-                self.assertLessEqual(len(entry.text_for_grounding),reading.MAX_THREAD_BODY)
+                self.assertFalse(entry.truncated)
+                self.assertGreater(len(entry.text_for_grounding),reading.MAX_THREAD_BODY)
                 self.assertIn('opening',entry.text_for_grounding)
                 self.assertIn('recent',entry.text_for_grounding)
         files = [dict(message_id='0',status='read',text=('字 '*400)) for _ in range(5)]
         self.assertEqual([len(s) for s in self.source(turns,attachment_readings=files).turns[0]['attachments']],
-                         [300,300,300])
+                         [799]*5)
 
     def test_fenced_json_and_deadline_within_one_evidence_segment(self):
         entry = self.source([customer('1','Reply by'),customer('2','Friday before')],
@@ -159,13 +159,13 @@ class Incremental(unittest.TestCase):
             provider.generate_with_tools.assert_awaited_once()
             self.assertFalse(self.gmail.created)
 
-    def test_duplicate_arrival_preserves_lease_before_worker_binds_revision(self):
+    def test_duplicate_arrival_preserves_bound_lease(self):
         archive = self.archive
         seed(archive, [customer('1', 'Help')])
         with patch.dict(os.environ, MAIL_CHINESE_READING_ENABLED='true'):
             archive.update_state(inbound_arrivals=[('t1','1')])
             job = reading.claim(archive)
-            self.assertEqual(job['revision'], '')
+            self.assertEqual(job['revision'],reading.archive_thread_source(archive,'t1').revision)
             self.assertTrue(job['lease'])
 
             def pending_job():
@@ -230,7 +230,9 @@ class Incremental(unittest.TestCase):
                 self.archive.update_state(inbound_arrivals=[('t1',mid)])
                 self.assertFalse(asyncio.run(reading.process(self.archive,self.settings,provider)))
                 self.assertEqual(provider.generate_with_tools.await_count,i)
-                self.assertEqual(len(json.loads(provider.generate_with_tools.await_args.kwargs['user_prompt'])['turns']),i)
+                payload = json.loads(provider.generate_with_tools.await_args.kwargs['user_prompt'])
+                self.assertEqual([turn['id'] for turn in payload['turns']],[mid])
+                self.assertEqual(bool(payload.get('previous_summary')),i > 1)
 
     def test_support_change_while_generating_rechecks_revision_and_retries_once(self):
         archive = self.archive
@@ -373,8 +375,12 @@ class ReadingAPI(unittest.TestCase):
                 self.assertEqual(detail['turns'][0]['body'],turns[0]['body'])
                 self.assertEqual(detail['thread_reading']['status'],'failed')
             seed(archive,[*turns,customer('3','We have checked.',is_support=True)],state='replied')
-            self.assertEqual(client.get(uri).json()['status'],'missing')
-            self.assertIsNone(reading.claim(archive))
+            updated = client.get(uri).json()
+            self.assertEqual(updated['status'],'pending')
+            self.assertEqual(updated['previous_summary'],result['summary'])
+            self.assertTrue(asyncio.run(reading.process(archive,self.settings,provider)))
+            self.assertEqual(client.get(uri).json()['status'],'ready')
+            self.assertEqual(provider.generate_with_tools.await_count,2)
 
     def test_history_switch_source_revision_and_manual_retry(self):
         with patch.dict(os.environ, MAIL_CHINESE_READING_ENABLED='true'), patch.object(

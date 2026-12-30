@@ -118,6 +118,12 @@ async function checkThreadSummary(){
   paint({...ready,source_revision:'single',turn_count:1,truncated:false,
     summary:{...ready.summary,commitments:[],collected:[],missing_items:[],open_questions:[],deadline:''}});
   assert.match(text(),/来信摘要/);assert.doesNotMatch(text(),/已沟通|已收集|待补充|截止期/);
+  paint({...ready,source_revision:'stale',status:'failed',summary:undefined,
+    previous_summary:ready.summary,previous_turn_count:2,previous_saved_at:1798601000});
+  assert.equal(requests.length,0);
+  assert.match(text(),/上次已保存摘要（可能已过时） · 2 封/);
+  assert.ok(text().includes(attack));
+  assert.equal(action().textContent,'重试');
   const missing={eligible:true,source_revision:'rev1',status:'missing'};
   paint(missing);
   assert.equal(requests.length,0);
