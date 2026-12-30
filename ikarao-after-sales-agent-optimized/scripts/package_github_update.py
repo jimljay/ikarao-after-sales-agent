@@ -19,6 +19,8 @@ def included(path: Path):
     name = path.name
     if path.is_symlink() or not path.is_file():
         return False
+    if path.relative_to(ROOT).parts[:2] == ("knowledge-base", "00-inbox"):
+        return False
     if any(part in BLOCKED or part.startswith('.venv') for part in path.parts):
         return False
     if name.startswith('.env') and name != '.env.example':

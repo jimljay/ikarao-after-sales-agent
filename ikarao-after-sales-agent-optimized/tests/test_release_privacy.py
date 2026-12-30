@@ -9,6 +9,28 @@ from scripts import package_github_update, package_release, stage_structured_kb
 
 
 class ReleasePrivacy(unittest.TestCase):
+    def test_github_update_excludes_entire_kb_inbox(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'source'
+            kb = root / 'knowledge-base'
+            with patch.object(package_github_update, 'ROOT', root):
+                for name in ('watchlist.md', 'e200-303-karafun-community-songs.md',
+                             'pending-reviews/foo.md', 'README.md', 'notes.json'):
+                    with self.subTest(name=name):
+                        path = kb / '00-inbox' / name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text('synthetic')
+                        self.assertFalse(package_github_update.included(path))
+
+                index = kb / 'index/kb_index.json'
+                index.parent.mkdir()
+                index.write_text('{}')
+                self.assertTrue(package_github_update.included(index))
+                output = package_github_update.build(Path(folder) / 'update.zip')
+                with zipfile.ZipFile(output) as archive:
+                    paths = {name.split('/', 1)[1] for name in archive.namelist()}
+                    self.assertEqual(paths, {'knowledge-base/index/kb_index.json', 'MANIFEST.sha256'})
+
     def test_public_zip_contains_only_allowed_source_and_manifest(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)/'source';root.mkdir()

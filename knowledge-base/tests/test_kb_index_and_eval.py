@@ -41,6 +41,16 @@ class IndexAndRetrievalTests(unittest.TestCase):
         self.assertTrue(REVIEW_IDS.isdisjoint(c["id"] for c in fresh["cards"]))
         self.assertTrue(all(c["status"] == "ready" for c in fresh["cards"]))
 
+    def test_pending_review_and_watchlist_are_not_indexed(self):
+        data = build_kb_index.DEFAULT_INDEX_PATH.read_text(encoding="utf-8").casefold()
+        for marker in (
+            "00-inbox/", "pending_rd_confirmation", "E200-303", "community songs",
+            "blue icon karafun", "Tone Setting", "Floating Keyboard", "SmartTube Beta",
+            "32.38", "唱歌录音保存到 U 盘",
+        ):
+            with self.subTest(marker=marker):
+                self.assertNotIn(marker.casefold(), data)
+
     def test_filters(self):
         policy = "policies-official-store-30day-return-and-shipping"
         for query, card_id, field, match, mismatch in (
@@ -279,6 +289,28 @@ class BilingualRetrievalTests(unittest.TestCase):
         self.assertIn("去掉 * 后重试注册", stuck["snippet"])
         self.assertIn("严禁索要客户密码或验证码", stuck["snippet"])
         self.assertEqual(stuck["public_urls"], [])
+
+    def test_spotify_preinstalled_entry_and_apk_recovery(self):
+        for query in ("Where is Spotify?", "How do I install Spotify?", "Music Library"):
+            with self.subTest(query=query):
+                hit = query_kb.search_kb(query, self.index, model="Break X2", top_k=1)[0]
+                self.assertEqual(hit["id"], "apps-streaming-and-ota-communication")
+                self.assertEqual(hit["matched_heading"], "Spotify 预装入口与禁装第三方 APK")
+                for fact in ("已预装 Spotify", "Music / Music Library", "严禁手动安装第三方 Spotify APK",
+                             "先卸载手动安装的第三方包"):
+                    self.assertIn(fact, hit["snippet"])
+
+    def test_two_speakers_with_and_without_tws(self):
+        for query, model in (("TWS pairing", "Shell S3"), ("pair two Break X1", "Break X1"),
+                             ("connect two speakers", None), ("How do I pair two Ikarao speakers together?", None)):
+            with self.subTest(query=query):
+                hit = query_kb.search_kb(query, self.index, model=model, top_k=1)[0]
+                self.assertEqual(hit["id"], "troubleshooting-home-theater-and-buying-setup")
+                self.assertEqual(hit["matched_heading"], "TWS 双机无线串联支持边界")
+                for fact in ("不支持 TWS 双机无线串联配对", "严禁承诺", "3.5 mm AUX OUT",
+                             "Break X1/X2、Shell S1/S2 连接 AUX OUT 时，机身内置扬声器会自动静音",
+                             "其余机型未核实前，不承诺主机与外接音箱同时出声"):
+                    self.assertIn(fact, hit["snippet"])
 
     def test_negative_traps(self):
         traps = [q for q in self.cases if "forbidden_top1" in q]

@@ -5,7 +5,7 @@ domain: "03-apps-and-services"
 gate_tier: "yellow"
 status: "ready"
 approved_by: "human"
-aliases_en: ["youtube 15 song playlist limit", "playlist only shows 15 songs", "youtube buffering", "youtube playlist limit", "youtube login"]
+aliases_en: ["youtube 15 song playlist limit", "playlist only shows 15 songs", "youtube buffering", "youtube playlist limit", "youtube login", "install spotify", "spotify missing", "where is spotify", "music library", "download spotify app"]
 models: ["Break X1", "Break X2", "Shell S1", "Shell S2", "Shell S3"]
 hardware_rev: "ALL"
 channels: ["ALL"]
@@ -13,7 +13,7 @@ regions: ["GLOBAL"]
 turn_stage: "any"
 source_id: ["official-support-v4-guided", "candidate-feishu-docs", "internal-skills-production", "historical-dec-welcome-audit-30"]
 source_ref: ["raw-sources/official-pages/guided-help.json", "raw-sources/official-pages/videos.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md"]
-updated_at: "2026-12-24"
+updated_at: "2026-12-29"
 ---
 
 # 第三方流媒体 App 使用与 OTA 更新沟通
@@ -25,6 +25,14 @@ updated_at: "2026-12-24"
 麦克风实体播放、暂停和切歌键仅控制 **Local Music**，部分型号也支持基础蓝牙播放控制。第三方流媒体 App 不支持这些实体键，请使用 App 内的播放控件。若屏幕操作正常，仅实体键无法切歌，先解释控制范围。
 
 官方教学视频参考 ID 为 `sCTsgLwce_c`、`1Lnbj2-sU8A`、`l1cZt7frhrM`、`DWO5aJ6Bdqw`。发送前核对视频内容与客户界面。
+
+## Spotify 预装入口与禁装第三方 APK
+
+Ikarao 机型（如 Shell S1/S2、Break X2 等）已预装 Spotify。在设备主屏点击 **`Music` / `Music Library`** 即可进入 Spotify 并登录使用。
+
+**无需单独下载安装，严禁手动安装第三方 Spotify APK**。第三方版本容易与预装版本冲突，导致闪退或无法登录。若手动安装后出现异常，先卸载手动安装的第三方包，再从主屏 `Music` / `Music Library` 进入。
+
+若仍找不到入口或登录异常，核对当前机型的主屏图标和系统 OTA 版本。官方教学视频参考 ID 为 `1Lnbj2-sU8A`，发送前核对视频界面与客户主屏是否一致。
 
 ## 端内 App 已知限制与替代用法
 

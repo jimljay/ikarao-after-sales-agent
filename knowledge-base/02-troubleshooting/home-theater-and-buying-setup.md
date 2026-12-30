@@ -2,7 +2,7 @@
 id: "troubleshooting-home-theater-and-buying-setup"
 title: "家庭影院接线与跨区选购"
 domain: "02-troubleshooting"
-aliases_en: ["show lyrics on tv", "connect to tv projector", "external speaker setup", "lyrics on projector"]
+aliases_en: ["show lyrics on tv", "connect to tv projector", "external speaker setup", "lyrics on projector", "TWS pairing", "connect two speakers", "pair two speakers", "pair two Break X1", "pair two Break X2", "wireless speaker pairing"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]
@@ -10,7 +10,7 @@ regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
 source_ref: ["../ikarao-after-sales-agent-optimized/rules/case_sop.json","../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md","raw-sources/official-pages/support-guided-help.json"]
-updated_at: "2026-12-16"
+updated_at: "2026-12-29"
 ---
 
 # 家庭影院接线与跨区选购
@@ -36,3 +36,11 @@ updated_at: "2026-12-16"
 - 只需大屏歌词，主机 HDMI OUT 接电视或投影 HDMI IN，选对应输入，核主机能否继续出声。
 - 通过功放转接，主机 HDMI OUT 接功放 HDMI IN，功放 HDMI OUT 接屏幕。先核功放视频透传和音频支持。
 - 画面直连屏幕、声音另走功放时，核主机音频输出与功放输入是否匹配。分别验证伴奏、人声及同步输出，未确认混音或双路能力前不建议购买转接线。
+
+## TWS 双机无线串联支持边界
+
+当前在售及现行全系 Ikarao 机型（Break X1/X2、Shell S1/S2/S3 等）均**不支持 TWS 双机无线串联配对**。
+
+客户问 “Can I connect two speakers wirelessly?” 时，首轮回复即明确说明不支持。**严禁承诺**可通过 TWS 或蓝牙无线串联两台 Ikarao 音箱同步出声，避免误导选购或引发退货。
+
+若客户想外接另一台音箱扩声，先核对具体机型的接口，仅按实际能力说明有线 `3.5 mm AUX OUT` 输出。Break X1/X2、Shell S1/S2 连接 `AUX OUT` 时，**机身内置扬声器会自动静音**，主机与外接音箱无法同时出声（详见 `products-media-formats-and-io-capabilities`）。其余机型未核实前，不承诺主机与外接音箱同时出声。

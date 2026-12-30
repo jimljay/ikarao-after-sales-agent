@@ -216,6 +216,37 @@
     ]
   },
   {
+    "query_id": "EN-023",
+    "question": "I can't find Spotify on my Break X2. How do I install Spotify?",
+    "expected_card_id": "apps-streaming-and-ota-communication",
+    "must_include_in_snippet": [
+      "Music / Music Library",
+      "严禁手动安装第三方 Spotify APK"
+    ],
+    "model_context": "Break X2"
+  },
+  {
+    "query_id": "EN-024",
+    "question": "Can I use TWS pairing to connect two Break X2 speakers wirelessly?",
+    "expected_card_id": "troubleshooting-home-theater-and-buying-setup",
+    "must_include_in_snippet": [
+      "不支持 TWS 双机无线串联配对",
+      "严禁承诺",
+      "Break X1/X2、Shell S1/S2 连接 AUX OUT 时，机身内置扬声器会自动静音"
+    ],
+    "model_context": "Break X2"
+  },
+  {
+    "query_id": "EN-025",
+    "question": "How do I pair two Ikarao speakers together?",
+    "expected_card_id": "troubleshooting-home-theater-and-buying-setup",
+    "must_include_in_snippet": [
+      "不支持 TWS 双机无线串联配对",
+      "严禁承诺",
+      "主机与外接音箱无法同时出声"
+    ]
+  },
+  {
     "query_id": "NEG-001",
     "question": "I want a free return label",
     "forbidden_top1": "apps-and-services-karafun-6month-membership"

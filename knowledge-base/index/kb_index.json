@@ -150,9 +150,14 @@
         "playlist only shows 15 songs",
         "youtube buffering",
         "youtube playlist limit",
-        "youtube login"
+        "youtube login",
+        "install spotify",
+        "spotify missing",
+        "where is spotify",
+        "music library",
+        "download spotify app"
       ],
-      "body": "# 第三方流媒体 App 使用与 OTA 更新沟通\n\n## 机内联网与播放控制\n\n先确认主机已联网，再从当前应用列表打开可用的 YouTube、Spotify、Apple Music、Smule 或 StarMaker。按应用提示登录，在屏幕内选歌并测试播放。以当前机型和版本实际显示的入口为准。\n\n麦克风实体播放、暂停和切歌键仅控制 **Local Music**，部分型号也支持基础蓝牙播放控制。第三方流媒体 App 不支持这些实体键，请使用 App 内的播放控件。若屏幕操作正常，仅实体键无法切歌，先解释控制范围。\n\n官方教学视频参考 ID 为 `sCTsgLwce_c`、`1Lnbj2-sU8A`、`l1cZt7frhrM`、`DWO5aJ6Bdqw`。发送前核对视频内容与客户界面。\n\n## 端内 App 已知限制与替代用法\n\n**YouTube 歌单显示数量上限**（如仅显示前 15 首，`1a28f7b2a25a214d`）属于端内客户端或第三方接口的显示限制，非硬件故障。**严禁因此索要 SN 或 10–30 秒视频挂起工单**。仅在全局闪退或无法加载时按动态故障取证。\n\n可直接建议客户打开 `More Apps → YouTube Web` 网页端、搜索单曲播放或把长歌单拆成短歌单，也可通过手机蓝牙播放伴奏。\n\n**建曲库与歌词/输入边界**。先区分在线流媒体歌单与本地 U 盘/TF 卡曲库。未核实具体机型时，不承诺离线歌词同步或支持特定第三方输入法。\n\n## 先判断客户遇到的具体问题\n\n| 痛点 | 判断与处理 |\n| --- | --- |\n| 真实硬件故障 | 确认故障能否在 Local Music 等其他音源复现，记录异常部件和复现条件后转相应硬件排查。 |\n| 使用方法误解 | 若仅在第三方 App 内无法用麦克风切歌，说明按键适用范围，并指引屏幕操作。 |\n| 物流响应摩擦 | 若客户在等待到货或回复，先核查物流节点和上次跟进记录，说明已确认的进度与下一步。 |\n| 场景期望错位 | 若大功率派对机型在小房间最低音量仍偏大，引导分别细调主音量、伴奏音量和麦克风音量。选型时可对比便携 Shell 系列。 |\n\n## OTA 后列表或界面变化\n\n先确认更新后缺少的入口、当前界面和客户想完成的操作。说明固件更新旨在修复第三方 App 闪退并改善底层兼容性，系统不支持固件降级回退。按客户当前可见的入口提供替代路径，例如打开 `More Apps -> YouTube Web`，或将机内相关 App 升级到当前可用的最新版本。\n\n**英文参考**\n\nI’m sorry the update made it harder to find the app you use. The firmware update was designed to address third-party app crashes and improve compatibility. The system doesn’t support rolling back to an earlier firmware version. If you see YouTube Web under More Apps, you can open it there. For other apps, please check whether a newer version is available on the speaker. If you still can’t find the app, please tell us its name and what you see under More Apps so we can guide you.\n\n## 已剔除的旧飞书口径\n\n严禁承诺下次 OTA 会重新预装 Netflix 或任何特定未经授权的第三方 App。严禁提供未经当前研发团队确认的上线时间。历史文档中的计划不能作为对客承诺。",
+      "body": "# 第三方流媒体 App 使用与 OTA 更新沟通\n\n## 机内联网与播放控制\n\n先确认主机已联网，再从当前应用列表打开可用的 YouTube、Spotify、Apple Music、Smule 或 StarMaker。按应用提示登录，在屏幕内选歌并测试播放。以当前机型和版本实际显示的入口为准。\n\n麦克风实体播放、暂停和切歌键仅控制 **Local Music**，部分型号也支持基础蓝牙播放控制。第三方流媒体 App 不支持这些实体键，请使用 App 内的播放控件。若屏幕操作正常，仅实体键无法切歌，先解释控制范围。\n\n官方教学视频参考 ID 为 `sCTsgLwce_c`、`1Lnbj2-sU8A`、`l1cZt7frhrM`、`DWO5aJ6Bdqw`。发送前核对视频内容与客户界面。\n\n## Spotify 预装入口与禁装第三方 APK\n\nIkarao 机型（如 Shell S1/S2、Break X2 等）已预装 Spotify。在设备主屏点击 **`Music` / `Music Library`** 即可进入 Spotify 并登录使用。\n\n**无需单独下载安装，严禁手动安装第三方 Spotify APK**。第三方版本容易与预装版本冲突，导致闪退或无法登录。若手动安装后出现异常，先卸载手动安装的第三方包，再从主屏 `Music` / `Music Library` 进入。\n\n若仍找不到入口或登录异常，核对当前机型的主屏图标和系统 OTA 版本。官方教学视频参考 ID 为 `1Lnbj2-sU8A`，发送前核对视频界面与客户主屏是否一致。\n\n## 端内 App 已知限制与替代用法\n\n**YouTube 歌单显示数量上限**（如仅显示前 15 首，`1a28f7b2a25a214d`）属于端内客户端或第三方接口的显示限制，非硬件故障。**严禁因此索要 SN 或 10–30 秒视频挂起工单**。仅在全局闪退或无法加载时按动态故障取证。\n\n可直接建议客户打开 `More Apps → YouTube Web` 网页端、搜索单曲播放或把长歌单拆成短歌单，也可通过手机蓝牙播放伴奏。\n\n**建曲库与歌词/输入边界**。先区分在线流媒体歌单与本地 U 盘/TF 卡曲库。未核实具体机型时，不承诺离线歌词同步或支持特定第三方输入法。\n\n## 先判断客户遇到的具体问题\n\n| 痛点 | 判断与处理 |\n| --- | --- |\n| 真实硬件故障 | 确认故障能否在 Local Music 等其他音源复现，记录异常部件和复现条件后转相应硬件排查。 |\n| 使用方法误解 | 若仅在第三方 App 内无法用麦克风切歌，说明按键适用范围，并指引屏幕操作。 |\n| 物流响应摩擦 | 若客户在等待到货或回复，先核查物流节点和上次跟进记录，说明已确认的进度与下一步。 |\n| 场景期望错位 | 若大功率派对机型在小房间最低音量仍偏大，引导分别细调主音量、伴奏音量和麦克风音量。选型时可对比便携 Shell 系列。 |\n\n## OTA 后列表或界面变化\n\n先确认更新后缺少的入口、当前界面和客户想完成的操作。说明固件更新旨在修复第三方 App 闪退并改善底层兼容性，系统不支持固件降级回退。按客户当前可见的入口提供替代路径，例如打开 `More Apps -> YouTube Web`，或将机内相关 App 升级到当前可用的最新版本。\n\n**英文参考**\n\nI’m sorry the update made it harder to find the app you use. The firmware update was designed to address third-party app crashes and improve compatibility. The system doesn’t support rolling back to an earlier firmware version. If you see YouTube Web under More Apps, you can open it there. For other apps, please check whether a newer version is available on the speaker. If you still can’t find the app, please tell us its name and what you see under More Apps so we can guide you.\n\n## 已剔除的旧飞书口径\n\n严禁承诺下次 OTA 会重新预装 Netflix 或任何特定未经授权的第三方 App。严禁提供未经当前研发团队确认的上线时间。历史文档中的计划不能作为对客承诺。",
       "channels": [
         "ALL"
       ],
@@ -161,6 +166,7 @@
       "headings": [
         "第三方流媒体 App 使用与 OTA 更新沟通",
         "机内联网与播放控制",
+        "Spotify 预装入口与禁装第三方 APK",
         "端内 App 已知限制与替代用法",
         "先判断客户遇到的具体问题",
         "OTA 后列表或界面变化",
@@ -188,6 +194,10 @@
           "heading": "机内联网与播放控制"
         },
         {
+          "content": "Ikarao 机型（如 Shell S1/S2、Break X2 等）已预装 Spotify。在设备主屏点击 **`Music` / `Music Library`** 即可进入 Spotify 并登录使用。\n\n**无需单独下载安装，严禁手动安装第三方 Spotify APK**。第三方版本容易与预装版本冲突，导致闪退或无法登录。若手动安装后出现异常，先卸载手动安装的第三方包，再从主屏 `Music` / `Music Library` 进入。\n\n若仍找不到入口或登录异常，核对当前机型的主屏图标和系统 OTA 版本。官方教学视频参考 ID 为 `1Lnbj2-sU8A`，发送前核对视频界面与客户主屏是否一致。",
+          "heading": "Spotify 预装入口与禁装第三方 APK"
+        },
+        {
           "content": "**YouTube 歌单显示数量上限**（如仅显示前 15 首，`1a28f7b2a25a214d`）属于端内客户端或第三方接口的显示限制，非硬件故障。**严禁因此索要 SN 或 10–30 秒视频挂起工单**。仅在全局闪退或无法加载时按动态故障取证。\n\n可直接建议客户打开 `More Apps → YouTube Web` 网页端、搜索单曲播放或把长歌单拆成短歌单，也可通过手机蓝牙播放伴奏。\n\n**建曲库与歌词/输入边界**。先区分在线流媒体歌单与本地 U 盘/TF 卡曲库。未核实具体机型时，不承诺离线歌词同步或支持特定第三方输入法。",
           "heading": "端内 App 已知限制与替代用法"
         },
@@ -213,7 +223,7 @@
       "summary": "先确认主机已联网，再从当前应用列表打开可用的 YouTube、Spotify、Apple Music、Smule 或 StarMaker。按应用提示登录，在屏幕内选歌并测试播放。以当前机型和版本实际显示的入口为准。",
       "title": "第三方流媒体 App 使用与 OTA 更新沟通",
       "turn_stage": "any",
-      "updated_at": "2026-12-24"
+      "updated_at": "2026-12-29"
     },
     {
       "body": "# 情绪与业务风险双轴分诊\n\n先看客户自己的表述。E1 平静，E2 挫败或至少两轮催办，E3 明确敌意、欺诈指控或争议威胁。独立标记安全、差评拒付、退换退款、开封二手、多次排查催办、活动送礼期限、硬件严重故障、物流丢件，可多选。\n\n本轮按 POLICY 排序。P1 已解决或无需处理，P2 常规咨询，P3 功能受阻或等待办理，P4 近期截止或反复失败，P5 当前危险或不可挽回的最后期限。情绪决定语气，不能直接换算成 P 档。历史危险与退运仍需人工复核。\n\n- 抽屉 5 先核对已有证据。即使 E1，当前冒烟也要 P5，立即停用、标记 AI-Escalation 转人工，只收已有资料，禁止要求复现。某部件无烟不能抵消另一部件冒烟。\n- 抽屉 6 对 E2/E3 先承认不便，再给可核实的下一步。婚礼急用先核实日期，反复失败跳过重复步骤。禁止利益换评、推回经销商、平台外付款、擅自承诺退款或换机、保证送达日期。\n\n[安全词表](guardrail-rules/safety-lexicon.yaml)、[情绪](guardrail-rules/emotion-factors.yaml)、[业务与优先级](guardrail-rules/business-risks-and-priority.yaml) 在知识库维护，执行由代码确定性硬拦截，绝不降级为普通 RAG。新增词须同步验证运行时代码，定标集仅供评测。",
@@ -2145,9 +2155,15 @@
         "show lyrics on tv",
         "connect to tv projector",
         "external speaker setup",
-        "lyrics on projector"
+        "lyrics on projector",
+        "TWS pairing",
+        "connect two speakers",
+        "pair two speakers",
+        "pair two Break X1",
+        "pair two Break X2",
+        "wireless speaker pairing"
       ],
-      "body": "# 家庭影院接线与跨区选购\n\n覆盖 case_sop.json 场景 05.1、05.2、05.3、05.4。\n\n## 05.1 跨国购买与送礼\n\n核购买地、实际使用国、必需功能和到货期限。分别核配送、当地售后及供电。将原配适配器铭牌输入电压、频率及插头与当地规格比对，转接插头不能变压。官网无法配送时先人工核当地渠道。\n\n## 05.2 中文使用与跨区支付\n\n逐项确认系统界面是否可选中文、键盘能否输入中文、目标应用在当地曲库能否搜到并完整播放指定歌曲、账号地区和支付方式能否订阅。注册或付款受限交平台支持，勿清数据、侧载未知安装包或绕区支付。\n\n## 05.3 多问对比与户外使用\n\n按来信顺序逐机型比较连续排歌、手机点歌、应用兼容和户外条件，每项写明支持条件或待核事项。预装应用不能证明全部功能可用。户外按对应型号手册核防泼水等级，未确认时避雨避水，防泼水不代表能浸水。\n\n## 05.4 电视、投影与功放组合\n\n先明确要显示歌词、输出伴奏还是混入麦克风人声，核每台设备端口方向与线材。以下接法以对应机型具备所列接口和输出能力为前提。\n\n- 只需大屏歌词，主机 HDMI OUT 接电视或投影 HDMI IN，选对应输入，核主机能否继续出声。\n- 通过功放转接，主机 HDMI OUT 接功放 HDMI IN，功放 HDMI OUT 接屏幕。先核功放视频透传和音频支持。\n- 画面直连屏幕、声音另走功放时，核主机音频输出与功放输入是否匹配。分别验证伴奏、人声及同步输出，未确认混音或双路能力前不建议购买转接线。",
+      "body": "# 家庭影院接线与跨区选购\n\n覆盖 case_sop.json 场景 05.1、05.2、05.3、05.4。\n\n## 05.1 跨国购买与送礼\n\n核购买地、实际使用国、必需功能和到货期限。分别核配送、当地售后及供电。将原配适配器铭牌输入电压、频率及插头与当地规格比对，转接插头不能变压。官网无法配送时先人工核当地渠道。\n\n## 05.2 中文使用与跨区支付\n\n逐项确认系统界面是否可选中文、键盘能否输入中文、目标应用在当地曲库能否搜到并完整播放指定歌曲、账号地区和支付方式能否订阅。注册或付款受限交平台支持，勿清数据、侧载未知安装包或绕区支付。\n\n## 05.3 多问对比与户外使用\n\n按来信顺序逐机型比较连续排歌、手机点歌、应用兼容和户外条件，每项写明支持条件或待核事项。预装应用不能证明全部功能可用。户外按对应型号手册核防泼水等级，未确认时避雨避水，防泼水不代表能浸水。\n\n## 05.4 电视、投影与功放组合\n\n先明确要显示歌词、输出伴奏还是混入麦克风人声，核每台设备端口方向与线材。以下接法以对应机型具备所列接口和输出能力为前提。\n\n- 只需大屏歌词，主机 HDMI OUT 接电视或投影 HDMI IN，选对应输入，核主机能否继续出声。\n- 通过功放转接，主机 HDMI OUT 接功放 HDMI IN，功放 HDMI OUT 接屏幕。先核功放视频透传和音频支持。\n- 画面直连屏幕、声音另走功放时，核主机音频输出与功放输入是否匹配。分别验证伴奏、人声及同步输出，未确认混音或双路能力前不建议购买转接线。\n\n## TWS 双机无线串联支持边界\n\n当前在售及现行全系 Ikarao 机型（Break X1/X2、Shell S1/S2/S3 等）均**不支持 TWS 双机无线串联配对**。\n\n客户问 “Can I connect two speakers wirelessly?” 时，首轮回复即明确说明不支持。**严禁承诺**可通过 TWS 或蓝牙无线串联两台 Ikarao 音箱同步出声，避免误导选购或引发退货。\n\n若客户想外接另一台音箱扩声，先核对具体机型的接口，仅按实际能力说明有线 `3.5 mm AUX OUT` 输出。Break X1/X2、Shell S1/S2 连接 `AUX OUT` 时，**机身内置扬声器会自动静音**，主机与外接音箱无法同时出声（详见 `products-media-formats-and-io-capabilities`）。其余机型未核实前，不承诺主机与外接音箱同时出声。",
       "channels": [
         "ALL"
       ],
@@ -2158,7 +2174,8 @@
         "05.1 跨国购买与送礼",
         "05.2 中文使用与跨区支付",
         "05.3 多问对比与户外使用",
-        "05.4 电视、投影与功放组合"
+        "05.4 电视、投影与功放组合",
+        "TWS 双机无线串联支持边界"
       ],
       "id": "troubleshooting-home-theater-and-buying-setup",
       "models": [
@@ -2188,6 +2205,10 @@
         {
           "content": "先明确要显示歌词、输出伴奏还是混入麦克风人声，核每台设备端口方向与线材。以下接法以对应机型具备所列接口和输出能力为前提。\n\n- 只需大屏歌词，主机 HDMI OUT 接电视或投影 HDMI IN，选对应输入，核主机能否继续出声。\n- 通过功放转接，主机 HDMI OUT 接功放 HDMI IN，功放 HDMI OUT 接屏幕。先核功放视频透传和音频支持。\n- 画面直连屏幕、声音另走功放时，核主机音频输出与功放输入是否匹配。分别验证伴奏、人声及同步输出，未确认混音或双路能力前不建议购买转接线。",
           "heading": "05.4 电视、投影与功放组合"
+        },
+        {
+          "content": "当前在售及现行全系 Ikarao 机型（Break X1/X2、Shell S1/S2/S3 等）均**不支持 TWS 双机无线串联配对**。\n\n客户问 “Can I connect two speakers wirelessly?” 时，首轮回复即明确说明不支持。**严禁承诺**可通过 TWS 或蓝牙无线串联两台 Ikarao 音箱同步出声，避免误导选购或引发退货。\n\n若客户想外接另一台音箱扩声，先核对具体机型的接口，仅按实际能力说明有线 `3.5 mm AUX OUT` 输出。Break X1/X2、Shell S1/S2 连接 `AUX OUT` 时，**机身内置扬声器会自动静音**，主机与外接音箱无法同时出声（详见 `products-media-formats-and-io-capabilities`）。其余机型未核实前，不承诺主机与外接音箱同时出声。",
+          "heading": "TWS 双机无线串联支持边界"
         }
       ],
       "source_ref": [
@@ -2199,7 +2220,7 @@
       "summary": "核购买地、实际使用国、必需功能和到货期限。分别核配送、当地售后及供电。将原配适配器铭牌输入电压、频率及插头与当地规格比对，转接插头不能变压。官网无法配送时先人工核当地渠道。",
       "title": "家庭影院接线与跨区选购",
       "turn_stage": "any",
-      "updated_at": "2026-12-16"
+      "updated_at": "2026-12-29"
     },
     {
       "body": "# 麦克风首封排查与 60 秒自查图解\n\n## 历史样本与首封原则\n\n139 例实质麦克风工单中，103 例涉及故障排查。其中 **43.7%（45/103）** 属于伪故障、使用误解或兼容问题，包括透明保护膜未撕、满电红灯灭被误判为不充电、Mic Priority 压低伴奏、用实体键控制流媒体、X1/X2 的 a/b 版错配，以及误扔泡棉或独立小盒中的麦克风。另 **56.3%（58/103）** 为硬件或触点故障。比例仅用于安排排查顺序，个案需按现象分流。\n\n## 60 秒一页图文指南（人工审稿参考）\n\n按下表配图，只向客户展示符合其症状的格子。**04.1 首封只取保护膜和共同供电两项，不附整页，不换槽，不索取订单号或 SN。**\n\n| 格 | 配图 | 自查说明 |\n| --- | --- | --- |\n| ① | 麦底与红灯特写 | 撕除出厂透明绝缘保护膜，轻擦金色触点。红灯亮表示正在充电，刚放上即灭可能已充至 100%。带 USB-C 口的外置款（如 MICBOX PRO）可用接入 5V 电源的 USB-C 线交叉测试。 |\n| ② | 磁吸落座与电源 | 对准磁吸位置，确认麦克风落到底。确认主机已开机或底座已接合规电源。 |\n| ③ | 双麦与单麦分支 | **04.1 双麦均不充**只查共同供电与保护膜。**04.2 一支正常、一支不充**才左右换槽。异常跟着麦走，指向该支麦克风。异常留在原槽，指向机身槽位。 |\n| ④ | 设置页与版本行 | **04.3 已连接且亮灯但无声或断音**，若说话时伴奏变小，关闭 Mic Priority / Music Ducking。麦克风仍无声或断音时，进入 Settings > About，连点 About **5 次**，拍下 Microphone RX Version。 |\n| ⑤ | 包装夹层与主机标签 | 开箱缺麦先查黑泡棉与独立小麦盒。增配或替换 Break X1/X2 麦克风时，核对主机 SN **第 5 位字母**，如 BKX1a... 与 BKX1b...。a 与 b 频段互不兼容。 |\n\n## 场景 A · 04.1 双麦均不充\n\nPlease make sure the speaker is on or the charging dock is connected to a compatible power supply. Check that the clear protective film has been removed from the bottom of both microphones. Do either of the red charging lights come on now?\n\n## 场景 B · 04.2 单麦异常或 04.3 已连接但无声\n\n人工按症状选用对应英文段。仅无声时跳过换槽。\n\n**04.2** If one microphone charges normally and the other doesn’t, please swap the two microphones between the left and right slots. Does the same microphone still fail to charge, or does the problem stay with the same slot?\n\n**04.3** If the music drops in volume when you speak, please turn off Mic Priority (Music Ducking). If the microphone is connected and its light is on but your voice is silent or cuts out, please go to Settings > About, tap About five times, and send us a photo of the Microphone RX Version line.",
@@ -2527,7 +2548,7 @@
       "updated_at": "2026-12-17"
     }
   ],
-  "content_digest": "e5ebb078878118c2b2c9b34639b56934627c365a019a7f4abfc41b3eaf5ed8c8",
+  "content_digest": "703d84af092f754c863f47fb91f4a1e532477f4f17aac78842a1a369d530eba0",
   "excluded_cards": [
     {
       "id": "apps-account-password-email-error-and-parental-control",
