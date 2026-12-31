@@ -1,6 +1,6 @@
 # Ikarao 售后知识库
 
-六个核心库共 49 张卡片，43 张 `ready` 可供检索，6 张 `review` 待人工确认。先核对[机型](01-products/official-links/manuals-and-video-tutorials.md)、[硬件版本](01-products/revisions-sn/sn-and-hardware-revisions.md)和购买渠道，再选处理步骤。
+六个核心库共 52 张卡片，50 张 `ready` 可供检索，2 张社交媒体私信卡保留 `review`，与邮件渠道隔离。先核对[机型](01-products/official-links/manuals-and-video-tutorials.md)、[硬件版本](01-products/revisions-sn/sn-and-hardware-revisions.md)和购买渠道，再选处理步骤。
 
 | 目录 | 用途 |
 |---|---|
@@ -35,7 +35,7 @@ python3 knowledge-base/scripts/eval_kb_retrieval.py --min-top3 0.95
 python3 -m unittest discover -s knowledge-base/tests -v
 ```
 
-[知识库 CI 模板](ci/knowledge-base-ci.yml)定义了对知识库或工作流变更的 push 和 pull request 检查（卡片校验、37 条护栏回归、索引比对、51 条黄金查询评测和单元测试）。将模板复制到 `.github/workflows/knowledge-base-ci.yml`（推送需 GitHub Token 具备 `workflow` 权限）即可启用自动 CI。评测命令要求 Top-3 ≥ 95% 且零泄漏，单测另核对 51 条全部命中 Top-3。本地 `raw-sources/pdfs/` 下的 PDF 不入库，CI 不单独运行官网资料核验。
+[知识库 CI 模板](ci/knowledge-base-ci.yml)定义了对知识库或工作流变更的 push 和 pull request 检查（卡片校验、37 条护栏回归、索引比对、57 条黄金查询评测和单元测试）。将模板复制到 `.github/workflows/knowledge-base-ci.yml`（推送需 GitHub Token 具备 `workflow` 权限）即可启用自动 CI。评测命令要求 Top-3 ≥ 95% 且零泄漏，单测另核对 57 条全部命中 Top-3。本地 `raw-sources/pdfs/` 下的 PDF 不入库，CI 不单独运行官网资料核验。
 
 ## 集中审批
 

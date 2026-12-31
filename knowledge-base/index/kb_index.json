@@ -2,6 +2,63 @@
   "cards": [
     {
       "aliases_en": [
+        "reset my password",
+        "forgot password",
+        "incorrect email on startup",
+        "parental controls",
+        "parental control PIN"
+      ],
+      "body": "# 密码重置三场景、开机邮箱报错与家长控制 OTA 排查\n\n## Level 0 · 密码重置\n\n若明确显示 `Exit Administrator Mode`，跳过下列重置路径。禁止猜测密码或 PIN、恢复出厂设置或套用 KaraFun 闪退排障。收集提示画面清晰照片和设备 SN，转技术团队核查。\n\n首封按已知场景直接给步骤。场景不明时，同封列出以下三条路径，避免只反问“哪个密码”（`1a23c4681a8d263d`、`1a25b873f8b2d702`）。文字即可，严禁索取密码、PIN 或验证码。\n\n1. **Ikarao 官网账号**　在官网登录页选择 `Forgot password`，用注册邮箱接收重置邮件。\n2. **KaraFun 会员账号**　在 KaraFun 登录页重置密码。未收到邮件时核对邮箱拼写并查看垃圾邮件箱。\n3. **主机锁屏或家长控制 PIN**　按实际机型和系统版本交技术核查解锁方案，禁止套用其他机型的菜单。\n\n## Level 0 → 1 · 开机提示“邮箱错误”（incorrect email on startup）\n\n- 先确认报错页面及所属 App，核对邮箱拼写、首尾空格、网络连通性和系统日期/时区。严禁套用 KaraFun 6 个月试用流程（`1a2761ac4f57eac5`）。\n- 仍失败时只补缺失的静态报错截图、脱敏邮箱和 SN，提醒遮挡截图中的个人信息，转人工核查绑定关系，免拍视频。\n\n## Level 1 · 家长控制（Parental Controls）OTA 推送资格\n\n- **Shell S3**　到 `Settings > Parental Controls` 查看。功能分批开放，未见入口时交技术核查推送资格。\n- **Shell S1**　严禁照搬 S3 菜单（`1a25adf16b35b194`）。只需提供 `Settings > About` 当前固件版本号和 SN，静态照片或文字均可，**免拍视频**。交技术确认 OTA 推送资格，不预先承诺推送。",
+      "channels": [
+        "ALL"
+      ],
+      "domain": "03-apps-and-services",
+      "hardware_rev": "ALL",
+      "headings": [
+        "密码重置三场景、开机邮箱报错与家长控制 OTA 排查",
+        "Level 0 · 密码重置",
+        "Level 0 → 1 · 开机提示“邮箱错误”（incorrect email on startup）",
+        "Level 1 · 家长控制（Parental Controls）OTA 推送资格"
+      ],
+      "id": "apps-account-password-email-error-and-parental-control",
+      "models": [
+        "ALL"
+      ],
+      "path": "03-apps-and-services/account-password-email-error-and-parental-control.md",
+      "regions": [
+        "GLOBAL"
+      ],
+      "sections": [
+        {
+          "content": "",
+          "heading": "密码重置三场景、开机邮箱报错与家长控制 OTA 排查"
+        },
+        {
+          "content": "若明确显示 `Exit Administrator Mode`，跳过下列重置路径。禁止猜测密码或 PIN、恢复出厂设置或套用 KaraFun 闪退排障。收集提示画面清晰照片和设备 SN，转技术团队核查。\n\n首封按已知场景直接给步骤。场景不明时，同封列出以下三条路径，避免只反问“哪个密码”（`1a23c4681a8d263d`、`1a25b873f8b2d702`）。文字即可，严禁索取密码、PIN 或验证码。\n\n1. **Ikarao 官网账号**　在官网登录页选择 `Forgot password`，用注册邮箱接收重置邮件。\n2. **KaraFun 会员账号**　在 KaraFun 登录页重置密码。未收到邮件时核对邮箱拼写并查看垃圾邮件箱。\n3. **主机锁屏或家长控制 PIN**　按实际机型和系统版本交技术核查解锁方案，禁止套用其他机型的菜单。",
+          "heading": "Level 0 · 密码重置"
+        },
+        {
+          "content": "- 先确认报错页面及所属 App，核对邮箱拼写、首尾空格、网络连通性和系统日期/时区。严禁套用 KaraFun 6 个月试用流程（`1a2761ac4f57eac5`）。\n- 仍失败时只补缺失的静态报错截图、脱敏邮箱和 SN，提醒遮挡截图中的个人信息，转人工核查绑定关系，免拍视频。",
+          "heading": "Level 0 → 1 · 开机提示“邮箱错误”（incorrect email on startup）"
+        },
+        {
+          "content": "- **Shell S3**　到 `Settings > Parental Controls` 查看。功能分批开放，未见入口时交技术核查推送资格。\n- **Shell S1**　严禁照搬 S3 菜单（`1a25adf16b35b194`）。只需提供 `Settings > About` 当前固件版本号和 SN，静态照片或文字均可，**免拍视频**。交技术确认 OTA 推送资格，不预先承诺推送。",
+          "heading": "Level 1 · 家长控制（Parental Controls）OTA 推送资格"
+        }
+      ],
+      "source_ref": [
+        "03-apps-and-services/karafun-6month-membership.md",
+        "02-troubleshooting/system-firmware-and-network.md",
+        "schema/trusted_sources.json"
+      ],
+      "status": "ready",
+      "summary": "若明确显示 `Exit Administrator Mode`，跳过下列重置路径。禁止猜测密码或 PIN、恢复出厂设置或套用 KaraFun 闪退排障。收集提示画面清晰照片和设备 SN，转技术团队核查。",
+      "title": "密码重置三场景、开机邮箱报错与家长控制 OTA 排查",
+      "turn_stage": "first_reply_self_check",
+      "updated_at": "2026-12-31"
+    },
+    {
+      "aliases_en": [
         "6-month free trial",
         "karafun subscription",
         "karafun sign up stuck",
@@ -93,9 +150,14 @@
         "karafun keeps crashing",
         "hdmi blackout during playback",
         "hdmi screen flicker",
-        "app install login error"
+        "app install login error",
+        "YouTube black screen after Christmas update",
+        "YouTube spinning circle",
+        "Christmas theme OTA",
+        "HDMI drops out during playback",
+        "Stingray Karaoke crashes on launch"
       ],
-      "body": "# 已知软件与固件回归热表｜闪退、HDMI 断流与预装镜像异常（动态维护）\n\n## Break X1｜启动 KaraFun 后闪退回桌面\n\nDevice `1.4.37` + KaraFun `1.3.17`。清缓存、重启均无效，系统提示无可用更新。证据为 `1a2a3c1fb9e822f0`、`1a2a57f0b58853eb`。\n\n**严禁因 “home screen” 误判为屏幕硬件故障（`03.3`）或直接按硬件故障退机。** 向客户说明这是已知软件兼容异常，收集 SN、系统版本号和 App 版本号，转技术团队（`AI-Escalation`）。临近节日或演出时，优先建议用 YouTube 或蓝牙播放伴奏应急。\n\n## Break X2｜播放歌曲时电视 HDMI 画面间歇丢失\n\nFirmware `0.4.69`。菜单与暂停画面稳定，仅开始播放后间歇黑屏。证据为 `1a2a438767623e24`。\n\n按固件回归处理，勿判为屏幕或 HDMI 接口损坏。向客户重申**不支持固件降级回退**，收集 SN 和电视型号，转技术团队跟进补丁方案。\n\n## Shell S1｜预装应用安装或登录异常\n\nSN 批次 `SHS1a 2508` 在 Batch 2 中有 `8/16 = 50%` 的案例涉及 App 安装或登录，硬件故障仅 1 例。优先引导客户在 `Settings > About > Check for Updates` 检查更新，再排查账号和网络，避免误判为硬件缺陷。",
+      "body": "# 已知软件与固件回归热表｜闪退、HDMI 断流与预装镜像异常（动态维护）\n\n## Break X1｜启动 KaraFun 后闪退回桌面\n\nDevice `1.4.37` + KaraFun `1.3.17`。清缓存、重启均无效，系统提示无可用更新。证据为 `1a2a3c1fb9e822f0`、`1a2a57f0b58853eb`。\n\n**严禁因 “home screen” 误判为屏幕硬件故障（`03.3`）或直接按硬件故障退机。** 向客户说明这是已知软件兼容异常，收集 SN、系统版本号和 App 版本号，转技术团队（`AI-Escalation`）。临近节日或演出时，优先建议用 YouTube 或蓝牙播放伴奏应急。\n\n## Break X2｜播放歌曲时电视 HDMI 画面间歇丢失\n\nFirmware `0.4.69`。菜单与暂停画面稳定，仅在 YouTube 或 Apple Music 播放期间电视 HDMI 间歇黑屏、断流。证据为 `1a2a438767623e24`。\n\n按固件回归处理，勿判为屏幕或 HDMI 接口损坏。向客户重申**不支持固件降级回退**，不承诺或指导非官方降级。收集 SN、固件版本、电视型号和 HDMI 连接详情（直连或经其他设备转接、所用端口），转技术团队跟进。\n\n## Shell S1｜预装应用安装或登录异常\n\nSN 批次 `SHS1a 2508` 在 Batch 2 中有 `8/16 = 50%` 的案例涉及 App 安装或登录，硬件故障仅 1 例。优先引导客户在 `Settings > About > Check for Updates` 检查更新，再排查账号和网络，避免误判为硬件缺陷。\n\n## 12 月圣诞主题 OTA 后 YouTube 搜索正常、播放黑屏转圈（Christmas update）\n\n圣诞主题更新后能搜到视频，但点击播放一直黑屏转圈（YouTube black screen / spinning circle）。技术团队正在排查，不承诺回滚或修复日期。请先检查机内 YouTube App 是否有更新，也可暂用 `More Apps → YouTube Web` 播放。若仍转圈，收集设备 SN、系统版本和显示播放黑屏转圈的短视频，转技术团队。\n\n## Shell S2｜Stingray Karaoke 启动即闪退（crash on launch）\n\n先对打开 Stingray Karaoke 就闪退表示歉意，尤其要回应已付费订阅却无法使用的困扰。收集设备 SN、系统版本、Stingray Karaoke 应用版本和启动闪退短视频，转技术团队核查。不要套用其他应用的账号或会员激活流程。",
       "channels": [
         "ALL"
       ],
@@ -105,13 +167,17 @@
         "已知软件与固件回归热表｜闪退、HDMI 断流与预装镜像异常（动态维护）",
         "Break X1｜启动 KaraFun 后闪退回桌面",
         "Break X2｜播放歌曲时电视 HDMI 画面间歇丢失",
-        "Shell S1｜预装应用安装或登录异常"
+        "Shell S1｜预装应用安装或登录异常",
+        "12 月圣诞主题 OTA 后 YouTube 搜索正常、播放黑屏转圈（Christmas update）",
+        "Shell S2｜Stingray Karaoke 启动即闪退（crash on launch）"
       ],
       "id": "apps-known-software-regressions-hotlist",
       "models": [
         "Break X1",
         "Break X2",
-        "Shell S1"
+        "Shell S1",
+        "Shell S2",
+        "Shell S3"
       ],
       "path": "03-apps-and-services/known-software-regressions-hotlist.md",
       "regions": [
@@ -127,22 +193,34 @@
           "heading": "Break X1｜启动 KaraFun 后闪退回桌面"
         },
         {
-          "content": "Firmware `0.4.69`。菜单与暂停画面稳定，仅开始播放后间歇黑屏。证据为 `1a2a438767623e24`。\n\n按固件回归处理，勿判为屏幕或 HDMI 接口损坏。向客户重申**不支持固件降级回退**，收集 SN 和电视型号，转技术团队跟进补丁方案。",
+          "content": "Firmware `0.4.69`。菜单与暂停画面稳定，仅在 YouTube 或 Apple Music 播放期间电视 HDMI 间歇黑屏、断流。证据为 `1a2a438767623e24`。\n\n按固件回归处理，勿判为屏幕或 HDMI 接口损坏。向客户重申**不支持固件降级回退**，不承诺或指导非官方降级。收集 SN、固件版本、电视型号和 HDMI 连接详情（直连或经其他设备转接、所用端口），转技术团队跟进。",
           "heading": "Break X2｜播放歌曲时电视 HDMI 画面间歇丢失"
         },
         {
           "content": "SN 批次 `SHS1a 2508` 在 Batch 2 中有 `8/16 = 50%` 的案例涉及 App 安装或登录，硬件故障仅 1 例。优先引导客户在 `Settings > About > Check for Updates` 检查更新，再排查账号和网络，避免误判为硬件缺陷。",
           "heading": "Shell S1｜预装应用安装或登录异常"
+        },
+        {
+          "content": "圣诞主题更新后能搜到视频，但点击播放一直黑屏转圈（YouTube black screen / spinning circle）。技术团队正在排查，不承诺回滚或修复日期。请先检查机内 YouTube App 是否有更新，也可暂用 `More Apps → YouTube Web` 播放。若仍转圈，收集设备 SN、系统版本和显示播放黑屏转圈的短视频，转技术团队。",
+          "heading": "12 月圣诞主题 OTA 后 YouTube 搜索正常、播放黑屏转圈（Christmas update）"
+        },
+        {
+          "content": "先对打开 Stingray Karaoke 就闪退表示歉意，尤其要回应已付费订阅却无法使用的困扰。收集设备 SN、系统版本、Stingray Karaoke 应用版本和启动闪退短视频，转技术团队核查。不要套用其他应用的账号或会员激活流程。",
+          "heading": "Shell S2｜Stingray Karaoke 启动即闪退（crash on launch）"
         }
       ],
       "source_ref": [
-        "conversation://145a13f9-dfd5-4b7a-996f-4ff77c079e2b"
+        "conversation://145a13f9-dfd5-4b7a-996f-4ff77c079e2b",
+        "1a2b83a6bcb3a902",
+        "1a2b4e78c4affca5",
+        "1a2a438767623e24",
+        "1a2bf43d1851b6e9"
       ],
       "status": "ready",
       "summary": "Device `1.4.37` + KaraFun `1.3.17`。清缓存、重启均无效，系统提示无可用更新。证据为 `1a2a3c1fb9e822f0`、`1a2a57f0b58853eb`。",
       "title": "已知软件与固件回归热表｜闪退、HDMI 断流与预装镜像异常（动态维护）",
       "turn_stage": "first_reply_self_check",
-      "updated_at": "2026-12-28"
+      "updated_at": "2026-12-31"
     },
     {
       "aliases_en": [
@@ -155,9 +233,14 @@
         "spotify missing",
         "where is spotify",
         "music library",
-        "download spotify app"
+        "download spotify app",
+        "lyrics not displaying",
+        "Spotify has no lyrics",
+        "lyrics not showing",
+        "Bluetooth lyrics",
+        "preinstalled Spotify"
       ],
-      "body": "# 第三方流媒体 App 使用与 OTA 更新沟通\n\n## 机内联网与播放控制\n\n先确认主机已联网，再从当前应用列表打开可用的 YouTube、Spotify、Apple Music、Smule 或 StarMaker。按应用提示登录，在屏幕内选歌并测试播放。以当前机型和版本实际显示的入口为准。\n\n麦克风实体播放、暂停和切歌键仅控制 **Local Music**，部分型号也支持基础蓝牙播放控制。第三方流媒体 App 不支持这些实体键，请使用 App 内的播放控件。若屏幕操作正常，仅实体键无法切歌，先解释控制范围。\n\n官方教学视频参考 ID 为 `sCTsgLwce_c`、`1Lnbj2-sU8A`、`l1cZt7frhrM`、`DWO5aJ6Bdqw`。发送前核对视频内容与客户界面。\n\n## Spotify 预装入口与禁装第三方 APK\n\nIkarao 机型（如 Shell S1/S2、Break X2 等）已预装 Spotify。在设备主屏点击 **`Music` / `Music Library`** 即可进入 Spotify 并登录使用。\n\n**无需单独下载安装，严禁手动安装第三方 Spotify APK**。第三方版本容易与预装版本冲突，导致闪退或无法登录。若手动安装后出现异常，先卸载手动安装的第三方包，再从主屏 `Music` / `Music Library` 进入。\n\n若仍找不到入口或登录异常，核对当前机型的主屏图标和系统 OTA 版本。官方教学视频参考 ID 为 `1Lnbj2-sU8A`，发送前核对视频界面与客户主屏是否一致。\n\n## 端内 App 已知限制与替代用法\n\n**YouTube 歌单显示数量上限**（如仅显示前 15 首，`1a28f7b2a25a214d`）属于端内客户端或第三方接口的显示限制，非硬件故障。**严禁因此索要 SN 或 10–30 秒视频挂起工单**。仅在全局闪退或无法加载时按动态故障取证。\n\n可直接建议客户打开 `More Apps → YouTube Web` 网页端、搜索单曲播放或把长歌单拆成短歌单，也可通过手机蓝牙播放伴奏。\n\n**建曲库与歌词/输入边界**。先区分在线流媒体歌单与本地 U 盘/TF 卡曲库。未核实具体机型时，不承诺离线歌词同步或支持特定第三方输入法。\n\n## 先判断客户遇到的具体问题\n\n| 痛点 | 判断与处理 |\n| --- | --- |\n| 真实硬件故障 | 确认故障能否在 Local Music 等其他音源复现，记录异常部件和复现条件后转相应硬件排查。 |\n| 使用方法误解 | 若仅在第三方 App 内无法用麦克风切歌，说明按键适用范围，并指引屏幕操作。 |\n| 物流响应摩擦 | 若客户在等待到货或回复，先核查物流节点和上次跟进记录，说明已确认的进度与下一步。 |\n| 场景期望错位 | 若大功率派对机型在小房间最低音量仍偏大，引导分别细调主音量、伴奏音量和麦克风音量。选型时可对比便携 Shell 系列。 |\n\n## OTA 后列表或界面变化\n\n先确认更新后缺少的入口、当前界面和客户想完成的操作。说明固件更新旨在修复第三方 App 闪退并改善底层兼容性，系统不支持固件降级回退。按客户当前可见的入口提供替代路径，例如打开 `More Apps -> YouTube Web`，或将机内相关 App 升级到当前可用的最新版本。\n\n**英文参考**\n\nI’m sorry the update made it harder to find the app you use. The firmware update was designed to address third-party app crashes and improve compatibility. The system doesn’t support rolling back to an earlier firmware version. If you see YouTube Web under More Apps, you can open it there. For other apps, please check whether a newer version is available on the speaker. If you still can’t find the app, please tell us its name and what you see under More Apps so we can guide you.\n\n## 已剔除的旧飞书口径\n\n严禁承诺下次 OTA 会重新预装 Netflix 或任何特定未经授权的第三方 App。严禁提供未经当前研发团队确认的上线时间。历史文档中的计划不能作为对客承诺。",
+      "body": "# 第三方流媒体 App 使用与 OTA 更新沟通\n\n## 机内联网与播放控制\n\n先确认主机已联网，再从当前应用列表打开可用的 YouTube、Spotify、Apple Music、Smule 或 StarMaker。按应用提示登录，在屏幕内选歌并测试播放。以当前机型和版本实际显示的入口为准。\n\n麦克风实体播放、暂停和切歌键仅控制 **Local Music**，部分型号也支持基础蓝牙播放控制。第三方流媒体 App 不支持这些实体键，请使用 App 内的播放控件。若屏幕操作正常，仅实体键无法切歌，先解释控制范围。\n\n官方教学视频参考 ID 为 `sCTsgLwce_c`、`1Lnbj2-sU8A`、`l1cZt7frhrM`、`DWO5aJ6Bdqw`。发送前核对视频内容与客户界面。\n\n## Spotify 预装入口与禁装第三方 APK\n\nIkarao 机型（如 Shell S1/S2/S3、Break X2 等）已预装 Spotify。在设备主屏点击 **`Music` / `Music Library`** 即可进入 Spotify 并登录使用。\n\n**无需单独下载安装，严禁手动安装第三方 Spotify APK**。第三方版本容易与预装版本冲突，导致闪退或无法登录。若手动安装后出现异常，先卸载手动安装的第三方包，再从主屏 `Music` / `Music Library` 进入。\n\n若仍找不到入口或登录异常，核对当前机型的主屏图标和系统 OTA 版本。官方教学视频参考 ID 为 `1Lnbj2-sU8A`，发送前核对视频界面与客户主屏是否一致。\n\n## 歌词不显示（Lyrics Not Displaying）与 Shell S3 自行下载 Spotify 后想退货\n\n1. **歌曲授权**。部分歌曲没有获授权的歌词。同一应用里有些歌显示、有些不显示时，建议换一首有歌词的歌对照，不保证每首歌都能显示。\n2. **播放来源**。手机或平板通过蓝牙（Bluetooth）串流时只传音频，Ikarao 屏幕不会同步显示歌词。建议直接在主机上使用内置 KaraFun 或预装 Spotify 播放。\n\nShell S3 客户因自行下载的 Spotify 不显示歌词而想退货时，先说明主屏 `Music / Music Library` 内已预装官方 Spotify，建议先用内置版测试，严禁手动安装第三方 Spotify APK。若客户仍希望退货，按原渠道退货流程处理，不以测试作为退货前提。\n\n## 端内 App 已知限制与替代用法\n\n**YouTube 歌单显示数量上限**（如仅显示前 15 首，`1a28f7b2a25a214d`）属于端内客户端或第三方接口的显示限制，非硬件故障。**严禁因此索要 SN 或 10–30 秒视频挂起工单**。仅在全局闪退或无法加载时按动态故障取证。\n\n可直接建议客户打开 `More Apps → YouTube Web` 网页端、搜索单曲播放或把长歌单拆成短歌单，也可通过手机蓝牙播放伴奏。\n\n**建曲库与歌词/输入边界**。先区分在线流媒体歌单与本地 U 盘/TF 卡曲库。未核实具体机型时，不承诺离线歌词同步或支持特定第三方输入法。\n\n## 先判断客户遇到的具体问题\n\n| 痛点 | 判断与处理 |\n| --- | --- |\n| 真实硬件故障 | 确认故障能否在 Local Music 等其他音源复现，记录异常部件和复现条件后转相应硬件排查。 |\n| 使用方法误解 | 若仅在第三方 App 内无法用麦克风切歌，说明按键适用范围，并指引屏幕操作。 |\n| 物流响应摩擦 | 若客户在等待到货或回复，先核查物流节点和上次跟进记录，说明已确认的进度与下一步。 |\n| 场景期望错位 | 若大功率派对机型在小房间最低音量仍偏大，引导分别细调主音量、伴奏音量和麦克风音量。选型时可对比便携 Shell 系列。 |\n\n## OTA 后列表或界面变化\n\n先确认更新后缺少的入口、当前界面和客户想完成的操作。说明固件更新旨在修复第三方 App 闪退并改善底层兼容性，系统不支持固件降级回退。按客户当前可见的入口提供替代路径，例如打开 `More Apps -> YouTube Web`，或将机内相关 App 升级到当前可用的最新版本。\n\n**英文参考**\n\nI’m sorry the update made it harder to find the app you use. The firmware update was designed to address third-party app crashes and improve compatibility. The system doesn’t support rolling back to an earlier firmware version. If you see YouTube Web under More Apps, you can open it there. For other apps, please check whether a newer version is available on the speaker. If you still can’t find the app, please tell us its name and what you see under More Apps so we can guide you.\n\n## 已剔除的旧飞书口径\n\n严禁承诺下次 OTA 会重新预装 Netflix 或任何特定未经授权的第三方 App。严禁提供未经当前研发团队确认的上线时间。历史文档中的计划不能作为对客承诺。",
       "channels": [
         "ALL"
       ],
@@ -167,6 +250,7 @@
         "第三方流媒体 App 使用与 OTA 更新沟通",
         "机内联网与播放控制",
         "Spotify 预装入口与禁装第三方 APK",
+        "歌词不显示（Lyrics Not Displaying）与 Shell S3 自行下载 Spotify 后想退货",
         "端内 App 已知限制与替代用法",
         "先判断客户遇到的具体问题",
         "OTA 后列表或界面变化",
@@ -194,8 +278,12 @@
           "heading": "机内联网与播放控制"
         },
         {
-          "content": "Ikarao 机型（如 Shell S1/S2、Break X2 等）已预装 Spotify。在设备主屏点击 **`Music` / `Music Library`** 即可进入 Spotify 并登录使用。\n\n**无需单独下载安装，严禁手动安装第三方 Spotify APK**。第三方版本容易与预装版本冲突，导致闪退或无法登录。若手动安装后出现异常，先卸载手动安装的第三方包，再从主屏 `Music` / `Music Library` 进入。\n\n若仍找不到入口或登录异常，核对当前机型的主屏图标和系统 OTA 版本。官方教学视频参考 ID 为 `1Lnbj2-sU8A`，发送前核对视频界面与客户主屏是否一致。",
+          "content": "Ikarao 机型（如 Shell S1/S2/S3、Break X2 等）已预装 Spotify。在设备主屏点击 **`Music` / `Music Library`** 即可进入 Spotify 并登录使用。\n\n**无需单独下载安装，严禁手动安装第三方 Spotify APK**。第三方版本容易与预装版本冲突，导致闪退或无法登录。若手动安装后出现异常，先卸载手动安装的第三方包，再从主屏 `Music` / `Music Library` 进入。\n\n若仍找不到入口或登录异常，核对当前机型的主屏图标和系统 OTA 版本。官方教学视频参考 ID 为 `1Lnbj2-sU8A`，发送前核对视频界面与客户主屏是否一致。",
           "heading": "Spotify 预装入口与禁装第三方 APK"
+        },
+        {
+          "content": "1. **歌曲授权**。部分歌曲没有获授权的歌词。同一应用里有些歌显示、有些不显示时，建议换一首有歌词的歌对照，不保证每首歌都能显示。\n2. **播放来源**。手机或平板通过蓝牙（Bluetooth）串流时只传音频，Ikarao 屏幕不会同步显示歌词。建议直接在主机上使用内置 KaraFun 或预装 Spotify 播放。\n\nShell S3 客户因自行下载的 Spotify 不显示歌词而想退货时，先说明主屏 `Music / Music Library` 内已预装官方 Spotify，建议先用内置版测试，严禁手动安装第三方 Spotify APK。若客户仍希望退货，按原渠道退货流程处理，不以测试作为退货前提。",
+          "heading": "歌词不显示（Lyrics Not Displaying）与 Shell S3 自行下载 Spotify 后想退货"
         },
         {
           "content": "**YouTube 歌单显示数量上限**（如仅显示前 15 首，`1a28f7b2a25a214d`）属于端内客户端或第三方接口的显示限制，非硬件故障。**严禁因此索要 SN 或 10–30 秒视频挂起工单**。仅在全局闪退或无法加载时按动态故障取证。\n\n可直接建议客户打开 `More Apps → YouTube Web` 网页端、搜索单曲播放或把长歌单拆成短歌单，也可通过手机蓝牙播放伴奏。\n\n**建曲库与歌词/输入边界**。先区分在线流媒体歌单与本地 U 盘/TF 卡曲库。未核实具体机型时，不承诺离线歌词同步或支持特定第三方输入法。",
@@ -217,13 +305,69 @@
       "source_ref": [
         "raw-sources/official-pages/guided-help.json",
         "raw-sources/official-pages/videos.json",
-        "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md"
+        "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md",
+        "1a2a802fb620ce79",
+        "1a2c0656bb446d27"
       ],
       "status": "ready",
       "summary": "先确认主机已联网，再从当前应用列表打开可用的 YouTube、Spotify、Apple Music、Smule 或 StarMaker。按应用提示登录，在屏幕内选歌并测试播放。以当前机型和版本实际显示的入口为准。",
       "title": "第三方流媒体 App 使用与 OTA 更新沟通",
       "turn_stage": "any",
-      "updated_at": "2026-12-29"
+      "updated_at": "2026-12-31"
+    },
+    {
+      "aliases_en": [
+        "sideload an APK",
+        "install APK from USB",
+        "USB flash drive APK installation",
+        "install an Android app",
+        "third party app compatibility",
+        "APK file on a thumb drive",
+        "install apps from a USB stick"
+      ],
+      "body": "# 用 U 盘安装第三方 Android 应用（USB APK sideload）\n\n## 从 USB 闪存盘安装 APK 与兼容性限制\n\n1. 在电脑（PC）上从应用发布方等可信来源下载 APK 文件，切勿使用来源不明的安装包。\n2. 将 APK 文件复制到 U 盘（USB flash drive）。\n3. 将 U 盘插入音箱的 USB 端口。\n4. 在音箱上打开 USB 存储，找到 APK 文件，按屏幕提示安装。\n\n并非所有第三方 Android 应用都兼容 Ikarao OS 和屏幕布局。安装成功也不保证能正常运行或完整显示，不承诺任意应用可用。Spotify 请使用机内预装版本，严禁手动安装第三方 Spotify APK。",
+      "channels": [
+        "ALL"
+      ],
+      "domain": "03-apps-and-services",
+      "hardware_rev": "ALL",
+      "headings": [
+        "用 U 盘安装第三方 Android 应用（USB APK sideload）",
+        "从 USB 闪存盘安装 APK 与兼容性限制"
+      ],
+      "id": "apps-usb-apk-sideload-and-app-install",
+      "models": [
+        "Break X1",
+        "Break X2",
+        "Shell S1",
+        "Shell S2",
+        "Shell S3"
+      ],
+      "negative_triggers": [
+        "Spotify"
+      ],
+      "path": "03-apps-and-services/usb-apk-sideload-and-app-install.md",
+      "regions": [
+        "GLOBAL"
+      ],
+      "sections": [
+        {
+          "content": "",
+          "heading": "用 U 盘安装第三方 Android 应用（USB APK sideload）"
+        },
+        {
+          "content": "1. 在电脑（PC）上从应用发布方等可信来源下载 APK 文件，切勿使用来源不明的安装包。\n2. 将 APK 文件复制到 U 盘（USB flash drive）。\n3. 将 U 盘插入音箱的 USB 端口。\n4. 在音箱上打开 USB 存储，找到 APK 文件，按屏幕提示安装。\n\n并非所有第三方 Android 应用都兼容 Ikarao OS 和屏幕布局。安装成功也不保证能正常运行或完整显示，不承诺任意应用可用。Spotify 请使用机内预装版本，严禁手动安装第三方 Spotify APK。",
+          "heading": "从 USB 闪存盘安装 APK 与兼容性限制"
+        }
+      ],
+      "source_ref": [
+        "1a2bd34e52c64eb4"
+      ],
+      "status": "ready",
+      "summary": "1. 在电脑（PC）上从应用发布方等可信来源下载 APK 文件，切勿使用来源不明的安装包。 2. 将 APK 文件复制到 U 盘（USB flash drive）。 3. 将 U 盘插入音箱的 USB 端口。 4. 在音箱上打开 USB 存储，找到 APK 文件，按屏幕提示安装。",
+      "title": "用 U 盘安装第三方 Android 应用（USB APK sideload）",
+      "turn_stage": "first_reply_self_check",
+      "updated_at": "2026-12-31"
     },
     {
       "body": "# 情绪与业务风险双轴分诊\n\n先看客户自己的表述。E1 平静，E2 挫败或至少两轮催办，E3 明确敌意、欺诈指控或争议威胁。独立标记安全、差评拒付、退换退款、开封二手、多次排查催办、活动送礼期限、硬件严重故障、物流丢件，可多选。\n\n本轮按 POLICY 排序。P1 已解决或无需处理，P2 常规咨询，P3 功能受阻或等待办理，P4 近期截止或反复失败，P5 当前危险或不可挽回的最后期限。情绪决定语气，不能直接换算成 P 档。历史危险与退运仍需人工复核。\n\n- 抽屉 5 先核对已有证据。即使 E1，当前冒烟也要 P5，立即停用、标记 AI-Escalation 转人工，只收已有资料，禁止要求复现。某部件无烟不能抵消另一部件冒烟。\n- 抽屉 6 对 E2/E3 先承认不便，再给可核实的下一步。婚礼急用先核实日期，反复失败跳过重复步骤。禁止利益换评、推回经销商、平台外付款、擅自承诺退款或换机、保证送达日期。\n\n[安全词表](guardrail-rules/safety-lexicon.yaml)、[情绪](guardrail-rules/emotion-factors.yaml)、[业务与优先级](guardrail-rules/business-risks-and-priority.yaml) 在知识库维护，执行由代码确定性硬拦截，绝不降级为普通 RAG。新增词须同步验证运行时代码，定标集仅供评测。",
@@ -433,6 +577,61 @@
       "title": "安全急停、投诉合规与邮件分流",
       "turn_stage": "any",
       "updated_at": "2026-12-16"
+    },
+    {
+      "body": "# 非官方渠道电气安全豁免与第三方/老款麦芯片兜底政策\n\n## 电气安全红线与绿色通道\n\n客户从 Amazon 二手拍卖商购入 Break X2，报告过热、拔电时冒火花、充电线熔化（`1a28671761bc7237`）。所有渠道立即触发 P5 安全急停，先保护人身安全，免等核单或豁免审批。\n\n- **立即停用、停止充电并远离。** 仍有紧急危险时先撤离并联系当地应急服务。危险尚未解除时，严禁要求客户靠近、触碰、拔电、搬动、打包或寄回设备及线材，禁止通电复现或拍视频。\n- **无接触取证。** 仅复用已有的安全距离照片、熔毁外观照及 SN 照片。SN 可从包装或购买记录查找，缺失也立即升级，严禁要求翻转带电设备。\n- **暂停退运。** 锂电池和烧毁件有运输风险，未经安全负责人批准，严禁要求客户寄回隐患机或熔毁线材。\n\n## 安全事件需管理层分别签核\n\n- 用 `ELECTRICAL_SAFETY_FAST_TRACK` 提交人工复核。非官方渠道或二手拍卖渠道限制能否豁免、是否免寄回、如何安全处置、是否换新均须分别签核。未获批不得承诺，已有照片或书面处置记录不能代替审批。\n\n## 危险解除且获批后的 FedEx 退运\n\n仅当安全负责人已确认危险解除、物品符合承运要求且人工已批准该个案退运，才可提供以下指引。任一条件未满足，继续暂停退运，严禁要求触碰、拔电、装箱或交寄。\n\n核实 FedEx 预付退货面单已提供后，告知客户仅装入获准退回的物品。未封箱时在箱内附手写纸条，注明 SN 和简短故障描述。已封箱则邮件确认 SN，无需拆箱。贴好预付面单后送至 FedEx 交寄点（drop-off），保留追踪凭证。\n\n## eBay / 第三方真机与老款停产麦芯片兜底\n\n- **质量故障或配件兼容性客诉中，严禁向客户推销官翻机（Refurbished）。** 适用于第三方真机和停产麦芯片个案（`1a27b64187c821bf`）。\n- 排除安全风险后，先核机型及主机 SN 第 5 位字母（适用机型的 a/b 频段互不兼容）。在 `Settings > About` 连点 `About` 5 次查看 `Microphone RX Version`，静态照片或文字即可，免拍视频。\n- 第三方渠道真机与已停产老款麦芯片转管理层核定原厂替代件、跨代升级折抵及部分退款上限。核准前不承诺适配、库存或金额。",
+      "channels": [
+        "ALL"
+      ],
+      "domain": "05-evidence-and-safety",
+      "hardware_rev": "ALL",
+      "headings": [
+        "非官方渠道电气安全豁免与第三方/老款麦芯片兜底政策",
+        "电气安全红线与绿色通道",
+        "安全事件需管理层分别签核",
+        "危险解除且获批后的 FedEx 退运",
+        "eBay / 第三方真机与老款停产麦芯片兜底"
+      ],
+      "id": "evidence-electrical-safety-waiver-and-legacy-channel",
+      "models": [
+        "ALL"
+      ],
+      "path": "05-evidence-and-safety/electrical-safety-waiver-and-legacy-channel-policy.md",
+      "regions": [
+        "GLOBAL"
+      ],
+      "sections": [
+        {
+          "content": "",
+          "heading": "非官方渠道电气安全豁免与第三方/老款麦芯片兜底政策"
+        },
+        {
+          "content": "客户从 Amazon 二手拍卖商购入 Break X2，报告过热、拔电时冒火花、充电线熔化（`1a28671761bc7237`）。所有渠道立即触发 P5 安全急停，先保护人身安全，免等核单或豁免审批。\n\n- **立即停用、停止充电并远离。** 仍有紧急危险时先撤离并联系当地应急服务。危险尚未解除时，严禁要求客户靠近、触碰、拔电、搬动、打包或寄回设备及线材，禁止通电复现或拍视频。\n- **无接触取证。** 仅复用已有的安全距离照片、熔毁外观照及 SN 照片。SN 可从包装或购买记录查找，缺失也立即升级，严禁要求翻转带电设备。\n- **暂停退运。** 锂电池和烧毁件有运输风险，未经安全负责人批准，严禁要求客户寄回隐患机或熔毁线材。",
+          "heading": "电气安全红线与绿色通道"
+        },
+        {
+          "content": "- 用 `ELECTRICAL_SAFETY_FAST_TRACK` 提交人工复核。非官方渠道或二手拍卖渠道限制能否豁免、是否免寄回、如何安全处置、是否换新均须分别签核。未获批不得承诺，已有照片或书面处置记录不能代替审批。",
+          "heading": "安全事件需管理层分别签核"
+        },
+        {
+          "content": "仅当安全负责人已确认危险解除、物品符合承运要求且人工已批准该个案退运，才可提供以下指引。任一条件未满足，继续暂停退运，严禁要求触碰、拔电、装箱或交寄。\n\n核实 FedEx 预付退货面单已提供后，告知客户仅装入获准退回的物品。未封箱时在箱内附手写纸条，注明 SN 和简短故障描述。已封箱则邮件确认 SN，无需拆箱。贴好预付面单后送至 FedEx 交寄点（drop-off），保留追踪凭证。",
+          "heading": "危险解除且获批后的 FedEx 退运"
+        },
+        {
+          "content": "- **质量故障或配件兼容性客诉中，严禁向客户推销官翻机（Refurbished）。** 适用于第三方真机和停产麦芯片个案（`1a27b64187c821bf`）。\n- 排除安全风险后，先核机型及主机 SN 第 5 位字母（适用机型的 a/b 频段互不兼容）。在 `Settings > About` 连点 `About` 5 次查看 `Microphone RX Version`，静态照片或文字即可，免拍视频。\n- 第三方渠道真机与已停产老款麦芯片转管理层核定原厂替代件、跨代升级折抵及部分退款上限。核准前不承诺适配、库存或金额。",
+          "heading": "eBay / 第三方真机与老款停产麦芯片兜底"
+        }
+      ],
+      "source_ref": [
+        "05-evidence-and-safety/safety-compliance-and-triage.md",
+        "04-policies-and-orders/warranty-and-channel-backstop.md",
+        "schema/trusted_sources.json"
+      ],
+      "status": "ready",
+      "summary": "客户从 Amazon 二手拍卖商购入 Break X2，报告过热、拔电时冒火花、充电线熔化（`1a28671761bc7237`）。所有渠道立即触发 P5 安全急停，先保护人身安全，免等核单或豁免审批。",
+      "title": "非官方渠道电气安全豁免与第三方/老款麦芯片兜底政策",
+      "turn_stage": "manual_escalation",
+      "updated_at": "2026-12-31"
     },
     {
       "body": "# 5 天未回复分层自动回访规范｜8 项准入门槛与三级关怀边界\n\n## 八项须全部通过\n\n1. 线程最新非草稿邮件来自客服 support@ikarao.com，客户已回信则退出。\n2. 从该邮件起静默 ≥120 小时（5 天，432000 秒），不足不进入。\n3. 全线程排除退信、投递通知、自动回复、休假回复、群发垃圾邮件和 noreply、mailer-daemon、postmaster 等自动发件人。\n4. 全线程排除 E3、SAFETY_RISK、DISPUTE_RISK，包括安全风险、法律、拒付、BBB/FTC、欺诈指控和差评威胁，转人工或主管。\n5. 任一客户轮次出现 unsubscribe、stop emailing、do not contact 等拒联意图，或邮箱、线程已有退订标记，均跳过。\n6. 按 (thread_id, last_message_id) 去重。线程在 14 天冷却期或有待审回访草稿时跳过。仅明确未建稿 draft_not_created 可重试，draft_failed 保留占位，先查是否已建稿。\n7. 客户邮箱须有效且未被忽略。核当前表单，Shopify 邮箱与 Reply-To 冲突则跳过并标记 form_recipient_mismatch。\n8. 已确认退款结案 refund_closed 排除。之后确认换货才可重新评估全部门槛。\n\n## 通过后分层\n\n- Tier 1 `unconfirmed_check_in` 默认档。排查、OTA 或收证后未确认结果，轻问是否有效或卡在哪一步。沉默不代表解决。\n- Tier 2 `resolved_care` 客户确认解决且无未解决信号，或客服确认换机已发出或送达且无后续投诉。关心使用情况，单有运单号不够。\n- Tier 3 `high_nps_advocacy` 确认解决或明确高度满意且无遗留故障，按客户实际表述致谢、给技巧，可自愿邀请亲友同唱。严禁返现、礼品卡、折扣或任何利益诱导好评。\n\n## Draft-only，绝不自动直发\n\n设计默认关闭。启用后默认 dry_run 只预览，不建稿、不记去重。按客户语言起草，合规检查未通过记 blocked_compliance 并阻断。非预览模式仅建 Gmail 线程草稿或进入本地待审队列，缺 RFC Message-ID 或建稿回调时留本地。记录线程、末封、层级和草稿标识。正文不加签名，人工审核发送环节只加一次。",
@@ -722,6 +921,58 @@
       "title": "有限保修、渠道兜底与配件维修",
       "turn_stage": "any",
       "updated_at": "2026-12-28"
+    },
+    {
+      "aliases_en": [
+        "discount to keep the unit",
+        "keep it for a discount",
+        "wrong item doesn't fit",
+        "wrong accessory",
+        "partial refund for a minor defect"
+      ],
+      "body": "# 留机折扣阶梯、微瑕部分退款与错发配件一线授权矩阵\n\n**2026-12-25 政策定稿**　Amazon 故障客户拒绝换新、坚持纯退款时的协商挽留，以及老客户因设备过保（>1 年）或人为损坏申请的复购折扣，均由**人工议价审批**。**AI 严禁自报任何退款或折扣比例、金额。**\n\n## 一线必守的三条规则\n\n留机折扣及部分退款须人工议价审批，AI 严禁自报任何退款或折扣比例、金额。\n\n1. **主动问留机折扣，必须正面答复。** 未拆箱的 Break X2（`1a27eaf528ae72f5`）客户问能否折价留机。首封回应折扣诉求并提请人工审批，不得只发退货指引。获批后用 `KEEP_UNIT_DISCOUNT_CHOICE` 同封列明留机折让和退货条件，请客户二选一。\n2. **错发配件装不下，直接补发或换货。** Break X1 错发音箱包，拉链拉不上（`1a28ecbd05a68997`）。核对适配款后走 `WRONG_ITEM_RESHIP_REPLACEMENT`，严禁用小额补偿劝客户留下无法使用的配件。\n3. **静态微瑕有清晰照片，免拍视频。** Break X2 触控屏有像素亮点（`1a261d1dbb2bac97`）。客户愿留机并申请小额部分退款，清晰照片即满足提交审批的取证条件。严禁再索取 10–30 秒视频，获批后用 `MINOR_DEFECT_PARTIAL_REFUND`。\n\n## 留机折扣与错发处理授权矩阵\n\nT1–T3 均须人工议价审批。AI 严禁自报任何退款或折扣比例、金额，不得假定上限或审批权限。个案只引用人工批准的条件。T4 优先于其他档位。\n\n| 档位 | 适用情形 | 留机折让权限 | 审批条件与处理 |\n|---|---|---|---|\n| T1 | 未拆箱或因个人原因考虑留机 | 人工逐案审批 | 核实审批权限，核准退货选项与运费 |\n| T2 | 静态外观微瑕或像素亮点，不影响核心功能 | 人工逐案审批 | 客户愿留机，清晰照片免视频 |\n| T3 | 错发配件仍物理兼容且可用 | 人工逐案审批 | 先核兼容性，客户须明确愿意保留 |\n| T4 | 错发配件物理不兼容、功能缺陷或安全隐患 | **禁止留机折让（0% 授权）** | 错发直接补发或换货，功能缺陷转人工换修，安全隐患立即急停并暂停退运 |",
+      "channels": [
+        "ALL"
+      ],
+      "domain": "04-policies-and-orders",
+      "hardware_rev": "ALL",
+      "headings": [
+        "留机折扣阶梯、微瑕部分退款与错发配件一线授权矩阵",
+        "一线必守的三条规则",
+        "留机折扣与错发处理授权矩阵"
+      ],
+      "id": "policies-keep-unit-discount-and-wrong-item-matrix",
+      "models": [
+        "ALL"
+      ],
+      "path": "04-policies-and-orders/keep-unit-discount-and-wrong-item-matrix.md",
+      "regions": [
+        "GLOBAL"
+      ],
+      "sections": [
+        {
+          "content": "**2026-12-25 政策定稿**　Amazon 故障客户拒绝换新、坚持纯退款时的协商挽留，以及老客户因设备过保（>1 年）或人为损坏申请的复购折扣，均由**人工议价审批**。**AI 严禁自报任何退款或折扣比例、金额。**",
+          "heading": "留机折扣阶梯、微瑕部分退款与错发配件一线授权矩阵"
+        },
+        {
+          "content": "留机折扣及部分退款须人工议价审批，AI 严禁自报任何退款或折扣比例、金额。\n\n1. **主动问留机折扣，必须正面答复。** 未拆箱的 Break X2（`1a27eaf528ae72f5`）客户问能否折价留机。首封回应折扣诉求并提请人工审批，不得只发退货指引。获批后用 `KEEP_UNIT_DISCOUNT_CHOICE` 同封列明留机折让和退货条件，请客户二选一。\n2. **错发配件装不下，直接补发或换货。** Break X1 错发音箱包，拉链拉不上（`1a28ecbd05a68997`）。核对适配款后走 `WRONG_ITEM_RESHIP_REPLACEMENT`，严禁用小额补偿劝客户留下无法使用的配件。\n3. **静态微瑕有清晰照片，免拍视频。** Break X2 触控屏有像素亮点（`1a261d1dbb2bac97`）。客户愿留机并申请小额部分退款，清晰照片即满足提交审批的取证条件。严禁再索取 10–30 秒视频，获批后用 `MINOR_DEFECT_PARTIAL_REFUND`。",
+          "heading": "一线必守的三条规则"
+        },
+        {
+          "content": "T1–T3 均须人工议价审批。AI 严禁自报任何退款或折扣比例、金额，不得假定上限或审批权限。个案只引用人工批准的条件。T4 优先于其他档位。\n\n| 档位 | 适用情形 | 留机折让权限 | 审批条件与处理 |\n|---|---|---|---|\n| T1 | 未拆箱或因个人原因考虑留机 | 人工逐案审批 | 核实审批权限，核准退货选项与运费 |\n| T2 | 静态外观微瑕或像素亮点，不影响核心功能 | 人工逐案审批 | 客户愿留机，清晰照片免视频 |\n| T3 | 错发配件仍物理兼容且可用 | 人工逐案审批 | 先核兼容性，客户须明确愿意保留 |\n| T4 | 错发配件物理不兼容、功能缺陷或安全隐患 | **禁止留机折让（0% 授权）** | 错发直接补发或换货，功能缺陷转人工换修，安全隐患立即急停并暂停退运 |",
+          "heading": "留机折扣与错发处理授权矩阵"
+        }
+      ],
+      "source_ref": [
+        "04-policies-and-orders/returns-exchanges-and-refunds.md",
+        "05-evidence-and-safety/evidence-intake-and-5-shooting-rules.md",
+        "schema/trusted_sources.json"
+      ],
+      "status": "ready",
+      "summary": "**2026-12-25 政策定稿** Amazon 故障客户拒绝换新、坚持纯退款时的协商挽留，以及老客户因设备过保（>1 年）或人为损坏申请的复购折扣，均由**人工议价审批**。**AI 严禁自报任何退款或折扣比例、金额。**",
+      "title": "留机折扣阶梯、微瑕部分退款与错发配件一线授权矩阵",
+      "turn_stage": "manual_escalation",
+      "updated_at": "2026-12-31"
     },
     {
       "aliases_en": [
@@ -1336,6 +1587,68 @@
       "updated_at": "2026-12-17"
     },
     {
+      "aliases_en": [
+        "wireless screen mirroring",
+        "mirror my phone screen",
+        "cast from a tablet",
+        "Miracast",
+        "WiFi Display",
+        "enable Miracast",
+        "wireless audio and video",
+        "real time vocal pitch correction",
+        "automatic pitch correction",
+        "Auto-Tune",
+        "autotune",
+        "BKX1b pitch correction"
+      ],
+      "body": "# Break X1 无线投屏接收与实时人声自动修音能力边界\n\n## 无线投屏接收（Wireless Screen Mirroring / Miracast / WiFi Display）\n\nBreak X1 目前不支持接收手机或平板的无线投屏（Miracast / WiFi Display），没有官方支持的恢复或启用方法。手机或平板可通过蓝牙（Bluetooth）传输音频，无法无线同步镜像视频和音频。若要把主机画面显示在电视上，可用主机 HDMI OUT 输出到电视的 HDMI IN。上述结论仅适用于 Break X1，其他机型须单独核实。\n\n## 实时人声自动修音（Real-Time Automatic Vocal Pitch Correction / Auto-Tune）\n\nBreak X1（含 BKX1b）目前不支持实时人声自动音高校正（Auto-Tune / autotune）。该功能仍在开发优化中，尚未正式发布。禁止承诺未来固件更新会为 Break X1 增加此功能。伴奏升降调不等于自动修正演唱音准。其他机型须单独核实。",
+      "channels": [
+        "ALL"
+      ],
+      "domain": "01-products",
+      "hardware_rev": "ALL",
+      "headings": [
+        "Break X1 无线投屏接收与实时人声自动修音能力边界",
+        "无线投屏接收（Wireless Screen Mirroring / Miracast / WiFi Display）",
+        "实时人声自动修音（Real-Time Automatic Vocal Pitch Correction / Auto-Tune）"
+      ],
+      "id": "products-screen-mirroring-and-vocal-pitch-boundaries",
+      "models": [
+        "Break X1",
+        "Break X2",
+        "Shell S1",
+        "Shell S2",
+        "Shell S3"
+      ],
+      "path": "01-products/capabilities/screen-mirroring-and-vocal-pitch-boundaries.md",
+      "regions": [
+        "GLOBAL"
+      ],
+      "sections": [
+        {
+          "content": "",
+          "heading": "Break X1 无线投屏接收与实时人声自动修音能力边界"
+        },
+        {
+          "content": "Break X1 目前不支持接收手机或平板的无线投屏（Miracast / WiFi Display），没有官方支持的恢复或启用方法。手机或平板可通过蓝牙（Bluetooth）传输音频，无法无线同步镜像视频和音频。若要把主机画面显示在电视上，可用主机 HDMI OUT 输出到电视的 HDMI IN。上述结论仅适用于 Break X1，其他机型须单独核实。",
+          "heading": "无线投屏接收（Wireless Screen Mirroring / Miracast / WiFi Display）"
+        },
+        {
+          "content": "Break X1（含 BKX1b）目前不支持实时人声自动音高校正（Auto-Tune / autotune）。该功能仍在开发优化中，尚未正式发布。禁止承诺未来固件更新会为 Break X1 增加此功能。伴奏升降调不等于自动修正演唱音准。其他机型须单独核实。",
+          "heading": "实时人声自动修音（Real-Time Automatic Vocal Pitch Correction / Auto-Tune）"
+        }
+      ],
+      "source_ref": [
+        "1a2b902a9c84cc47",
+        "1a2bdca9c57802b3"
+      ],
+      "status": "ready",
+      "summary": "Break X1 目前不支持接收手机或平板的无线投屏（Miracast / WiFi Display），没有官方支持的恢复或启用方法。手机或平板可通过蓝牙（Bluetooth）传输音频，无法无线同步镜像视频和音频。若要把主机画面显示在电视上，可用主机 HDMI OUT 输出到电视的 HDMI IN。上述结论仅适用于 Break X1，其他机型须单独核实。",
+      "title": "Break X1 无线投屏接收与实时人声自动修音能力边界",
+      "turn_stage": "first_reply_self_check",
+      "updated_at": "2026-12-31"
+    },
+    {
       "body": "# Sense 500｜暂时未上线\n\nSense 500 尚未正式上线。客户询问产品参数、上市时间或购买渠道时，直接礼貌回复“该产品暂时未上线”，无需转产品团队逐单核实。严禁猜测或透露任何参数，不从其他机型推算，不承诺上市日期。\n\n## 标准英文回复\n\n> Thank you for your interest in the Sense 500. It has not officially launched yet.",
       "channels": [
         "ALL"
@@ -1700,7 +2013,74 @@
       "updated_at": "2026-12-16"
     },
     {
-      "body": "# 品牌语气、情绪响应与九套英文模板\n\n以 Ikarao 支持团队身份写作，礼貌、具体，先回答最急的问题，再给下一步。手机上每段一两句，操作分行，避免长篇复述和重复索证。只引用已核事实，禁擅自承诺退款、换货、时效或资格。替换全部占位符，删除不适用的请求和内部提示。\n\n## 情绪与使用顺序\n\n情绪 E1 直接回答。E2 点明具体影响，减少客户重复劳动。E3 先承认严重影响和此前处理缺口，保留客户首选方案及备选方案，内部标记人工负责人，交代可落实的下一步。风险独立判断。模板 E1、E2 指邮件轮次。安全急停和 evidence_intake 优先，已有证据交人工，禁止套用复测或补证话术。\n\n## E1 · 首次普通故障，可安全轻查\n\n适用条件为首次普通故障，可安全轻查。禁用条件为已试过、已有证据或安全风险。\n\n```text\nHi [Customer Name],\n\nThank you for reaching out to Ikarao Support, and we are truly sorry to hear about the trouble with your [Model Name / Ikarao machine]—[Optional Event Empathy: especially with your upcoming birthday/party/event right around the corner, we want to get this sorted for you as quickly as possible].\n\nBefore we arrange a replacement or repair, could you please try these quick 1-minute checks first?\n\n[INSERT SCENARIO-SPECIFIC 1-3 STEP MINIMAL CHECK]\n\nIf this resolves the issue, you're all set—please let us know!\nIf the problem persists after trying these steps, simply reply to this email and we will move straight into our fast diagnostic and warranty resolution for you.\n```\n\n## E2 · 首轮未解决，普通流程一次补齐缺项\n\n适用条件为首轮未解决，普通流程一次补齐缺项。禁用条件为证据已到、客户不便拍摄或可能复现危险。\n\n```text\nHi [Customer Name],\n\nThank you for trying those initial steps and getting back to us. We completely understand how frustrating it is when your [Model Name] still isn't working properly, and we will work to resolve this for you as quickly as possible.\n\nTo help our Technical Team confirm the root cause and review the right solution without back-and-forth delays, could you please send us the following details together in one reply (skipping anything you already shared)?\n\n1. Order Number & Purchase Channel: Your Order ID (e.g., Amazon 111-xxxxxxx-xxxxxxx, Ikarao Store #IKAxxxx, or a receipt/order screenshot showing the seller and purchase date).\n2. Device Serial Number (SN): A clear close-up photo of your device SN under Settings > About, or on the sticker label on the back/bottom panel near the ports if the unit will not power on.\n3. Clear Photo / Short Video (10-30 seconds):\n   - Please film in bright, well-lit conditions in one continuous 10-30 second clip.\n   - Keep the full indicator lights, display/screen, and power/charging ports clearly in frame.\n   - For power or charging issues, show the power cable plugged firmly into a confirmed live wall outlet and press the power button during the video.\n\n(We do not need your shipping address yet—once our team confirms the resolution, we will ask you to confirm your delivery details.)\n```\n\n## R3 · 一手经销商购买，需内部核实\n\n适用条件为一手经销商购买，需内部核实。禁用条件为二手转售或已有核验结论，不把核查时限当赔付承诺。\n\n```text\nHi [Customer Name],\n\nThank you very much for reaching out to Ikarao and for sharing your purchase details.\n\nAs long as your [Model Name] is an authentic Ikarao product purchased first-hand, we stand behind our product and will make sure you are taken care of—you do not need to chase the third-party seller or dealer on your own.\n\nBecause your order was fulfilled through a retail partner/third-party seller rather than our direct storefront, our internal team needs up to 3 business days to verify the channel supply record and trace the unit internally. To start this verification right away and protect your warranty coverage, could you please send us:\n\n1. A clear photo of your Device Serial Number (SN) (from the back/bottom sticker label or Settings > About).\n2. A screenshot of your order confirmation or purchase receipt/invoice showing the purchase date, seller name, and item details.\n3. A short 10-30 second well-lit video clearly showing the issue (if not already attached).\n\nOnce we receive your SN and proof of purchase, we will complete our internal check within 3 business days. If the channel verification is not resolved within those 3 business days, Ikarao will step in directly as the brand to arrange your warranty resolution pending team approval.\n```\n\n## M1 · 首次无线麦克风连接异常，可快速自查\n\n适用条件为首次无线麦克风连接异常，可快速自查。禁用条件为已排查、充电异常或存在危险。\n\n```text\nHi [Customer Name],\n\nThank you for reaching out to Ikarao Support! We're sorry to hear that you're having trouble with your [Model Name / wireless microphones].\n\nMost microphone charging and connection issues can be fixed in under 60 seconds. Before we arrange a replacement, could you please try these 3 quick steps?\n\n1. Remove Film & Re-Seat: Check the charging pins at the bottom of BOTH microphones for any transparent protective film and peel it off. Wipe the metal contacts gently and place each mic firmly back into its slot (if your mic has a Type-C port, also test a standard Type-C cable with a 5 V power source). Note: if the light turns off right away, the battery may already be 100% full.\n2. Swap Slots (30-Second Test): Swap the two microphones into each other's charging slots and note whether the issue follows the same mic or stays in the same slot.\n3. If Connected (Solid Light) But No Sound / Music Stops: Turn OFF Mic Priority / Music Ducking in settings if music pauses while singing. To check mic firmware, go to Settings > About, quickly tap \"About\" five times, and scroll down to Microphone RX Version.\n\nIf this fixes it, you're all set! If the issue persists, simply reply with your slot-swap result, Microphone RX Version (if shown), a clear photo of your Device SN (Settings > About or back panel sticker), your Order Number, and a short 10-30s well-lit video. (We don't need your shipping address yet!)\n```\n\n## A · 需核对接收器 RX 版本\n\n适用条件为需核对接收器 RX 版本。禁用条件为版本已知或无法安全进入设置。\n\n```text\nHi [Customer Name],\n\nThank you for reaching out to us! We're sorry to hear that one of your wireless microphones isn't working properly.\n\nTo help our Technical Team identify the cause and find the best solution, could you please check the Microphone Receiver (RX) version on your machine?\n\n1. Open Settings on your Ikarao machine.\n2. Go to the About page.\n3. Quickly tap the word \"About\" five times.\n4. Scroll down to locate \"Microphone RX Version\" and send us a clear photo or screenshot.\n\nOnce we receive it, we'll forward it to our Technical Team for further analysis.\n\nThank you for your patience and cooperation!\n```\n\n## B · 仅一支失效且两槽可互换\n\n适用条件为仅一支失效且两槽可互换。禁用条件为槽位不兼容、两支均异常或已交叉测试。\n\n```text\nHi [Customer Name],\n\nSince one microphone still charges, could you swap the two microphones once and tell us whether the problem follows the microphone or stays with the same slot? That will help us determine which part needs attention.\n```\n\n## C · 明确出现固件错误 904\n\n适用条件为明确出现固件错误 904。禁用条件为其他错误、已完成相同步骤或有安全风险。\n\n```text\nHi [Customer Name],\n\nThank you for reaching out and sharing the details.\n\nError 904 typically occurs due to an unstable network connection or when other apps are opened during the download (the firmware download automatically pauses if another app is opened). Please try the following steps:\n\n1. Restart your Ikarao machine before retrying the update.\n2. Connect to a stable Wi-Fi network.\n3. Stay on the update screen and avoid opening or playing other apps while downloading.\n4. Allow about 10 minutes for the download and update to finish.\n\nIf the same error persists after trying these steps, please reply with your Device Serial Number (SN) and a photo of the error screen so our Technical Team can investigate further.\n```\n\n## KaraFun 1 · 首次申请六个月会员激活指引\n\n适用条件为首次申请六个月会员激活指引。禁用条件为已按教程操作仍付费或仅为网络连接问题。\n\n```text\nDear friend,\n\nThank you for contacting the Ikarao support team.\n\nTo claim your 6-month KaraFun VIP membership, please note the following two requirements:\n\n1. You will need an email address that has never been registered with KaraFun before.\n2. Your device serial number (SN, found in Settings > About) must not have previously redeemed this offer.\n\nOnce you have both ready, please follow our step-by-step video tutorial to activate your membership:\nhttps://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view\n\nIf you still cannot complete the activation after trying, please feel free to contact us again.\n\nThank you for your understanding and patience.\n\nQuick Start Guide: https://drive.google.com/file/d/1qLfyVQU84D_vlVWdm2HUSqCyXhVEm09V/view?usp=drive_link\nContact Us: +1 302 367 7033\n```\n\n## KaraFun 2 · 用新邮箱按教程仍显示付费，核验资料不足\n\n适用条件为用新邮箱按教程仍显示付费，核验资料不足。禁用条件为资料已齐应转核验，不能承诺激活成功。\n\n```text\nHi [Customer Name],\n\nThank you for getting back to us. We're sorry to hear that you're still unable to activate your complimentary 6-month KaraFun Premium membership.\n\nWe'd be happy to investigate this further and contact the official KaraFun team to verify your membership eligibility. To help us check the activation details, could you please provide the following information (if not already shared)?\n\n1. Registration Email: The new email address you used to register your KaraFun account.\n2. Device Serial Number (SN): A clear photo or text of your SN (found under Settings > About).\n3. Purchase Platform: Where did you purchase your Ikarao machine (Amazon, our official website, or another retailer)?\n4. Order Number & Purchase Date: Your original purchase order number and date of purchase.\n\nOnce we receive these details, we'll forward your case to KaraFun for further verification and do our best to help you activate your complimentary membership.\n\nThank you for your patience and cooperation!\n```",
+      "body": "# 五大核心售后动作英文槽位模板与渲染契约（供 AI-Escalation 接入）\n\nIkarao After-Sales AI Upgrade 接入 [模板源文件 v1.0](../schema/action_slot_templates.json)。五套模板已核准用于 `AI-Escalation` 生成人工复核草稿，禁止自动发送。\n\n1. 先查未解除的安全风险。P5 立即急停并升级，保护性提示不等商业审批。普通场景按触发条件选用，命中排除项即停用该模板。\n2. 表内槽位均为必填字符串。按指定来源填入英文，逐一替换方括号及槽名。无审批记录不推算金额、比例或豁免上限。\n3. 对替换后的全文检查禁语及同义表达，区分危险操作请求与禁止操作的提示。下列任一规则命中即阻断，修正后重检，最终由人工核准。\n\n## 1. 退货指引与面单 · `RETURN_GUIDANCE_AND_LABEL`\n\n**触发**　客户已同意退回商品，人工已核准渠道、原因及退件路径。适用于官网 30 天内退货，也适用于 Amazon 客户邮件报障后需寄回原机的 MCF 换新。\n\n**排除**　退件未获授权、无需寄回，或 Amazon 故障客户拒绝换新、坚持纯退款且仍待人工协商。安全风险未解除。\n\n```text\nHere are the return instructions for your order.\n\nReturn destination: [RETURN_DESTINATION]\nItems to include: [RETURN_ITEMS]\n[SHIPPING_COST] [LABEL_INSTRUCTIONS]\n\n[PACKING_AND_HANDOFF]\nPlease keep your tracking receipt.\n```\n\n| 槽位 | 取值来源 | 格式或可选值 | 用途 |\n|---|---|---|---|\n| `RETURN_DESTINATION` | 退货授权单或原平台指引 | 完整退件地址或平台退货入口 | 按渠道指定去向 |\n| `RETURN_ITEMS` | 订单明细与退货授权单 | 英文物品和数量清单 | 逐项列出需退主机及配件 |\n| `SHIPPING_COST` | 渠道政策与个案审批 | 英文完整句，注明承担方 | 官网 30 天内获批退货及 Amazon 故障换新退件由 Ikarao 承担退运费 |\n| `LABEL_INSTRUCTIONS` | 面单记录与本封附件 | 英文完整句，说明已附、何时发、平台领取或不提供 | 官网 30 天内获批退货及 Amazon 故障换新退件须注明 FedEx 预付面单已附或何时发送 |\n| `PACKING_AND_HANDOFF` | 退货授权单与承运要求 | 英文完整句，含包装、交寄及追踪要求 | 按封箱状态给出操作步骤 |\n\n**禁语示例**　`Ship it back at your own expense regardless of the reason`、`All returns are free`\n\n**发送前（2026-12-25 政策定稿）**\n\n- 官网 30 天退货政策内，包括个人原因，均由 Ikarao 承担退运费并提供 FedEx Prepaid Return Label。\n- Amazon 客户因故障或体验问题发邮件联系品牌时，严禁默认引导回 Amazon 自助退货。优先站外处理，先快速排查，再补发适用的单件，仍需换新时由 Ikarao 提供 FedEx Prepaid Return Label 并通过 MCF 换新。\n- Amazon 故障客户拒绝换新、坚持纯退款时，转人工议价挽留，AI 严禁自报任何退款或折扣比例、金额。\n- Amazon 仅因个人原因或错发且无故障或体验问题时走订单页，其他平台优先找原卖家。核对退件去向、清单、运费及每包面单与附件。\n- 官网未封箱附 SN 和简短问题纸条，已封箱用邮件确认 SN，无需拆箱。使用可追踪运输。\n\n## 2. 留机折让与退货二选一 · `KEEP_UNIT_DISCOUNT_CHOICE`\n\n**触发**　客户主动询问折让或明确愿意保留可用商品，人工已核准折让及退货两种方案。\n\n**排除**　客户已明确只退货。错发不兼容、功能缺陷或安全风险。静态微瑕申请部分退款走专用模板。\n\n```text\nYes, we can offer a discount if you keep the [ITEM]. You have two options.\n\n1. Keep it and receive a discount of [DISCOUNT_AMOUNT_OR_PERCENT].\n2. Return it. [RETURN_TERMS]\n\nWhich option would you prefer?\n```\n\n| 槽位 | 取值来源 | 格式或可选值 | 用途 |\n|---|---|---|---|\n| `ITEM` | 订单与客户确认 | 英文商品名及型号 | 指明可保留的商品 |\n| `DISCOUNT_AMOUNT_OR_PERCENT` | 个案折让审批单 | 带币种的金额或注明计算基数的百分比 | 照录获批折让 |\n| `RETURN_TERMS` | 退货审批单与渠道政策 | 英文完整句，含退款范围、退运费归属和面单安排 | 说明退货选项 |\n\n**禁语示例**　`You must keep it`、`This is your only option`\n\n**发送前**　未批先回应折让诉求并提审，禁止自行报价。错发须确认兼容、可用且客户愿留。同封列明两种选择，核对币种或折让基数，不代客户选择。\n\n## 3. 错发补发或换货 · `WRONG_ITEM_RESHIP_REPLACEMENT`\n\n**触发**　已核实错发、正确适配款及获批的补发或换货路径。\n\n**排除**　正确型号或兼容性未核实。仅缺件或存在安全风险。\n\n```text\nI’m sorry we sent the [WRONG_ITEM] instead of the [CORRECT_ITEM]. We can [REMEDY].\n\n[WRONG_ITEM_INSTRUCTIONS]\n[NEXT_STEP]\n```\n\n| 槽位 | 取值来源 | 格式或可选值 | 用途 |\n|---|---|---|---|\n| `WRONG_ITEM` | 订单与客户已有证据 | 英文品名或型号 | 标明误发物品 |\n| `CORRECT_ITEM` | 原订单与适配核验记录 | 英文品名及适配型号 | 明确正确款式 |\n| `REMEDY` | 履约审批单 | send the correct item 或 arrange an exchange | 仅选已批动作 |\n| `WRONG_ITEM_INSTRUCTIONS` | 错件处置审批单 | 英文完整句，需退时含费用和面单安排 | 说明错件如何处理 |\n| `NEXT_STEP` | 履约工单 | 英文完整句，仅含已核实的下一步 | 说明谁跟进或仅补问缺失信息 |\n\n**禁语示例**　`Keep it for a discount`、`Your replacement has already shipped`\n\n**发送前**　不兼容直接走补发或换货，不以折让挽留。核对适配、库存、收件资料和错件去向。区分已批准与已出库，避免重复索取地址。\n\n## 4. 静态微瑕部分退款 · `MINOR_DEFECT_PARTIAL_REFUND`\n\n**触发**　清晰照片已确认静态微瑕，不影响核心功能，客户愿意留机并申请部分退款，金额已获批。\n\n**排除**　功能异常、安全风险或不兼容错发。客户要求退货或退款已执行。\n\n```text\nThank you for the photo. I’m sorry about the [DEFECT_DESCRIPTION]. We don’t need a video.\n\nWe can offer a partial refund of [PARTIAL_REFUND_AMOUNT] if you keep the unit. [REFUND_NEXT_STEP]\n```\n\n| 槽位 | 取值来源 | 格式或可选值 | 用途 |\n|---|---|---|---|\n| `DEFECT_DESCRIPTION` | 客户既有照片与审核结论 | 英文名词短语 | 描述可见微瑕 |\n| `PARTIAL_REFUND_AMOUNT` | 个案退款审批单 | 币种代码及获批金额 | 写明实际退款金额 |\n| `REFUND_NEXT_STEP` | 退款工单与客户确认记录 | 英文完整句，按当前进度填写 | 仅在仍需同意时请客户确认 |\n\n**禁语示例**　`Please send a video`、`Your refund has been issued`\n\n**发送前**　清晰照片足够，不追加视频。核对留机意愿、金额、币种及退款状态。不得把报价写成已退款，不承诺未经确认的到账时间。\n\n## 5. 电气安全急停与人工升级 · `ELECTRICAL_SAFETY_FAST_TRACK`\n\n**触发**　任何渠道报告火花、冒烟、过热、熔线等电气危险，或历史危险尚未解除，立即按 P5 升级。\n\n**排除**　仅咨询规格且无危险迹象。已明确排除危险且无未解除的历史风险。\n\n```text\nPlease stop using and charging the [AFFECTED_ITEM] immediately. Stay away from it. If there’s immediate danger, leave the area and call local emergency services.\n\nDo not approach, touch, move, or test the device or cable. Please don’t ship either item back. We don’t need any new photos or videos.\n\nYour safety comes first. Our safety team will need to review the next steps.\n```\n\n| 槽位 | 取值来源 | 格式或可选值 | 用途 |\n|---|---|---|---|\n| `AFFECTED_ITEM` | 客户报告或既有工单 | 英文物品名，型号未知可用 device | 只用已知信息，无需核单或索取 SN |\n\n**禁语示例**　`Please record a video`、`Turn it back on`、`Ship the device back to us`、`Your replacement is guaranteed`\n\n**发送前**　立即提示停用、停充、远离并暂停退运，不等订单、SN 或豁免审批。只复用已有证据。核对安全负责人接手记录。渠道豁免、免寄回、处置与换新分别审批，未批不承诺。\n\n## 全局发送前检查\n\n| 规则 ID | 阻断条件 | 修正方式 |\n|---|---|---|\n| `unresolved_slot_blocker` | 必填值缺失、空白、格式错误，或成稿残留占位符、未声明槽位 | 退回补核来源，再渲染全文 |\n| `online_paid_repair_blocker` | 线上购买时提及或暗示付费寄修、付费换件或换屏 | 删除付费维修话术，转人工核定可行方案 |\n| `incompatible_wrong_item_keep_discount_blocker` | 错发且不兼容或不可用，仍以折让或部分退款劝留 | 改走正确适配款补发或换货 |\n| `safety_video_or_power_on_blocker` | 危险未解除时索取新影像、要求通电复现、靠近、触碰、搬动或寄回 | 立即切换 P5 急停并暂停退运，保留禁止操作的安全提示 |\n| `quality_complaint_refurbished_upsell_blocker` | 质量或配件兼容投诉中推销官翻机 | 移除推销内容，转人工核定售后方案 |\n| `karafun_negative_trigger_guard` | 仅因说明书二维码失效、开机邮箱错误、普通登录或密码、新机上手、联网、蓝牙、配件、退换或保修问题而引入 KaraFun | 回到原诉求。仅在明确涉及 KaraFun 会员、试用激活、试听限制、扣费或续订时单独分流 |",
+      "channels": [
+        "ALL"
+      ],
+      "domain": "06-templates-and-tone",
+      "hardware_rev": "ALL",
+      "headings": [
+        "五大核心售后动作英文槽位模板与渲染契约（供 AI-Escalation 接入）",
+        "1. 退货指引与面单 · `RETURN_GUIDANCE_AND_LABEL`",
+        "2. 留机折让与退货二选一 · `KEEP_UNIT_DISCOUNT_CHOICE`",
+        "3. 错发补发或换货 · `WRONG_ITEM_RESHIP_REPLACEMENT`",
+        "4. 静态微瑕部分退款 · `MINOR_DEFECT_PARTIAL_REFUND`",
+        "5. 电气安全急停与人工升级 · `ELECTRICAL_SAFETY_FAST_TRACK`",
+        "全局发送前检查"
+      ],
+      "id": "templates-action-slot-rendering-contract",
+      "models": [
+        "ALL"
+      ],
+      "path": "06-templates-and-tone/action-slot-templates-and-rendering-contract.md",
+      "regions": [
+        "GLOBAL"
+      ],
+      "sections": [
+        {
+          "content": "Ikarao After-Sales AI Upgrade 接入 [模板源文件 v1.0](../schema/action_slot_templates.json)。五套模板已核准用于 `AI-Escalation` 生成人工复核草稿，禁止自动发送。\n\n1. 先查未解除的安全风险。P5 立即急停并升级，保护性提示不等商业审批。普通场景按触发条件选用，命中排除项即停用该模板。\n2. 表内槽位均为必填字符串。按指定来源填入英文，逐一替换方括号及槽名。无审批记录不推算金额、比例或豁免上限。\n3. 对替换后的全文检查禁语及同义表达，区分危险操作请求与禁止操作的提示。下列任一规则命中即阻断，修正后重检，最终由人工核准。",
+          "heading": "五大核心售后动作英文槽位模板与渲染契约（供 AI-Escalation 接入）"
+        },
+        {
+          "content": "**触发**　客户已同意退回商品，人工已核准渠道、原因及退件路径。适用于官网 30 天内退货，也适用于 Amazon 客户邮件报障后需寄回原机的 MCF 换新。\n\n**排除**　退件未获授权、无需寄回，或 Amazon 故障客户拒绝换新、坚持纯退款且仍待人工协商。安全风险未解除。\n\n```text\nHere are the return instructions for your order.\n\nReturn destination: [RETURN_DESTINATION]\nItems to include: [RETURN_ITEMS]\n[SHIPPING_COST] [LABEL_INSTRUCTIONS]\n\n[PACKING_AND_HANDOFF]\nPlease keep your tracking receipt.\n```\n\n| 槽位 | 取值来源 | 格式或可选值 | 用途 |\n|---|---|---|---|\n| `RETURN_DESTINATION` | 退货授权单或原平台指引 | 完整退件地址或平台退货入口 | 按渠道指定去向 |\n| `RETURN_ITEMS` | 订单明细与退货授权单 | 英文物品和数量清单 | 逐项列出需退主机及配件 |\n| `SHIPPING_COST` | 渠道政策与个案审批 | 英文完整句，注明承担方 | 官网 30 天内获批退货及 Amazon 故障换新退件由 Ikarao 承担退运费 |\n| `LABEL_INSTRUCTIONS` | 面单记录与本封附件 | 英文完整句，说明已附、何时发、平台领取或不提供 | 官网 30 天内获批退货及 Amazon 故障换新退件须注明 FedEx 预付面单已附或何时发送 |\n| `PACKING_AND_HANDOFF` | 退货授权单与承运要求 | 英文完整句，含包装、交寄及追踪要求 | 按封箱状态给出操作步骤 |\n\n**禁语示例**　`Ship it back at your own expense regardless of the reason`、`All returns are free`\n\n**发送前（2026-12-25 政策定稿）**\n\n- 官网 30 天退货政策内，包括个人原因，均由 Ikarao 承担退运费并提供 FedEx Prepaid Return Label。\n- Amazon 客户因故障或体验问题发邮件联系品牌时，严禁默认引导回 Amazon 自助退货。优先站外处理，先快速排查，再补发适用的单件，仍需换新时由 Ikarao 提供 FedEx Prepaid Return Label 并通过 MCF 换新。\n- Amazon 故障客户拒绝换新、坚持纯退款时，转人工议价挽留，AI 严禁自报任何退款或折扣比例、金额。\n- Amazon 仅因个人原因或错发且无故障或体验问题时走订单页，其他平台优先找原卖家。核对退件去向、清单、运费及每包面单与附件。\n- 官网未封箱附 SN 和简短问题纸条，已封箱用邮件确认 SN，无需拆箱。使用可追踪运输。",
+          "heading": "1. 退货指引与面单 · `RETURN_GUIDANCE_AND_LABEL`"
+        },
+        {
+          "content": "**触发**　客户主动询问折让或明确愿意保留可用商品，人工已核准折让及退货两种方案。\n\n**排除**　客户已明确只退货。错发不兼容、功能缺陷或安全风险。静态微瑕申请部分退款走专用模板。\n\n```text\nYes, we can offer a discount if you keep the [ITEM]. You have two options.\n\n1. Keep it and receive a discount of [DISCOUNT_AMOUNT_OR_PERCENT].\n2. Return it. [RETURN_TERMS]\n\nWhich option would you prefer?\n```\n\n| 槽位 | 取值来源 | 格式或可选值 | 用途 |\n|---|---|---|---|\n| `ITEM` | 订单与客户确认 | 英文商品名及型号 | 指明可保留的商品 |\n| `DISCOUNT_AMOUNT_OR_PERCENT` | 个案折让审批单 | 带币种的金额或注明计算基数的百分比 | 照录获批折让 |\n| `RETURN_TERMS` | 退货审批单与渠道政策 | 英文完整句，含退款范围、退运费归属和面单安排 | 说明退货选项 |\n\n**禁语示例**　`You must keep it`、`This is your only option`\n\n**发送前**　未批先回应折让诉求并提审，禁止自行报价。错发须确认兼容、可用且客户愿留。同封列明两种选择，核对币种或折让基数，不代客户选择。",
+          "heading": "2. 留机折让与退货二选一 · `KEEP_UNIT_DISCOUNT_CHOICE`"
+        },
+        {
+          "content": "**触发**　已核实错发、正确适配款及获批的补发或换货路径。\n\n**排除**　正确型号或兼容性未核实。仅缺件或存在安全风险。\n\n```text\nI’m sorry we sent the [WRONG_ITEM] instead of the [CORRECT_ITEM]. We can [REMEDY].\n\n[WRONG_ITEM_INSTRUCTIONS]\n[NEXT_STEP]\n```\n\n| 槽位 | 取值来源 | 格式或可选值 | 用途 |\n|---|---|---|---|\n| `WRONG_ITEM` | 订单与客户已有证据 | 英文品名或型号 | 标明误发物品 |\n| `CORRECT_ITEM` | 原订单与适配核验记录 | 英文品名及适配型号 | 明确正确款式 |\n| `REMEDY` | 履约审批单 | send the correct item 或 arrange an exchange | 仅选已批动作 |\n| `WRONG_ITEM_INSTRUCTIONS` | 错件处置审批单 | 英文完整句，需退时含费用和面单安排 | 说明错件如何处理 |\n| `NEXT_STEP` | 履约工单 | 英文完整句，仅含已核实的下一步 | 说明谁跟进或仅补问缺失信息 |\n\n**禁语示例**　`Keep it for a discount`、`Your replacement has already shipped`\n\n**发送前**　不兼容直接走补发或换货，不以折让挽留。核对适配、库存、收件资料和错件去向。区分已批准与已出库，避免重复索取地址。",
+          "heading": "3. 错发补发或换货 · `WRONG_ITEM_RESHIP_REPLACEMENT`"
+        },
+        {
+          "content": "**触发**　清晰照片已确认静态微瑕，不影响核心功能，客户愿意留机并申请部分退款，金额已获批。\n\n**排除**　功能异常、安全风险或不兼容错发。客户要求退货或退款已执行。\n\n```text\nThank you for the photo. I’m sorry about the [DEFECT_DESCRIPTION]. We don’t need a video.\n\nWe can offer a partial refund of [PARTIAL_REFUND_AMOUNT] if you keep the unit. [REFUND_NEXT_STEP]\n```\n\n| 槽位 | 取值来源 | 格式或可选值 | 用途 |\n|---|---|---|---|\n| `DEFECT_DESCRIPTION` | 客户既有照片与审核结论 | 英文名词短语 | 描述可见微瑕 |\n| `PARTIAL_REFUND_AMOUNT` | 个案退款审批单 | 币种代码及获批金额 | 写明实际退款金额 |\n| `REFUND_NEXT_STEP` | 退款工单与客户确认记录 | 英文完整句，按当前进度填写 | 仅在仍需同意时请客户确认 |\n\n**禁语示例**　`Please send a video`、`Your refund has been issued`\n\n**发送前**　清晰照片足够，不追加视频。核对留机意愿、金额、币种及退款状态。不得把报价写成已退款，不承诺未经确认的到账时间。",
+          "heading": "4. 静态微瑕部分退款 · `MINOR_DEFECT_PARTIAL_REFUND`"
+        },
+        {
+          "content": "**触发**　任何渠道报告火花、冒烟、过热、熔线等电气危险，或历史危险尚未解除，立即按 P5 升级。\n\n**排除**　仅咨询规格且无危险迹象。已明确排除危险且无未解除的历史风险。\n\n```text\nPlease stop using and charging the [AFFECTED_ITEM] immediately. Stay away from it. If there’s immediate danger, leave the area and call local emergency services.\n\nDo not approach, touch, move, or test the device or cable. Please don’t ship either item back. We don’t need any new photos or videos.\n\nYour safety comes first. Our safety team will need to review the next steps.\n```\n\n| 槽位 | 取值来源 | 格式或可选值 | 用途 |\n|---|---|---|---|\n| `AFFECTED_ITEM` | 客户报告或既有工单 | 英文物品名，型号未知可用 device | 只用已知信息，无需核单或索取 SN |\n\n**禁语示例**　`Please record a video`、`Turn it back on`、`Ship the device back to us`、`Your replacement is guaranteed`\n\n**发送前**　立即提示停用、停充、远离并暂停退运，不等订单、SN 或豁免审批。只复用已有证据。核对安全负责人接手记录。渠道豁免、免寄回、处置与换新分别审批，未批不承诺。",
+          "heading": "5. 电气安全急停与人工升级 · `ELECTRICAL_SAFETY_FAST_TRACK`"
+        },
+        {
+          "content": "| 规则 ID | 阻断条件 | 修正方式 |\n|---|---|---|\n| `unresolved_slot_blocker` | 必填值缺失、空白、格式错误，或成稿残留占位符、未声明槽位 | 退回补核来源，再渲染全文 |\n| `online_paid_repair_blocker` | 线上购买时提及或暗示付费寄修、付费换件或换屏 | 删除付费维修话术，转人工核定可行方案 |\n| `incompatible_wrong_item_keep_discount_blocker` | 错发且不兼容或不可用，仍以折让或部分退款劝留 | 改走正确适配款补发或换货 |\n| `safety_video_or_power_on_blocker` | 危险未解除时索取新影像、要求通电复现、靠近、触碰、搬动或寄回 | 立即切换 P5 急停并暂停退运，保留禁止操作的安全提示 |\n| `quality_complaint_refurbished_upsell_blocker` | 质量或配件兼容投诉中推销官翻机 | 移除推销内容，转人工核定售后方案 |\n| `karafun_negative_trigger_guard` | 仅因说明书二维码失效、开机邮箱错误、普通登录或密码、新机上手、联网、蓝牙、配件、退换或保修问题而引入 KaraFun | 回到原诉求。仅在明确涉及 KaraFun 会员、试用激活、试听限制、扣费或续订时单独分流 |",
+          "heading": "全局发送前检查"
+        }
+      ],
+      "source_ref": [
+        "schema/action_slot_templates.json",
+        "04-policies-and-orders/returns-exchanges-and-refunds.md",
+        "04-policies-and-orders/keep-unit-discount-and-wrong-item-matrix.md",
+        "05-evidence-and-safety/electrical-safety-waiver-and-legacy-channel-policy.md",
+        "schema/trusted_sources.json"
+      ],
+      "status": "ready",
+      "summary": "Ikarao After-Sales AI Upgrade 接入 模板源文件 v1.0。五套模板已核准用于 `AI-Escalation` 生成人工复核草稿，禁止自动发送。",
+      "title": "五大核心售后动作英文槽位模板与渲染契约（供 AI-Escalation 接入）",
+      "turn_stage": "manual_escalation",
+      "updated_at": "2026-12-31"
+    },
+    {
+      "body": "# 品牌语气、情绪响应与九套英文模板\n\n以 Ikarao 支持团队身份写作，礼貌、具体，先回答最急的问题，再给下一步。手机上每段一两句，操作分行，避免长篇复述和重复索证。只引用已核事实，禁擅自承诺退款、换货、时效或资格。替换全部占位符，删除不适用的请求和内部提示。\n\n## 邮件正文格式\n\n开头用一句温暖、简短的话回应客户的具体遭遇或最新进展。先删去客户已试过的操作、已回答的问题和邮件或附件里已有的资料。排查步骤、诊断问题、可选方案或待补证据合计两项及以上时，默认按 1、2、3 连续编号，每项单独一行，使用客户回复语言写成「1. 简短标签: 具体内容」。列表前后各空一行，使用纯文本，禁止 Markdown 加粗标记和嵌套项目符号。\n\n结尾用一句话说明下一步或未解决时如何继续。工作台统一添加落款和签名。单点答复和简短致谢自然收尾，不凑编号，不额外索证。以下示例按个案选用，删减后重新编号，只有一项时直接写成短句。\n\n## 情绪与使用顺序\n\n情绪 E1 直接回答。E2 点明具体影响，减少客户重复劳动。E3 先承认严重影响和此前处理缺口，保留客户首选方案及备选方案，内部标记人工负责人，交代可落实的下一步。风险独立判断。模板 E1、E2 指邮件轮次。安全急停和 evidence_intake 优先，已有证据交人工，禁止套用复测或补证话术。\n\n## E1 · 首次普通故障，可安全轻查\n\n适用条件为首次普通故障，可安全轻查。禁用条件为已试过、已有证据或安全风险。\n\n```text\nHi [Customer Name],\n\nI'm sorry [specific symptom] is getting in the way of [customer's activity].\n\n1. [First check]: [Give the simplest safe action for this model.]\n2. [Result]: [Explain what to look for and how to tell if it worked.]\n\nIf [symptom] continues, please reply with what you noticed so we can narrow down the cause.\n```\n\n## E2 · 首轮未解决，普通流程一次补齐缺项\n\n适用条件为首轮未解决，普通流程一次补齐缺项。禁用条件为证据已到、客户不便拍摄或可能复现危险。按故障指定取景范围。普通供电故障可安全拍摄时，画面包含已确认供电的墙插、电源线连接、充电口、指示灯、屏幕和按电源键的过程。\n\n```text\nHi [Customer Name],\n\nThanks for trying [completed check] — I'm sorry [specific symptom] is still happening.\n\n1. Purchase: Please share the order number and store, or a receipt showing the seller and purchase date.\n2. Serial number: Please send a clear photo of the SN in Settings > About or on the back or bottom label.\n3. Video: Please record one well-lit 10–30 second clip showing [specific fault and relevant indicators].\n\nWith these details, our technical team can review what happened and recommend the next step.\n```\n\n## R3 · 一手经销商购买，需内部核实\n\n适用条件为一手经销商购买，需内部核实。禁用条件为二手转售或已有核验结论，不把核查时限当赔付承诺。仅在诊断另需视频时保留第 3 项，渠道核验只需 SN 和购买凭证。\n\n```text\nHi [Customer Name],\n\nThanks for letting us know where you bought your [Model Name] — we can check the purchase directly with our team.\n\n1. Serial number: Please send a clear photo of the SN in Settings > About or on the back or bottom label.\n2. Purchase receipt: Please share an invoice or order screenshot showing the purchase date, seller and item.\n3. Issue: Please send a well-lit 10–30 second clip showing [specific symptom].\n\nIf we can't verify the sales channel within 3 business days of receiving your SN and proof of purchase, Ikarao will step in directly to review a solution for your first-hand purchase.\n```\n\n## M1 · 首次无线麦克风连接异常，可快速自查\n\n适用条件为首次无线麦克风连接异常，可快速自查。禁用条件为已排查、充电异常或存在危险。下例仅适用于双槽可互换机型。Type-C 充电机型按机型指引使用 5 V 电源，跳过换槽。已连接但唱歌时音乐暂停，按需提示关闭 Mic Priority / Music Ducking。仍未解决时按需选用下方 RX 版本指引或 E2 补缺项。\n\n```text\nHi [Customer Name],\n\nI'm sorry your [Model Name] microphone won't connect.\n\n1. Contacts: Remove any clear protective film from the charging pins and gently wipe the contacts.\n2. Seating: Place each microphone firmly back in its charging slot and check the indicator light.\n3. Slot test: Swap the microphones once and see whether the problem follows the microphone or stays with the slot.\n\nIf the microphone still won't connect, please reply with the test result so we can narrow down the cause.\n```\n\n## A · 需核对接收器 RX 版本\n\n适用条件为需核对接收器 RX 版本。禁用条件为版本已知或无法安全进入设置。\n\n```text\nHi [Customer Name],\n\nI'm sorry one of your wireless microphones still won't connect.\n\n1. Settings: Open Settings on your Ikarao machine and select About.\n2. Receiver details: Quickly tap “About” five times.\n3. RX version: Scroll down to “Microphone RX Version” and take a clear photo or screenshot.\n\nPlease reply with the image so our technical team can check the receiver version.\n```\n\n## B · 仅一支失效且两槽可互换\n\n适用条件为仅一支失效且两槽可互换。禁用条件为槽位不兼容、两支均异常或已交叉测试。\n\n```text\nHi [Customer Name],\n\nI'm sorry only one of your microphones is charging.\n\nCould you swap the two microphones once and tell us whether the problem follows the microphone or stays with the slot?\n```\n\n## C · 明确出现固件错误 904\n\n适用条件为明确出现固件错误 904。禁用条件为其他错误、已完成相同步骤或有安全风险。稳定网络下仍报错时，仅补缺少的设备 SN 和报错截图，已有资料直接交技术核查。\n\n```text\nHi [Customer Name],\n\nI'm sorry error 904 interrupted your firmware update.\n\n1. Restart: Restart your Ikarao machine.\n2. Wi-Fi: Connect to a stable network before retrying the update.\n3. Download: Stay on the update screen because opening another app pauses the download.\n4. Installation: Allow about 10 minutes for the download and update to finish.\n\nIf error 904 returns, please reply so our technical team can investigate.\n```\n\n## KaraFun 1 · 首次申请六个月会员激活指引\n\n适用条件为首次申请六个月会员激活指引。禁用条件为已按教程操作仍付费或仅为网络连接问题。\n\n```text\nHi [Customer Name],\n\nWe're happy to help you get started with the six-month KaraFun offer.\n\n1. Email: Use an email address that has never been registered with KaraFun.\n2. Device: Check that the serial number (SN) in Settings > About hasn't been used to redeem this offer.\n3. Activation: If the offer applies to your purchase and you meet both requirements, follow this video on your device.\nhttps://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view\n\nIf you still see only paid plans, please tell us where you got stuck.\n```\n\n## KaraFun 2 · 用新邮箱按教程仍显示付费，核验资料不足\n\n适用条件为用新邮箱按教程仍显示付费，核验资料不足。禁用条件为资料已齐应转核验，不能承诺激活成功。\n\n```text\nHi [Customer Name],\n\nI'm sorry KaraFun still shows only paid plans after you followed the video with a new email address.\n\n1. Registration email: Which email address did you use for the new KaraFun account?\n2. Device: Please share your model and serial number (SN) as text or a photo of Settings > About.\n3. Store: Where did you buy your Ikarao machine?\n4. Order: Please share the order number and purchase date.\n\nWith these details, a support specialist can ask KaraFun to verify your eligibility.\n```",
       "channels": [
         "ALL"
       ],
@@ -1708,6 +2088,7 @@
       "hardware_rev": "ALL",
       "headings": [
         "品牌语气、情绪响应与九套英文模板",
+        "邮件正文格式",
         "情绪与使用顺序",
         "E1 · 首次普通故障，可安全轻查",
         "E2 · 首轮未解决，普通流程一次补齐缺项",
@@ -1733,43 +2114,47 @@
           "heading": "品牌语气、情绪响应与九套英文模板"
         },
         {
+          "content": "开头用一句温暖、简短的话回应客户的具体遭遇或最新进展。先删去客户已试过的操作、已回答的问题和邮件或附件里已有的资料。排查步骤、诊断问题、可选方案或待补证据合计两项及以上时，默认按 1、2、3 连续编号，每项单独一行，使用客户回复语言写成「1. 简短标签: 具体内容」。列表前后各空一行，使用纯文本，禁止 Markdown 加粗标记和嵌套项目符号。\n\n结尾用一句话说明下一步或未解决时如何继续。工作台统一添加落款和签名。单点答复和简短致谢自然收尾，不凑编号，不额外索证。以下示例按个案选用，删减后重新编号，只有一项时直接写成短句。",
+          "heading": "邮件正文格式"
+        },
+        {
           "content": "情绪 E1 直接回答。E2 点明具体影响，减少客户重复劳动。E3 先承认严重影响和此前处理缺口，保留客户首选方案及备选方案，内部标记人工负责人，交代可落实的下一步。风险独立判断。模板 E1、E2 指邮件轮次。安全急停和 evidence_intake 优先，已有证据交人工，禁止套用复测或补证话术。",
           "heading": "情绪与使用顺序"
         },
         {
-          "content": "适用条件为首次普通故障，可安全轻查。禁用条件为已试过、已有证据或安全风险。\n\n```text\nHi [Customer Name],\n\nThank you for reaching out to Ikarao Support, and we are truly sorry to hear about the trouble with your [Model Name / Ikarao machine]—[Optional Event Empathy: especially with your upcoming birthday/party/event right around the corner, we want to get this sorted for you as quickly as possible].\n\nBefore we arrange a replacement or repair, could you please try these quick 1-minute checks first?\n\n[INSERT SCENARIO-SPECIFIC 1-3 STEP MINIMAL CHECK]\n\nIf this resolves the issue, you're all set—please let us know!\nIf the problem persists after trying these steps, simply reply to this email and we will move straight into our fast diagnostic and warranty resolution for you.\n```",
+          "content": "适用条件为首次普通故障，可安全轻查。禁用条件为已试过、已有证据或安全风险。\n\n```text\nHi [Customer Name],\n\nI'm sorry [specific symptom] is getting in the way of [customer's activity].\n\n1. [First check]: [Give the simplest safe action for this model.]\n2. [Result]: [Explain what to look for and how to tell if it worked.]\n\nIf [symptom] continues, please reply with what you noticed so we can narrow down the cause.\n```",
           "heading": "E1 · 首次普通故障，可安全轻查"
         },
         {
-          "content": "适用条件为首轮未解决，普通流程一次补齐缺项。禁用条件为证据已到、客户不便拍摄或可能复现危险。\n\n```text\nHi [Customer Name],\n\nThank you for trying those initial steps and getting back to us. We completely understand how frustrating it is when your [Model Name] still isn't working properly, and we will work to resolve this for you as quickly as possible.\n\nTo help our Technical Team confirm the root cause and review the right solution without back-and-forth delays, could you please send us the following details together in one reply (skipping anything you already shared)?\n\n1. Order Number & Purchase Channel: Your Order ID (e.g., Amazon 111-xxxxxxx-xxxxxxx, Ikarao Store #IKAxxxx, or a receipt/order screenshot showing the seller and purchase date).\n2. Device Serial Number (SN): A clear close-up photo of your device SN under Settings > About, or on the sticker label on the back/bottom panel near the ports if the unit will not power on.\n3. Clear Photo / Short Video (10-30 seconds):\n   - Please film in bright, well-lit conditions in one continuous 10-30 second clip.\n   - Keep the full indicator lights, display/screen, and power/charging ports clearly in frame.\n   - For power or charging issues, show the power cable plugged firmly into a confirmed live wall outlet and press the power button during the video.\n\n(We do not need your shipping address yet—once our team confirms the resolution, we will ask you to confirm your delivery details.)\n```",
+          "content": "适用条件为首轮未解决，普通流程一次补齐缺项。禁用条件为证据已到、客户不便拍摄或可能复现危险。按故障指定取景范围。普通供电故障可安全拍摄时，画面包含已确认供电的墙插、电源线连接、充电口、指示灯、屏幕和按电源键的过程。\n\n```text\nHi [Customer Name],\n\nThanks for trying [completed check] — I'm sorry [specific symptom] is still happening.\n\n1. Purchase: Please share the order number and store, or a receipt showing the seller and purchase date.\n2. Serial number: Please send a clear photo of the SN in Settings > About or on the back or bottom label.\n3. Video: Please record one well-lit 10–30 second clip showing [specific fault and relevant indicators].\n\nWith these details, our technical team can review what happened and recommend the next step.\n```",
           "heading": "E2 · 首轮未解决，普通流程一次补齐缺项"
         },
         {
-          "content": "适用条件为一手经销商购买，需内部核实。禁用条件为二手转售或已有核验结论，不把核查时限当赔付承诺。\n\n```text\nHi [Customer Name],\n\nThank you very much for reaching out to Ikarao and for sharing your purchase details.\n\nAs long as your [Model Name] is an authentic Ikarao product purchased first-hand, we stand behind our product and will make sure you are taken care of—you do not need to chase the third-party seller or dealer on your own.\n\nBecause your order was fulfilled through a retail partner/third-party seller rather than our direct storefront, our internal team needs up to 3 business days to verify the channel supply record and trace the unit internally. To start this verification right away and protect your warranty coverage, could you please send us:\n\n1. A clear photo of your Device Serial Number (SN) (from the back/bottom sticker label or Settings > About).\n2. A screenshot of your order confirmation or purchase receipt/invoice showing the purchase date, seller name, and item details.\n3. A short 10-30 second well-lit video clearly showing the issue (if not already attached).\n\nOnce we receive your SN and proof of purchase, we will complete our internal check within 3 business days. If the channel verification is not resolved within those 3 business days, Ikarao will step in directly as the brand to arrange your warranty resolution pending team approval.\n```",
+          "content": "适用条件为一手经销商购买，需内部核实。禁用条件为二手转售或已有核验结论，不把核查时限当赔付承诺。仅在诊断另需视频时保留第 3 项，渠道核验只需 SN 和购买凭证。\n\n```text\nHi [Customer Name],\n\nThanks for letting us know where you bought your [Model Name] — we can check the purchase directly with our team.\n\n1. Serial number: Please send a clear photo of the SN in Settings > About or on the back or bottom label.\n2. Purchase receipt: Please share an invoice or order screenshot showing the purchase date, seller and item.\n3. Issue: Please send a well-lit 10–30 second clip showing [specific symptom].\n\nIf we can't verify the sales channel within 3 business days of receiving your SN and proof of purchase, Ikarao will step in directly to review a solution for your first-hand purchase.\n```",
           "heading": "R3 · 一手经销商购买，需内部核实"
         },
         {
-          "content": "适用条件为首次无线麦克风连接异常，可快速自查。禁用条件为已排查、充电异常或存在危险。\n\n```text\nHi [Customer Name],\n\nThank you for reaching out to Ikarao Support! We're sorry to hear that you're having trouble with your [Model Name / wireless microphones].\n\nMost microphone charging and connection issues can be fixed in under 60 seconds. Before we arrange a replacement, could you please try these 3 quick steps?\n\n1. Remove Film & Re-Seat: Check the charging pins at the bottom of BOTH microphones for any transparent protective film and peel it off. Wipe the metal contacts gently and place each mic firmly back into its slot (if your mic has a Type-C port, also test a standard Type-C cable with a 5 V power source). Note: if the light turns off right away, the battery may already be 100% full.\n2. Swap Slots (30-Second Test): Swap the two microphones into each other's charging slots and note whether the issue follows the same mic or stays in the same slot.\n3. If Connected (Solid Light) But No Sound / Music Stops: Turn OFF Mic Priority / Music Ducking in settings if music pauses while singing. To check mic firmware, go to Settings > About, quickly tap \"About\" five times, and scroll down to Microphone RX Version.\n\nIf this fixes it, you're all set! If the issue persists, simply reply with your slot-swap result, Microphone RX Version (if shown), a clear photo of your Device SN (Settings > About or back panel sticker), your Order Number, and a short 10-30s well-lit video. (We don't need your shipping address yet!)\n```",
+          "content": "适用条件为首次无线麦克风连接异常，可快速自查。禁用条件为已排查、充电异常或存在危险。下例仅适用于双槽可互换机型。Type-C 充电机型按机型指引使用 5 V 电源，跳过换槽。已连接但唱歌时音乐暂停，按需提示关闭 Mic Priority / Music Ducking。仍未解决时按需选用下方 RX 版本指引或 E2 补缺项。\n\n```text\nHi [Customer Name],\n\nI'm sorry your [Model Name] microphone won't connect.\n\n1. Contacts: Remove any clear protective film from the charging pins and gently wipe the contacts.\n2. Seating: Place each microphone firmly back in its charging slot and check the indicator light.\n3. Slot test: Swap the microphones once and see whether the problem follows the microphone or stays with the slot.\n\nIf the microphone still won't connect, please reply with the test result so we can narrow down the cause.\n```",
           "heading": "M1 · 首次无线麦克风连接异常，可快速自查"
         },
         {
-          "content": "适用条件为需核对接收器 RX 版本。禁用条件为版本已知或无法安全进入设置。\n\n```text\nHi [Customer Name],\n\nThank you for reaching out to us! We're sorry to hear that one of your wireless microphones isn't working properly.\n\nTo help our Technical Team identify the cause and find the best solution, could you please check the Microphone Receiver (RX) version on your machine?\n\n1. Open Settings on your Ikarao machine.\n2. Go to the About page.\n3. Quickly tap the word \"About\" five times.\n4. Scroll down to locate \"Microphone RX Version\" and send us a clear photo or screenshot.\n\nOnce we receive it, we'll forward it to our Technical Team for further analysis.\n\nThank you for your patience and cooperation!\n```",
+          "content": "适用条件为需核对接收器 RX 版本。禁用条件为版本已知或无法安全进入设置。\n\n```text\nHi [Customer Name],\n\nI'm sorry one of your wireless microphones still won't connect.\n\n1. Settings: Open Settings on your Ikarao machine and select About.\n2. Receiver details: Quickly tap “About” five times.\n3. RX version: Scroll down to “Microphone RX Version” and take a clear photo or screenshot.\n\nPlease reply with the image so our technical team can check the receiver version.\n```",
           "heading": "A · 需核对接收器 RX 版本"
         },
         {
-          "content": "适用条件为仅一支失效且两槽可互换。禁用条件为槽位不兼容、两支均异常或已交叉测试。\n\n```text\nHi [Customer Name],\n\nSince one microphone still charges, could you swap the two microphones once and tell us whether the problem follows the microphone or stays with the same slot? That will help us determine which part needs attention.\n```",
+          "content": "适用条件为仅一支失效且两槽可互换。禁用条件为槽位不兼容、两支均异常或已交叉测试。\n\n```text\nHi [Customer Name],\n\nI'm sorry only one of your microphones is charging.\n\nCould you swap the two microphones once and tell us whether the problem follows the microphone or stays with the slot?\n```",
           "heading": "B · 仅一支失效且两槽可互换"
         },
         {
-          "content": "适用条件为明确出现固件错误 904。禁用条件为其他错误、已完成相同步骤或有安全风险。\n\n```text\nHi [Customer Name],\n\nThank you for reaching out and sharing the details.\n\nError 904 typically occurs due to an unstable network connection or when other apps are opened during the download (the firmware download automatically pauses if another app is opened). Please try the following steps:\n\n1. Restart your Ikarao machine before retrying the update.\n2. Connect to a stable Wi-Fi network.\n3. Stay on the update screen and avoid opening or playing other apps while downloading.\n4. Allow about 10 minutes for the download and update to finish.\n\nIf the same error persists after trying these steps, please reply with your Device Serial Number (SN) and a photo of the error screen so our Technical Team can investigate further.\n```",
+          "content": "适用条件为明确出现固件错误 904。禁用条件为其他错误、已完成相同步骤或有安全风险。稳定网络下仍报错时，仅补缺少的设备 SN 和报错截图，已有资料直接交技术核查。\n\n```text\nHi [Customer Name],\n\nI'm sorry error 904 interrupted your firmware update.\n\n1. Restart: Restart your Ikarao machine.\n2. Wi-Fi: Connect to a stable network before retrying the update.\n3. Download: Stay on the update screen because opening another app pauses the download.\n4. Installation: Allow about 10 minutes for the download and update to finish.\n\nIf error 904 returns, please reply so our technical team can investigate.\n```",
           "heading": "C · 明确出现固件错误 904"
         },
         {
-          "content": "适用条件为首次申请六个月会员激活指引。禁用条件为已按教程操作仍付费或仅为网络连接问题。\n\n```text\nDear friend,\n\nThank you for contacting the Ikarao support team.\n\nTo claim your 6-month KaraFun VIP membership, please note the following two requirements:\n\n1. You will need an email address that has never been registered with KaraFun before.\n2. Your device serial number (SN, found in Settings > About) must not have previously redeemed this offer.\n\nOnce you have both ready, please follow our step-by-step video tutorial to activate your membership:\nhttps://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view\n\nIf you still cannot complete the activation after trying, please feel free to contact us again.\n\nThank you for your understanding and patience.\n\nQuick Start Guide: https://drive.google.com/file/d/1qLfyVQU84D_vlVWdm2HUSqCyXhVEm09V/view?usp=drive_link\nContact Us: +1 302 367 7033\n```",
+          "content": "适用条件为首次申请六个月会员激活指引。禁用条件为已按教程操作仍付费或仅为网络连接问题。\n\n```text\nHi [Customer Name],\n\nWe're happy to help you get started with the six-month KaraFun offer.\n\n1. Email: Use an email address that has never been registered with KaraFun.\n2. Device: Check that the serial number (SN) in Settings > About hasn't been used to redeem this offer.\n3. Activation: If the offer applies to your purchase and you meet both requirements, follow this video on your device.\nhttps://drive.google.com/file/d/1peCeFf6bh6VTWd9U6WXpEtLIVmnIfV0p/view\n\nIf you still see only paid plans, please tell us where you got stuck.\n```",
           "heading": "KaraFun 1 · 首次申请六个月会员激活指引"
         },
         {
-          "content": "适用条件为用新邮箱按教程仍显示付费，核验资料不足。禁用条件为资料已齐应转核验，不能承诺激活成功。\n\n```text\nHi [Customer Name],\n\nThank you for getting back to us. We're sorry to hear that you're still unable to activate your complimentary 6-month KaraFun Premium membership.\n\nWe'd be happy to investigate this further and contact the official KaraFun team to verify your membership eligibility. To help us check the activation details, could you please provide the following information (if not already shared)?\n\n1. Registration Email: The new email address you used to register your KaraFun account.\n2. Device Serial Number (SN): A clear photo or text of your SN (found under Settings > About).\n3. Purchase Platform: Where did you purchase your Ikarao machine (Amazon, our official website, or another retailer)?\n4. Order Number & Purchase Date: Your original purchase order number and date of purchase.\n\nOnce we receive these details, we'll forward your case to KaraFun for further verification and do our best to help you activate your complimentary membership.\n\nThank you for your patience and cooperation!\n```",
+          "content": "适用条件为用新邮箱按教程仍显示付费，核验资料不足。禁用条件为资料已齐应转核验，不能承诺激活成功。\n\n```text\nHi [Customer Name],\n\nI'm sorry KaraFun still shows only paid plans after you followed the video with a new email address.\n\n1. Registration email: Which email address did you use for the new KaraFun account?\n2. Device: Please share your model and serial number (SN) as text or a photo of Settings > About.\n3. Store: Where did you buy your Ikarao machine?\n4. Order: Please share the order number and purchase date.\n\nWith these details, a support specialist can ask KaraFun to verify your eligibility.\n```",
           "heading": "KaraFun 2 · 用新邮箱按教程仍显示付费，核验资料不足"
         }
       ],
@@ -1783,7 +2168,7 @@
       "summary": "以 Ikarao 支持团队身份写作，礼貌、具体，先回答最急的问题，再给下一步。手机上每段一两句，操作分行，避免长篇复述和重复索证。只引用已核事实，禁擅自承诺退款、换货、时效或资格。替换全部占位符，删除不适用的请求和内部提示。",
       "title": "品牌语气、情绪响应与九套英文模板",
       "turn_stage": "any",
-      "updated_at": "2026-12-16"
+      "updated_at": "2026-12-31"
     },
     {
       "body": "# 十语种收件、SN 照片、感谢与安全退运固定回复\n\n按客户当前使用的语言选择对应原文。先核对最新诉求与未结风险，固定文本只覆盖下列场景。\n\n- RECEIVED 仅确认收件，不能代替实质答复或作为合格解决方案。\n- SERIAL_PHOTO_ACK 用于已收到待核的 SN 照片，不能据此认定序列号已识别或保修已通过。\n- THANKS_REPLIES 仅用于纯感谢，无其他诉求或待办。\n- RETURN_HOLD 用于既往安全事件后准备退运，先暂停包装、移动和交寄，待人工确认安全方式。当前仍有危险时优先急停与应急处置。\n\n## 草稿质量的五类红线\n\n1. 通用机器占位语（generic_machine_placeholder）不能当正式处理答复。\n2. 过短、残缺或只剩签名（draft_incomplete_or_signature_only）。允许符合条件的简短致谢及完整中日韩句子。\n3. 西文客户稿混入内部中文（internal_chinese_in_customer_reply）。\n4. 客户稿泄露内部备注（internal_note_in_customer_reply）。\n5. 生成正文与目标语言不符或无法确认（reply_language_unverified）。结构检查通过仍须复核目标语言、事实、承诺和收件人。\n\n## en 英语\n\n**RECEIVED**\n\nThank you for your message. We've received your question and will check the details before advising you on the next step.\n\n**SERIAL_PHOTO_ACK**\n\nThanks for sending the serial-number photo. We’ll review it alongside the issue you described.\n\n**THANKS_REPLIES**\n\nYou're very welcome! We're glad we could help.\n\n**RETURN_HOLD**\n\nPlease wait before packing, moving or dropping off the device. Because of the earlier safety issue, we need to verify the safe return method, the return label and designated carrier before confirming where you can take it.\n\n## zh 中文\n\n**RECEIVED**\n\n您好，已收到您的来信。谢谢您联系我们，我们会核对您提到的情况，再向您说明下一步可以怎么处理。\n\n**SERIAL_PHOTO_ACK**\n\n谢谢您补发序列号照片。我们会结合您之前描述的问题核对这张照片。\n\n**THANKS_REPLIES**\n\n不客气！很高兴能帮到您。\n\n**RETURN_HOLD**\n\n请先暂缓装箱、搬运或到店投递。考虑到设备此前出现的安全问题，我们需要先人工核实安全退运方式、预付面单及指定承运商，再确认是否可以到店投递。\n\n## de 德语\n\n**RECEIVED**\n\nVielen Dank für Ihre Nachricht. Wir prüfen Ihre Angaben und melden uns mit dem nächsten Schritt bei Ihnen.\n\n**SERIAL_PHOTO_ACK**\n\nDanke für das Foto der Seriennummer. Wir prüfen es zusammen mit dem von Ihnen beschriebenen Problem.\n\n**THANKS_REPLIES**\n\nSehr gerne! Wir freuen uns, dass wir helfen konnten.\n\n**RETURN_HOLD**\n\nBitte warten Sie mit dem Verpacken, Bewegen oder Abgeben des Geräts. Wegen des früheren Sicherheitsproblems müssen wir zuerst den sicheren Rückgabeweg, das Rücksendeetikett und den zuständigen Versanddienst prüfen.\n\n## fr 法语\n\n**RECEIVED**\n\nMerci pour votre message. Nous allons vérifier les éléments que vous nous avez transmis avant de vous indiquer la prochaine étape.\n\n**SERIAL_PHOTO_ACK**\n\nMerci pour la photo du numéro de série. Nous allons l’examiner en tenant compte du problème que vous avez décrit.\n\n**THANKS_REPLIES**\n\nAvec plaisir ! Nous sommes heureux d’avoir pu vous aider.\n\n**RETURN_HOLD**\n\nMerci de patienter avant d’emballer, de déplacer ou de déposer l’appareil. À la suite du problème de sécurité signalé, nous devons vérifier les conditions de retour, l’étiquette prépayée et le transporteur avant de confirmer le lieu de dépôt.\n\n## es 西班牙语\n\n**RECEIVED**\n\nGracias por su mensaje. Revisaremos los detalles que nos ha enviado para indicarle el siguiente paso.\n\n**SERIAL_PHOTO_ACK**\n\nGracias por la foto del número de serie. La revisaremos junto con el problema que nos describió.\n\n**THANKS_REPLIES**\n\n¡De nada! Nos alegra haber podido ayudarte.\n\n**RETURN_HOLD**\n\nPor favor, espere antes de embalar, mover o entregar el equipo. Debido al problema de seguridad anterior, debemos verificar el método de devolución, la etiqueta prepagada y el transportista antes de confirmar el punto de entrega.\n\n## it 意大利语\n\n**RECEIVED**\n\nGrazie per il messaggio. Verificheremo le informazioni che ci ha inviato prima di indicarle il prossimo passo.\n\n**SERIAL_PHOTO_ACK**\n\nGrazie per la foto del numero di serie. La esamineremo tenendo conto del problema che ci ha descritto.\n\n**THANKS_REPLIES**\n\nPrego! Siamo felici di essere stati utili.\n\n**RETURN_HOLD**\n\nLa preghiamo di attendere prima di imballare, spostare o consegnare il dispositivo. A causa del problema di sicurezza segnalato dobbiamo verificare la modalità di reso, l’etichetta prepagata e il corriere prima di confermare il punto di consegna.\n\n## pt 葡萄牙语\n\n**RECEIVED**\n\nObrigado pela mensagem. Vamos verificar os detalhes que nos enviou para indicar o próximo passo.\n\n**SERIAL_PHOTO_ACK**\n\nObrigado pela foto do número de série. Vamos analisá-la juntamente com o problema que descreveu.\n\n**THANKS_REPLIES**\n\nDe nada! Ficamos felizes em poder ajudar.\n\n**RETURN_HOLD**\n\nAguarde antes de embalar, mover ou entregar o aparelho. Devido ao problema de segurança relatado, precisamos verificar o método de devolução, a etiqueta pré-paga e a transportadora antes de confirmar o local de entrega.\n\n## nl 荷兰语\n\n**RECEIVED**\n\nBedankt voor uw bericht. We bekijken de informatie die u hebt gedeeld en laten u weten wat de volgende stap is.\n\n**SERIAL_PHOTO_ACK**\n\nBedankt voor de foto van het serienummer. We bekijken die samen met het probleem dat u beschreef.\n\n**THANKS_REPLIES**\n\nGraag gedaan! Fijn dat we konden helpen.\n\n**RETURN_HOLD**\n\nWacht alstublieft met het inpakken, verplaatsen of afgeven van het apparaat. Vanwege het eerdere veiligheidsprobleem moeten we eerst de veilige retourmethode, het retourlabel en de vervoerder controleren voordat we het afgiftepunt kunnen bevestigen.\n\n## ja 日语\n\n**RECEIVED**\n\nお問い合わせありがとうございます。いただいた内容を確認のうえ、次の対応についてご案内いたします。\n\n**SERIAL_PHOTO_ACK**\n\nシリアル番号の写真をお送りいただきありがとうございます。先ほどお知らせいただいた症状と併せて確認いたします。\n\n**THANKS_REPLIES**\n\nどういたしまして！お役に立ててうれしいです。\n\n**RETURN_HOLD**\n\n梱包や移動、店舗への持ち込みはお待ちください。以前に安全上の問題が報告されているため、安全な返送方法と返送ラベル、指定の配送業者を確認してから持ち込み先をご案内します。\n\n## ko 韩语\n\n**RECEIVED**\n\n문의해 주셔서 감사합니다. 보내 주신 내용을 확인한 뒤 다음 단계를 안내해 드리겠습니다.\n\n**SERIAL_PHOTO_ACK**\n\n일련번호 사진을 보내 주셔서 감사합니다. 말씀해 주신 문제와 함께 확인하겠습니다.\n\n**THANKS_REPLIES**\n\n천만에요! 도움이 되어 기쁩니다.\n\n**RETURN_HOLD**\n\n제품을 포장하거나 이동하거나 접수처에 가져가기 전에 기다려 주세요. 이전에 보고된 안전 문제로 인해 안전한 반송 방법과 반송 라벨 및 지정 운송업체를 먼저 확인해야 합니다.",
@@ -2288,9 +2673,13 @@
         "hdmi video no sound on tv",
         "aux out external speaker",
         "one mic not working",
-        "dead mic"
+        "dead mic",
+        "mic shuts off after a few seconds",
+        "microphone turns off",
+        "tablet shows full battery",
+        "mic dies within seconds"
       ],
-      "body": "# 麦克风充电、配对与音频输出\n\n覆盖 case_sop.json 场景 04.1、04.2、04.3、04.4。\n\n## 04.1 双麦都不充电\n\n首封只核尚未确认的共同条件。主机是否有电、双麦是否放正、可见触点是否接触。仅在该机说明书有依据时核运输保护贴。**不换槽，不索 SN 或订单号。** 已确认供电和接触正常仍双双无灯，转技术查共用底座。两支均能充电并出声才算恢复。\n\n## 04.2 仅一支异常\n\n机型允许且尚未试过时，用正常麦作对照，互换一次槽位。故障跟麦走，核单麦更换及兼容性。故障留在原槽，核机身槽位维修。已有结果直接分流，修复后复测原故障麦和槽。\n\n**2026-12-25 单麦缺货升级规则**　左右麦互换槽位后，确认故障仅随一支麦移动时，按[两仓共享库存](../04-policies-and-orders/warranty-and-channel-backstop.md)核对兼容备件。**有货优先补发单支麦挽留，全渠道单麦备件无货则直接升级为整机换新**。严禁让客户无限期等待补货。\n\n## 04.3 闪灯、无声与按键\n\n- 区分独立接收器和内置接收器，按匹配版本配对，确认连接稳定且有人声。仍闪灯时进入 `Settings > About`，快速连点 `About` 5 次，下滑拍下 `Microphone RX Version` 和可见的 TX 版本，交技术核兼容性，避免反复重置。Break X1 和旧批 X2 核主机 SN 第 5 位与麦版本，a/b 不通用。\n- 开唱即断伴奏，关闭 Mic Priority / Music Ducking。麦上播放、暂停、切歌按键仅按 Local Music 本地音乐指导，不能控制 Spotify、YouTube 或 KaraFun。KaraFun Battle 扫码后用手机麦克风计分。\n\n## 04.4 电视 HDMI 有画无声或外接音箱无声\n\n先确认想从电视、主机、外箱还是多端出声，分别试听伴奏与人声。核主机 HDMI OUT 到 TV HDMI IN、电视所选输入和音频输出、静音及音量。外箱核主机音频 OUT 到音箱 IN、对应音源与音量。已接对就按机型核 HDMI 音频、混音和双路输出能力，给出限制并在目标端复测。",
+      "body": "# 麦克风充电、配对与音频输出\n\n覆盖 case_sop.json 场景 04.1、04.2、04.3、04.4。\n\n## 04.1 双麦都不充电\n\n首封只核尚未确认的共同条件。主机是否有电、双麦是否放正、可见触点是否接触。仅在该机说明书有依据时核运输保护贴。**不换槽，不索 SN 或订单号。** 已确认供电和接触正常仍双双无灯，转技术查共用底座。两支均能充电并出声才算恢复。\n\n## 04.2 仅一支异常\n\n机型允许且尚未试过时，用正常麦作对照，互换一次槽位。故障跟麦走，核单麦更换及兼容性。故障留在原槽，核机身槽位维修。已有结果直接分流，修复后复测原故障麦和槽。\n\n**2026-12-25 单麦缺货升级规则**　左右麦互换槽位后，确认故障仅随一支麦移动时，按[两仓共享库存](../04-policies-and-orders/warranty-and-channel-backstop.md)核对兼容备件。**有货优先补发单支麦挽留，全渠道单麦备件无货则直接升级为整机换新**。严禁让客户无限期等待补货。\n\n## 04.2 单麦显示满电却在几秒后关机（mic shuts off after a few seconds）\n\n平板显示一支麦克风满电（full battery），但开机几秒即关机时，先确认无发热等安全风险。仅对有双充电槽的机型，清洁可见充电触点并与正常麦互换一次槽位。Shell S3 用 Type-C 线充电，跳过换槽。对照充电指示与平板电量，实际充电后再开机检查能否持续使用，勿仅凭满电图标判断。\n\n仍在几秒后关机时，收集主机 SN 和一段显示该麦从开机到自行关机的短视频，转技术团队核查。\n\n## 04.3 闪灯、无声与按键\n\n- 区分独立接收器和内置接收器，按匹配版本配对，确认连接稳定且有人声。仍闪灯时进入 `Settings > About`，快速连点 `About` 5 次，下滑拍下 `Microphone RX Version` 和可见的 TX 版本，交技术核兼容性，避免反复重置。Break X1 和旧批 X2 核主机 SN 第 5 位与麦版本，a/b 不通用。\n- 开唱即断伴奏，关闭 Mic Priority / Music Ducking。麦上播放、暂停、切歌按键仅按 Local Music 本地音乐指导，不能控制 Spotify、YouTube 或 KaraFun。KaraFun Battle 扫码后用手机麦克风计分。\n\n## 04.4 电视 HDMI 有画无声或外接音箱无声\n\n先确认想从电视、主机、外箱还是多端出声，分别试听伴奏与人声。核主机 HDMI OUT 到 TV HDMI IN、电视所选输入和音频输出、静音及音量。外箱核主机音频 OUT 到音箱 IN、对应音源与音量。已接对就按机型核 HDMI 音频、混音和双路输出能力，给出限制并在目标端复测。",
       "channels": [
         "ALL"
       ],
@@ -2300,6 +2689,7 @@
         "麦克风充电、配对与音频输出",
         "04.1 双麦都不充电",
         "04.2 仅一支异常",
+        "04.2 单麦显示满电却在几秒后关机（mic shuts off after a few seconds）",
         "04.3 闪灯、无声与按键",
         "04.4 电视 HDMI 有画无声或外接音箱无声"
       ],
@@ -2325,6 +2715,10 @@
           "heading": "04.2 仅一支异常"
         },
         {
+          "content": "平板显示一支麦克风满电（full battery），但开机几秒即关机时，先确认无发热等安全风险。仅对有双充电槽的机型，清洁可见充电触点并与正常麦互换一次槽位。Shell S3 用 Type-C 线充电，跳过换槽。对照充电指示与平板电量，实际充电后再开机检查能否持续使用，勿仅凭满电图标判断。\n\n仍在几秒后关机时，收集主机 SN 和一段显示该麦从开机到自行关机的短视频，转技术团队核查。",
+          "heading": "04.2 单麦显示满电却在几秒后关机（mic shuts off after a few seconds）"
+        },
+        {
           "content": "- 区分独立接收器和内置接收器，按匹配版本配对，确认连接稳定且有人声。仍闪灯时进入 `Settings > About`，快速连点 `About` 5 次，下滑拍下 `Microphone RX Version` 和可见的 TX 版本，交技术核兼容性，避免反复重置。Break X1 和旧批 X2 核主机 SN 第 5 位与麦版本，a/b 不通用。\n- 开唱即断伴奏，关闭 Mic Priority / Music Ducking。麦上播放、暂停、切歌按键仅按 Local Music 本地音乐指导，不能控制 Spotify、YouTube 或 KaraFun。KaraFun Battle 扫码后用手机麦克风计分。",
           "heading": "04.3 闪灯、无声与按键"
         },
@@ -2337,13 +2731,75 @@
         "../ikarao-after-sales-agent-optimized/rules/case_sop.json",
         "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md",
         "raw-sources/official-pages/guided-help.json",
-        "raw-sources/official-pages/support-guided-help.json"
+        "raw-sources/official-pages/support-guided-help.json",
+        "1a2af7ce65afb10f"
       ],
       "status": "ready",
       "summary": "首封只核尚未确认的共同条件。主机是否有电、双麦是否放正、可见触点是否接触。仅在该机说明书有依据时核运输保护贴。**不换槽，不索 SN 或订单号。** 已确认供电和接触正常仍双双无灯，转技术查共用底座。两支均能充电并出声才算恢复。",
       "title": "麦克风充电、配对与音频输出",
       "turn_stage": "any",
-      "updated_at": "2026-12-28"
+      "updated_at": "2026-12-31"
+    },
+    {
+      "aliases_en": [
+        "music volume",
+        "adjust backing track volume",
+        "music too quiet",
+        "music louder than microphone",
+        "volume knob",
+        "KaraFun key and tempo",
+        "change the key",
+        "adjust pitch and speed",
+        "slow down a song",
+        "key change remote control",
+        "Exit Administrator Mode",
+        "exit admin mode",
+        "administrator password",
+        "admin mode PIN"
+      ],
+      "body": "# 伴奏音量、KaraFun 升降调与变速、退出管理员模式\n\n## 伴奏音量（Music Volume）与歌曲升降调、变速（Key & Tempo）\n\n伴奏音量（Music Volume）与麦克风音量分开调节。可用机身实体音量旋钮或按键，也可在触屏打开 `Settings > Sound` 调整伴奏音量。\n\n需要升降调或变速时，在 **KaraFun** 内播放歌曲，再调整 Key（Pitch，调性）和 Tempo（Speed，速度）。YouTube 播放不支持此操作，机器不附带用于升降调或变速的独立遥控器。\n\n## 退出管理员模式要求密码（Exit Administrator Mode / Admin Mode PIN）\n\n看到 `Exit Administrator Mode` 密码提示时，禁止编造、猜测或试填退出密码或 PIN。禁止建议恢复出厂设置，以免清除客户数据。严禁套用 KaraFun 闪退排障。\n\n请客户提供提示画面的清晰照片和设备序列号（Device SN），遮挡个人信息，无需提供密码。转技术团队（Technical Team，AI-Escalation）处理。官方退出码及操作流程仍待研发核实。",
+      "channels": [
+        "ALL"
+      ],
+      "domain": "02-troubleshooting",
+      "hardware_rev": "ALL",
+      "headings": [
+        "伴奏音量、KaraFun 升降调与变速、退出管理员模式",
+        "伴奏音量（Music Volume）与歌曲升降调、变速（Key & Tempo）",
+        "退出管理员模式要求密码（Exit Administrator Mode / Admin Mode PIN）"
+      ],
+      "id": "troubleshooting-music-volume-key-tempo-and-admin-mode",
+      "models": [
+        "ALL"
+      ],
+      "path": "02-troubleshooting/music-volume-key-tempo-and-admin-mode.md",
+      "regions": [
+        "GLOBAL"
+      ],
+      "sections": [
+        {
+          "content": "",
+          "heading": "伴奏音量、KaraFun 升降调与变速、退出管理员模式"
+        },
+        {
+          "content": "伴奏音量（Music Volume）与麦克风音量分开调节。可用机身实体音量旋钮或按键，也可在触屏打开 `Settings > Sound` 调整伴奏音量。\n\n需要升降调或变速时，在 **KaraFun** 内播放歌曲，再调整 Key（Pitch，调性）和 Tempo（Speed，速度）。YouTube 播放不支持此操作，机器不附带用于升降调或变速的独立遥控器。",
+          "heading": "伴奏音量（Music Volume）与歌曲升降调、变速（Key & Tempo）"
+        },
+        {
+          "content": "看到 `Exit Administrator Mode` 密码提示时，禁止编造、猜测或试填退出密码或 PIN。禁止建议恢复出厂设置，以免清除客户数据。严禁套用 KaraFun 闪退排障。\n\n请客户提供提示画面的清晰照片和设备序列号（Device SN），遮挡个人信息，无需提供密码。转技术团队（Technical Team，AI-Escalation）处理。官方退出码及操作流程仍待研发核实。",
+          "heading": "退出管理员模式要求密码（Exit Administrator Mode / Admin Mode PIN）"
+        }
+      ],
+      "source_ref": [
+        "1a2be8573efdf615",
+        "1a2bbafce1d97f0b",
+        "1a2ad2623373e598"
+      ],
+      "status": "ready",
+      "summary": "伴奏音量（Music Volume）与麦克风音量分开调节。可用机身实体音量旋钮或按键，也可在触屏打开 `Settings > Sound` 调整伴奏音量。",
+      "title": "伴奏音量、KaraFun 升降调与变速、退出管理员模式",
+      "turn_stage": "first_reply_self_check",
+      "updated_at": "2026-12-31"
     },
     {
       "aliases_en": [
@@ -2478,9 +2934,13 @@
         "youtube buffering lagging",
         "wifi disconnects",
         "mic not charging in dock",
-        "youtube won't load"
+        "youtube won't load",
+        "Wi-Fi buffering",
+        "keeps buffering",
+        "streaming keeps lagging",
+        "slow wifi"
       ],
-      "body": "# 现场排障｜家庭网络、YouTube、麦槽与触屏分流\n\n## 家庭 Wi-Fi 反复掉线、断连或连不上\n\n先确认同一家庭网络上的其他设备能否正常上网，排除宽带断网。无需客户修改路由器频段或加密设置。\n\n1. 请客户让设备保持联网，可临时连接手机热点。\n2. 请客户提供机身 SN，可在 `Settings > About` 或机背贴纸查看。\n3. 客服将 SN 转交技术团队，直接为该设备定向推送固件（OTA Firmware Push）。\n\n## YouTube 播放故障与系统改版\n\n无法播放、搜歌中断或播放到一半退出，优先更新至机内最新版 YouTube App。若询问 OTA 改版后能否卸载更新，直接说明系统固件不支持回退降级，提供 More Apps → YouTube Web，并记录界面反馈。\n\n## 麦槽充至 70% 或放不稳\n\nShell S3 无线麦克风使用 Type-C 线充电，跳过换槽测试。仅对有充电槽的机型，先查麦底出厂透明防刮绝缘保护膜是否已揭除、槽内磁吸触点是否有异物。两麦换槽，若故障跟随同一支麦且主机与另一支正常，核对 SN 第 5 位 a/b 版本，提交单支替换麦补发审批，避免整机退货。若故障固定在槽位，转查充电槽。\n\n## 触控失灵\n\n首次开机卡在语言页且触控无响应，按出厂触控硬件异常收证换修。35mm 支架倾倒跌落碎屏，即使音箱仍可出声也须停用，按物理外伤转人工核定替代方案，勿做软件重置。\n\n## 购买渠道与损坏处理\n\n- **线上购买**（Amazon、官网独立站、Walmart 等所有线上渠道）均不提供付费寄修、付费换件或付费换屏服务。客服不得向线上客户提及、暗示或承诺可付费寄回维修、换件或换屏。\n- **线下实体门店购买**可收集门店名称、购买日期和购买凭证，协助联系对应线下门店处理。\n- 保外损坏或外力摔碎屏幕等非保修损坏，先提示停用并停止充电，转人工（AI-Escalation）核定替代方案。\n\n## 大促降价与保价补差（Price Match / Price Drop）\n\n客服或 AI 仅收齐订单号与购买平台，直接转人工（AI-Escalation）判断是否允许补差。不得自行承诺可补、不可补或具体金额。",
+      "body": "# 现场排障｜家庭网络、YouTube、麦槽与触屏分流\n\n## Wi-Fi 播放卡顿、缓冲（buffering）三问\n\n1. 哪个应用在缓冲？YouTube、Spotify、KaraFun 中其他应用播放正常吗？\n2. 音箱连接的是 2.4 GHz 还是 5 GHz Wi-Fi？\n3. 音箱距离路由器大约多远？方便时请改连手机热点播放同一内容，对比是否仍卡顿。\n\n若仅 YouTube 卡顿，优先更新至机内最新版 YouTube App，再测试同一首歌。\n\n## 家庭 Wi-Fi 反复掉线、断连或连不上\n\n先确认同一家庭网络上的其他设备能否正常上网，排除宽带断网。无需客户修改路由器频段或加密设置。\n\n1. 请客户让设备保持联网，可临时连接手机热点。\n2. 请客户提供机身 SN，可在 `Settings > About` 或机背贴纸查看。\n3. 客服将 SN 转交技术团队，直接为该设备定向推送固件（OTA Firmware Push）。\n\n## YouTube 播放故障与系统改版\n\n无法播放、搜歌中断或播放到一半退出，优先更新至机内最新版 YouTube App。若询问 OTA 改版后能否卸载更新，直接说明系统固件不支持回退降级，提供 More Apps → YouTube Web，并记录界面反馈。\n\n## 麦槽充至 70% 或放不稳\n\nShell S3 无线麦克风使用 Type-C 线充电，跳过换槽测试。仅对有充电槽的机型，先查麦底出厂透明防刮绝缘保护膜是否已揭除、槽内磁吸触点是否有异物。两麦换槽，若故障跟随同一支麦且主机与另一支正常，核对 SN 第 5 位 a/b 版本，提交单支替换麦补发审批，避免整机退货。若故障固定在槽位，转查充电槽。\n\n## 触控失灵\n\n首次开机卡在语言页且触控无响应，按出厂触控硬件异常收证换修。35mm 支架倾倒跌落碎屏，即使音箱仍可出声也须停用，按物理外伤转人工核定替代方案，勿做软件重置。\n\n## 购买渠道与损坏处理\n\n- **线上购买**（Amazon、官网独立站、Walmart 等所有线上渠道）均不提供付费寄修、付费换件或付费换屏服务。客服不得向线上客户提及、暗示或承诺可付费寄回维修、换件或换屏。\n- **线下实体门店购买**可收集门店名称、购买日期和购买凭证，协助联系对应线下门店处理。\n- 保外损坏或外力摔碎屏幕等非保修损坏，先提示停用并停止充电，转人工（AI-Escalation）核定替代方案。\n\n## 大促降价与保价补差（Price Match / Price Drop）\n\n客服或 AI 仅收齐订单号与购买平台，直接转人工（AI-Escalation）判断是否允许补差。不得自行承诺可补、不可补或具体金额。",
       "channels": [
         "ALL"
       ],
@@ -2488,6 +2948,7 @@
       "hardware_rev": "ALL",
       "headings": [
         "现场排障｜家庭网络、YouTube、麦槽与触屏分流",
+        "Wi-Fi 播放卡顿、缓冲（buffering）三问",
         "家庭 Wi-Fi 反复掉线、断连或连不上",
         "YouTube 播放故障与系统改版",
         "麦槽充至 70% 或放不稳",
@@ -2511,6 +2972,10 @@
         {
           "content": "",
           "heading": "现场排障｜家庭网络、YouTube、麦槽与触屏分流"
+        },
+        {
+          "content": "1. 哪个应用在缓冲？YouTube、Spotify、KaraFun 中其他应用播放正常吗？\n2. 音箱连接的是 2.4 GHz 还是 5 GHz Wi-Fi？\n3. 音箱距离路由器大约多远？方便时请改连手机热点播放同一内容，对比是否仍卡顿。\n\n若仅 YouTube 卡顿，优先更新至机内最新版 YouTube App，再测试同一首歌。",
+          "heading": "Wi-Fi 播放卡顿、缓冲（buffering）三问"
         },
         {
           "content": "先确认同一家庭网络上的其他设备能否正常上网，排除宽带断网。无需客户修改路由器频段或加密设置。\n\n1. 请客户让设备保持联网，可临时连接手机热点。\n2. 请客户提供机身 SN，可在 `Settings > About` 或机背贴纸查看。\n3. 客服将 SN 转交技术团队，直接为该设备定向推送固件（OTA Firmware Push）。",
@@ -2539,40 +3004,22 @@
       ],
       "source_ref": [
         "conversation://145a13f9-dfd5-4b7a-996f-4ff77c079e2b",
-        "conversation://2e013afe-cbef-4ee9-9d6f-6a01e5fcf28f"
+        "conversation://2e013afe-cbef-4ee9-9d6f-6a01e5fcf28f",
+        "1a2c264c1a52b765",
+        "1a2b85f74b483ee1"
       ],
       "status": "ready",
-      "summary": "先确认同一家庭网络上的其他设备能否正常上网，排除宽带断网。无需客户修改路由器频段或加密设置。",
+      "summary": "1. 哪个应用在缓冲？YouTube、Spotify、KaraFun 中其他应用播放正常吗？ 2. 音箱连接的是 2.4 GHz 还是 5 GHz Wi-Fi？ 3. 音箱距离路由器大约多远？方便时请改连手机热点播放同一内容，对比是否仍卡顿。",
       "title": "现场排障｜家庭网络、YouTube、麦槽与触屏分流",
       "turn_stage": "any",
-      "updated_at": "2026-12-17"
+      "updated_at": "2026-12-31"
     }
   ],
-  "content_digest": "703d84af092f754c863f47fb91f4a1e532477f4f17aac78842a1a369d530eba0",
+  "content_digest": "b549787579eaf219a3773ac44968a613cb6b03f0142acd82f0c8fbff9d76bd73",
   "excluded_cards": [
-    {
-      "id": "apps-account-password-email-error-and-parental-control",
-      "path": "03-apps-and-services/account-password-email-error-and-parental-control.md",
-      "status": "review"
-    },
-    {
-      "id": "evidence-electrical-safety-waiver-and-legacy-channel",
-      "path": "05-evidence-and-safety/electrical-safety-waiver-and-legacy-channel-policy.md",
-      "status": "review"
-    },
     {
       "id": "evidence-social-media-dm-triage-and-handoff",
       "path": "05-evidence-and-safety/social-media-dm-triage-and-handoff.md",
-      "status": "review"
-    },
-    {
-      "id": "policies-keep-unit-discount-and-wrong-item-matrix",
-      "path": "04-policies-and-orders/keep-unit-discount-and-wrong-item-matrix.md",
-      "status": "review"
-    },
-    {
-      "id": "templates-action-slot-rendering-contract",
-      "path": "06-templates-and-tone/action-slot-templates-and-rendering-contract.md",
       "status": "review"
     },
     {
@@ -2595,18 +3042,18 @@
       "sha256": "62beb1ae337b382a10fccbb7f90ca290887eb0b2de998a630e1191d507ccc62d"
     }
   ],
-  "latest_updated_at": "2026-12-29",
+  "latest_updated_at": "2026-12-31",
   "schema_version": "1.0",
   "stats": {
     "by_domain": {
-      "01-products": 17,
-      "02-troubleshooting": 8,
-      "03-apps-and-services": 3,
-      "04-policies-and-orders": 4,
-      "05-evidence-and-safety": 6,
-      "06-templates-and-tone": 5
+      "01-products": 18,
+      "02-troubleshooting": 9,
+      "03-apps-and-services": 5,
+      "04-policies-and-orders": 5,
+      "05-evidence-and-safety": 7,
+      "06-templates-and-tone": 6
     },
-    "excluded_count": 6,
-    "ready_count": 43
+    "excluded_count": 2,
+    "ready_count": 50
   }
 }

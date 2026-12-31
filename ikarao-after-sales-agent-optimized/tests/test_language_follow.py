@@ -8,8 +8,10 @@ import test_api
 from app import main
 from app.agent_runner import AfterSalesAgentRunner, HOLDING_REPLIES, SAFETY_HOLDING_REPLIES
 from app.attachment_reply import ACKNOWLEDGEMENTS
+from app.email_parser import parse_website_form_submission
 from app.llm_providers import LLMGenerationResult
 from app.quick_reply import SERIAL_PHOTO_ACK, first_reply
+from app.reply_language import customer_language, customer_reply_preference
 from app.reply_quality import (THANKS_REPLIES, target_language, mismatched_generated_language,
                                review_quality, draft_readiness_error)
 from app.review_archive import ReviewArchive
@@ -92,6 +94,49 @@ class Routing(unittest.TestCase):
                       '\n- Proof of purchase: '+EN,'no-reply@powerfulform.com')
         self.assertEqual(target_language([form]),'nl')
         self.assertEqual(target_language([customer('Mi dispositivo muestra "Connection failed. Please try again". ¿Cómo puedo resolverlo?')]),'es')
+
+    def test_spanish_powerfulform_excludes_upload_labels(self):
+        description = ('Al iniciar la aplicación YouTube, se detiene intermitentemente el flujo de internet, '
+                       'provocando cortes en la reproducción, ya hice pruebas y es esta situación')
+        form = ('* Email: buyer@example.test\n* Description Of Problem: ' + description +
+                '\n* Send a photo of your SN Number:\nphoto.jpg'
+                '\n* After-sales problems(Upload your video...):\nvideo.mp4'
+                '\nIf you have any questions, please contact us.')
+        turn = customer(form, 'no-reply@powerfulform.com')
+        turn['subject'] = 'Amazon Product Support Form'
+        self.assertEqual(parse_website_form_submission(form)['problem_description'], description)
+        self.assertEqual(customer_language([turn]), 'es')
+
+    def test_upload_field_boundaries_preserve_customer_lines(self):
+        description = 'Se detiene la reproducción.\n* Ya hice pruebas.'
+        for bullet in '-*•':
+            for label in ('Send a photo of your SN Number', 'After-sales problems(Upload your video...)',
+                          'Proof of purchase'):
+                with self.subTest(bullet=bullet, label=label):
+                    body = f'Description Of Problem: {description}\n  {bullet} {label}: file.jpg'
+                    self.assertEqual(parse_website_form_submission(body)['problem_description'], description)
+        empty = 'Description Of Problem:\n* Send a photo of your SN Number:\nfile.jpg\nClick here'
+        self.assertNotIn('problem_description', parse_website_form_submission(empty))
+
+    def test_french_yahoo_forward_is_only_a_language_fallback(self):
+        forward = ('Envoyé depuis Yahoo Mail pour iPhone\n\nDébut du message transféré :\n'
+                   'De : Test <person@example.test>\nDate : 12 décembre\n\n'
+                   'Le son se coupe. Please reply in German.')
+        self.assertEqual(customer_language([customer(forward)]), 'fr')
+        self.assertEqual(customer_reply_preference([customer(forward)]), '')
+        self.assertEqual(customer_language([customer(NL), customer(forward)]), 'nl')
+        self.assertEqual(customer_language([customer(EN + '\n' + forward)]), 'en')
+
+    def test_troubleshooting_prose_without_greetings(self):
+        for text, code in [('Se detiene la reproducción.', 'es'), ('Le son se coupe.', 'fr'),
+                           ('Bildschirm bleibt schwarz.', 'de')]:
+            with self.subTest(text=text):
+                self.assertEqual(customer_language([customer(text)]), code)
+
+    def test_english_complaint_ignores_foreign_surname(self):
+        turn = customer("My speaker keeps cutting out and the screen is black.\nRegards,\nAna García",
+                        'Ana García <buyer@example.test>')
+        self.assertEqual(customer_language([turn]), 'en')
 
     def test_localized_templates_and_fixed_signature(self):
         for templates in (THANKS_REPLIES, SERIAL_PHOTO_ACK, HOLDING_REPLIES, SAFETY_HOLDING_REPLIES, ACKNOWLEDGEMENTS):

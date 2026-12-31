@@ -13,9 +13,9 @@ from app.email_parser import parse_website_form_submission, is_website_support_f
 _WORDS = {
     'nl': 'ik u uw wij we ze hij je jij jullie mijn ons onze mij dit deze dat die het een de en als aan van op bij met naar binnen uit om voor ook maar of niet geen meer nog wel nu weer wat wanneer waar hoe waarom wil graag heb hebt had heeft ben bent zijn is was kan kunt zal zou moet krijg krijgt gekregen gekocht nodig werkt lukt doet gaat staat zit blijft steeds kunnen helpen controleren proberen sturen ontvangen laten weten bedankt dankjewel beste groeten gelieve hoor horen niets zie zien lukt altijd opnieuw scherm laden laadt begrijpen bestelling verbinding apparaat bericht geluid fout aansluiting bijlage foto probleem gedaan fijn',
     'en': 'a an the my i you your we our me us it its he she is are am was were be being been have has had do does did will would should can could cannot may must not no never still now after before if for so as this these those that there here and or but with without in on to at of from when what which how why where all also again any then only once more during need want try check help tell let know send thanks thank please hello hi sorry glad serial number black color indicates appreciate welcome problem issue device screen sound working works work broken reset charging attached received yes',
-    'de': 'der die das dem den des und oder mit für nicht kein keine noch auch aber auf von aus bei sich nach zu zum zur dass wenn ich du sie mein meine meinen meiner wir mir ihnen ihr ihre uns unser ist sind habe hat haben wird wurde war eine ein einen einem kann können könnten möchte funktioniert geht mehr wie was warum bitte fragen werden danke vielen guten tag hallo leider gerät prüfen helfen versuchen senden nachricht brauche hilfe ton',
-    'fr': 'le la les un une des de du et en pour dans sur par avec sans que qui ce cette au aux je ai il elle ma mes mon vous votre vos nous notre j ne pas plus rien est suis avez avons pouvez pourriez peut quand comment pourquoi faire aider vérifier envoyer appareil fonctionne problème toujours encore bonjour merci désolé bien cordialement pièce jointe',
-    'es': 'el la los las un una del al y es está que qué cómo para con sin en por se mi mis me su sus nos alegra haber podido ayudarte tengo quiero puedo puede podría podemos hay he ha no más todavía sigue funciona hacer ayudar enviar necesito pedido dispositivo problema gracias hola favor siento revisar adjunto buen días',
+    'de': 'der die das dem den des und oder mit für nicht kein keine noch auch aber auf von aus bei sich nach zu zum zur dass wenn ich du sie mein meine meinen meiner wir mir ihnen ihr ihre uns unser ist sind habe hat haben wird wurde war eine ein einen einem kann können könnten möchte funktioniert geht mehr wie was warum bitte fragen werden danke vielen guten tag hallo leider gerät prüfen helfen versuchen senden nachricht brauche hilfe ton bildschirm bleibt schwarz verbindung unterbrochen wiedergabe lädt',
+    'fr': 'le la les un une des de du et en pour dans sur par avec sans que qui ce cette au aux je ai il elle ma mes mon vous votre vos nous notre j ne pas plus rien est suis avez avons pouvez pourriez peut quand comment pourquoi faire aider vérifier envoyer appareil fonctionne problème toujours encore bonjour merci désolé bien cordialement pièce jointe se coupe coupures écran connexion déconnecte lecture redémarre',
+    'es': 'el la los las un una del al y es está que qué cómo para con sin en por se mi mis me su sus nos alegra haber podido ayudarte tengo quiero puedo puede podría podemos hay he ha no más todavía sigue funciona hacer ayudar enviar necesito pedido dispositivo problema gracias hola favor siento revisar adjunto buen días aplicación detiene cortes reproducción hice pruebas situación pantalla conexión reinicia',
     'it': 'il lo la le gli un una al del della di e per con che come questo io ho è sono si non mi mio mia nostro posso può potete avete vorrei fare aiutare inviare ancora più funziona dispositivo problema buongiorno grazie ciao prego allegato verificare messaggio',
     'pt': 'o a os as um uma do da de dos das ao e em que para por com sem no na meu minha seu sua não mais ainda está é tenho pode poderia posso gostaria fazer ajudar verificar enviar preciso funciona aparelho problema obrigado obrigada olá bom favor anexo mensagem vocês nós',
 }
@@ -25,7 +25,7 @@ _STRONG = {
     'de': 'danke dankeschön bitte funktioniert nicht leider können',
     'en': 'hello thanks please sorry cannot charging broken working',
     'fr': 'merci bonjour fonctionne désolé pourriez',
-    'es': 'hola gracias necesito puedo quiero ayudar',
+    'es': 'hola gracias necesito puedo quiero ayudar detiene reproducción',
     'it': 'grazie buongiorno ciao prego vorrei posso aiutare',
     'pt': 'olá obrigado obrigada não gostaria preciso',
 }
@@ -35,7 +35,7 @@ _SHORT = {'thank you':'en','yes':'en','no':'en','hello':'en','cancel order':'en'
           'goedemorgen':'nl','graag gedaan':'nl','merci beaucoup':'fr','muchas gracias':'es',
           'sehr gerne':'de','avec plaisir':'fr','you re welcome':'en','ja danke':'de'}
 _NOISE = re.compile(r"(?i)https?://\S+|\S+@\S+|\b(?:ikarao|break|shell|micbox|karafun|youtube|spotify|google play|app store|android|bluetooth|wi-?fi|hdmi|usb|amazon|shopify|paypal|ios|iphone|ipad|karaoke|mic mode|echo tab|smart tv|[a-z]*\d[\w-]*)\b")
-_SIGNATURE = re.compile(r'(?im)^[ \t]*(?:met vriendelijke groet(?:en)?|vriendelijke groet(?:en)?|mit freundlichen grüßen|cordialement|saludos(?: cordiales)?|cordiali saluti|atenciosamente|с уважением|отправлено с моего [^\n]*|best regards|kind regards|regards|sincerely|sent from my [^\n]*|verzonden vanaf [^\n]*|get outlook for [^\n]*)[!, .]*$')
+_SIGNATURE = re.compile(r'(?im)^[ \t]*(?:met vriendelijke groet(?:en)?|vriendelijke groet(?:en)?|mit freundlichen grüßen|cordialement|saludos(?: cordiales)?|cordiali saluti|atenciosamente|с уважением|отправлено с моего [^\n]*|best regards|kind regards|regards|sincerely|sent from my [^\n]*|envoyé depuis yahoo mail pour iphone|verzonden vanaf [^\n]*|get outlook for [^\n]*)[!, .]*$')
 _HISTORY = re.compile(r'(?im)^[ \t]*(?:Op [^\n]{1,260}(?:\n[^\n]{0,200})?(?:schreef\b[^\n]{0,200}|het volgende geschreven)\s*:|Van:[^\n]+\n\s*(?:Verzonden|Datum):|[- ]{2,}(?:oorspronkelijk bericht|ursprüngliche nachricht|message d.origine|mensaje original|messaggio originale|mensagem original)[ -]{2,}|you received a new message from your online store.s contact form\s*$)')
 # Require a full date plus attribution. A date in a customer's account of a
 # fault or an undated label with a colon is not a history boundary.
@@ -158,7 +158,7 @@ _EAST_ASIAN_REQUEST = re.compile(
     r"(한국어|영어)로\s*(?:답변|회신)"
 )
 _RECEIPT_START = re.compile(
-    r'(?im)^[ \t]*(?:[-=]{3,}\s*(?:forwarded message|original message|原始邮件|转发邮件).*|begin forwarded message:|'
+    r'(?im)^[ \t]*(?:[-=]{3,}\s*(?:forwarded message|original message|原始邮件|转发邮件).*|begin forwarded message:|début du message transféré[ \t]*:.*|'
     r'(?:on|于) [^\n]{1,250}(?:wrote|写道)[:：]|'
     r'(?:订单摘要|订单概览|查看您的订单|感谢您的购买|order summary|view your order|thank you for your purchase)[!！:：.。 ]*|'
     r'(?:from|发件人)[:：][^\n]+\n[ \t]*(?:sent|date|发送时间|日期)[:：].*)$')
@@ -169,7 +169,11 @@ def authored_language_text(value):
     return _SIGNATURE.split(text,1)[0]
 
 
-def customer_samples(turns):
+_FRENCH_YAHOO_FORWARD = re.compile(
+    r'(?i)^\s*envoyé depuis yahoo mail pour iphone\s*\n\s*début du message transféré[ \t]*:')
+
+
+def _customer_samples(turns):
     """Walk backwards only within the same customer, excluding form labels and quotes."""
     identity = None
     for turn in reversed(turns or []):
@@ -185,10 +189,18 @@ def customer_samples(turns):
             break
         identity = sender
         raw = form.get('problem_description','') if gateway else raw
+        # A forward with no new prose can supply a weak locale hint. Never
+        # treat the forwarded body as a request or override same-buyer prose.
+        hint = 'fr' if _FRENCH_YAHOO_FORWARD.match(raw) else ''
         raw = authored_language_text(raw)
         value = clean(raw)
         if not value and re.fullmatch(r'(?i)\s*(?:thank(?:s| you)|谢谢(?:您|你)?|多谢)[.!,！。 ]*\s*',raw):
             value = raw.strip()
+        yield value, hint
+
+
+def customer_samples(turns):
+    for value, _ in _customer_samples(turns):
         yield value
 
 
@@ -221,7 +233,8 @@ _NEUTRAL_ANSWERS = {'ok', 'okay', 'yes', 'no'}
 
 def customer_language(turns):
     fallback = ''
-    for index,sample in enumerate(customer_samples(turns)):
+    for index, (sample, hint) in enumerate(_customer_samples(turns)):
+        fallback = fallback or hint
         # Ignore English product/UI labels embedded in a substantive request.
         text = _WITHOUT_QUOTED_LABELS.sub(' ', sample)
         if index == 0:

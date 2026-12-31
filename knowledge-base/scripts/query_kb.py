@@ -111,6 +111,11 @@ def tokens(text):
     yield from re.findall(r"\d+(?:天|小时)", text)
 
 
+def _matches_group(text, group):
+    return any(phrase in text if re.search(CJK, phrase) else
+               re.search(r"\b" + re.escape(phrase) + r"\b", text, re.ASCII) for phrase in group)
+
+
 def query_weights(text, *, expand_safety=True):
     english = (not re.search(CJK, text) and
                any("LATIN" in unicodedata.name(ch, "") for ch in text))
@@ -123,8 +128,7 @@ def query_weights(text, *, expand_safety=True):
     for group in SYNONYMS:
         if group is SAFETY_TERMS and not expand_safety:
             continue
-        if any(phrase in text if re.search(CJK, phrase) else
-               re.search(r"\b" + re.escape(phrase) + r"\b", text, re.ASCII) for phrase in group):
+        if _matches_group(text, group):
             for term in tokens(" ".join(group)):
                 if not re.fullmatch(CJK, term) and term not in STOP:
                     # English queries often have no literal overlap with Chinese headings.
@@ -420,9 +424,14 @@ def search_kb(query, index=None, model=None, channel=None, region=None, stage=No
             score *= 1 + 0.22 / len(models)
         ranked.append((round(score, 6), card))
 
-    # Promote only after all eligibility checks, without fabricating a BM25 score.
-    ranked.sort(key=lambda pair: (not (active_safety and pair[1]["id"] == SAFETY_CARD),
-                                  -pair[0], pair[1]["id"]))
+    ranked.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
+    # A standalone hazard outranks ordinary troubleshooting, but preserve a
+    # more specific safety hit (e.g. electrical incidents at auction resellers).
+    # An explicit app decision always wins. Only reorder eligible hits.
+    if active_safety or (active_safety is None and ranked
+                         and ranked[0][1]["domain"] != "05-evidence-and-safety"
+                         and _matches_group(text, SAFETY_TERMS)):
+        ranked.sort(key=lambda pair: pair[1]["id"] != SAFETY_CARD)
     results = []
     if domain != TEMPLATES:
         template = next((card for _, card in ranked if card["domain"] == TEMPLATES), None)

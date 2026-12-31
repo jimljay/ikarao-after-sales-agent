@@ -372,7 +372,9 @@ def parse_website_form_submission(body: str) -> Dict[str, Any]:
 
     # Description Of Problem may span multiple lines until the next bullet/section
     desc_match = re.search(
-        r"(?is)^[\s*-]*description\s+of\s+problem\s*:\s*(.+?)(?=\n\s*(?:-\s*(?:send\s+a\s+photo|after-sales|proof\s+of\s+purchase)|if\s+you\s+have\s+any\s+questions|click\s+here|$))",
+        r"(?is)^[\s*•-]*description\s+of\s+problem\s*:[ \t]*(.*?)"
+        r"(?=\n\s*(?:[-*•]\s*(?:send\s+a\s+photo|after-sales|proof\s+of\s+purchase)"
+        r"|if\s+you\s+have\s+any\s+questions|click\s+here|$)|\Z)",
         body,
         re.MULTILINE,
     )

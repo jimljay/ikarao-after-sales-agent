@@ -5,15 +5,15 @@ domain: "03-apps-and-services"
 gate_tier: "yellow"
 status: "ready"
 approved_by: "human"
-aliases_en: ["youtube 15 song playlist limit", "playlist only shows 15 songs", "youtube buffering", "youtube playlist limit", "youtube login", "install spotify", "spotify missing", "where is spotify", "music library", "download spotify app"]
+aliases_en: ["youtube 15 song playlist limit", "playlist only shows 15 songs", "youtube buffering", "youtube playlist limit", "youtube login", "install spotify", "spotify missing", "where is spotify", "music library", "download spotify app", "lyrics not displaying", "Spotify has no lyrics", "lyrics not showing", "Bluetooth lyrics", "preinstalled Spotify"]
 models: ["Break X1", "Break X2", "Shell S1", "Shell S2", "Shell S3"]
 hardware_rev: "ALL"
 channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
-source_id: ["official-support-v4-guided", "candidate-feishu-docs", "internal-skills-production", "historical-dec-welcome-audit-30"]
-source_ref: ["raw-sources/official-pages/guided-help.json", "raw-sources/official-pages/videos.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md"]
-updated_at: "2026-12-29"
+source_id: ["official-support-v4-guided", "candidate-feishu-docs", "internal-skills-production", "historical-dec-welcome-audit-30", "historical-hitl-dec30-31-95-edits"]
+source_ref: ["raw-sources/official-pages/guided-help.json", "raw-sources/official-pages/videos.json", "../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md", "1a2a802fb620ce79", "1a2c0656bb446d27"]
+updated_at: "2026-12-31"
 ---
 
 # 第三方流媒体 App 使用与 OTA 更新沟通
@@ -28,11 +28,18 @@ updated_at: "2026-12-29"
 
 ## Spotify 预装入口与禁装第三方 APK
 
-Ikarao 机型（如 Shell S1/S2、Break X2 等）已预装 Spotify。在设备主屏点击 **`Music` / `Music Library`** 即可进入 Spotify 并登录使用。
+Ikarao 机型（如 Shell S1/S2/S3、Break X2 等）已预装 Spotify。在设备主屏点击 **`Music` / `Music Library`** 即可进入 Spotify 并登录使用。
 
 **无需单独下载安装，严禁手动安装第三方 Spotify APK**。第三方版本容易与预装版本冲突，导致闪退或无法登录。若手动安装后出现异常，先卸载手动安装的第三方包，再从主屏 `Music` / `Music Library` 进入。
 
 若仍找不到入口或登录异常，核对当前机型的主屏图标和系统 OTA 版本。官方教学视频参考 ID 为 `1Lnbj2-sU8A`，发送前核对视频界面与客户主屏是否一致。
+
+## 歌词不显示（Lyrics Not Displaying）与 Shell S3 自行下载 Spotify 后想退货
+
+1. **歌曲授权**。部分歌曲没有获授权的歌词。同一应用里有些歌显示、有些不显示时，建议换一首有歌词的歌对照，不保证每首歌都能显示。
+2. **播放来源**。手机或平板通过蓝牙（Bluetooth）串流时只传音频，Ikarao 屏幕不会同步显示歌词。建议直接在主机上使用内置 KaraFun 或预装 Spotify 播放。
+
+Shell S3 客户因自行下载的 Spotify 不显示歌词而想退货时，先说明主屏 `Music / Music Library` 内已预装官方 Spotify，建议先用内置版测试，严禁手动安装第三方 Spotify APK。若客户仍希望退货，按原渠道退货流程处理，不以测试作为退货前提。
 
 ## 端内 App 已知限制与替代用法
 

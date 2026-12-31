@@ -2,16 +2,18 @@
 id: "troubleshooting-microphone-and-audio"
 title: "麦克风充电、配对与音频输出"
 domain: "02-troubleshooting"
-aliases_en: ["one wireless mic no sound", "microphone no sound", "hdmi video no sound on tv", "aux out external speaker", "one mic not working", "dead mic"]
+aliases_en: ["one wireless mic no sound", "microphone no sound", "hdmi video no sound on tv", "aux out external speaker", "one mic not working", "dead mic", "mic shuts off after a few seconds", "microphone turns off", "tablet shows full battery", "mic dies within seconds"]
 models: ["ALL"]
 hardware_rev: "ALL"
 channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "any"
 status: "ready"
-source_id: ["historical-2026-batch2-1000-and-policy-lock-20261225"]
-source_ref: ["../ikarao-after-sales-agent-optimized/rules/case_sop.json","../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md","raw-sources/official-pages/guided-help.json","raw-sources/official-pages/support-guided-help.json"]
-updated_at: "2026-12-28"
+gate_tier: "yellow"
+approved_by: "human"
+source_id: ["historical-2026-batch2-1000-and-policy-lock-20261225", "historical-hitl-dec30-31-95-edits"]
+source_ref: ["../ikarao-after-sales-agent-optimized/rules/case_sop.json","../ikarao-after-sales-agent-optimized/skills/general-after-sales/SKILL.md","raw-sources/official-pages/guided-help.json","raw-sources/official-pages/support-guided-help.json", "1a2af7ce65afb10f"]
+updated_at: "2026-12-31"
 ---
 
 # 麦克风充电、配对与音频输出
@@ -27,6 +29,12 @@ updated_at: "2026-12-28"
 机型允许且尚未试过时，用正常麦作对照，互换一次槽位。故障跟麦走，核单麦更换及兼容性。故障留在原槽，核机身槽位维修。已有结果直接分流，修复后复测原故障麦和槽。
 
 **2026-12-25 单麦缺货升级规则**　左右麦互换槽位后，确认故障仅随一支麦移动时，按[两仓共享库存](../04-policies-and-orders/warranty-and-channel-backstop.md)核对兼容备件。**有货优先补发单支麦挽留，全渠道单麦备件无货则直接升级为整机换新**。严禁让客户无限期等待补货。
+
+## 04.2 单麦显示满电却在几秒后关机（mic shuts off after a few seconds）
+
+平板显示一支麦克风满电（full battery），但开机几秒即关机时，先确认无发热等安全风险。仅对有双充电槽的机型，清洁可见充电触点并与正常麦互换一次槽位。Shell S3 用 Type-C 线充电，跳过换槽。对照充电指示与平板电量，实际充电后再开机检查能否持续使用，勿仅凭满电图标判断。
+
+仍在几秒后关机时，收集主机 SN 和一段显示该麦从开机到自行关机的短视频，转技术团队核查。
 
 ## 04.3 闪灯、无声与按键
 

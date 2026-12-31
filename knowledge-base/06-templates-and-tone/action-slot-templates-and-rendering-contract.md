@@ -7,17 +7,17 @@ hardware_rev: "ALL"
 channels: ["ALL"]
 regions: ["GLOBAL"]
 turn_stage: "manual_escalation"
-status: "review"
+status: "ready"
 gate_tier: "red"
-approved_by: "pending"
-source_id: ["historical-dec-welcome-audit-30", "internal-brand-guardrails", "internal-skills-production", "historical-2026-batch2-1000-and-policy-lock-20261225"]
-source_ref: ["schema/action_slot_templates.json", "04-policies-and-orders/returns-exchanges-and-refunds.md", "04-policies-and-orders/keep-unit-discount-and-wrong-item-matrix.md", "05-evidence-and-safety/electrical-safety-waiver-and-legacy-channel-policy.md"]
-updated_at: "2026-12-28"
+approved_by: "human"
+source_id: ["historical-dec-welcome-audit-30", "internal-brand-guardrails", "internal-skills-production", "historical-2026-batch2-1000-and-policy-lock-20261225", "historical-hitl-dec30-31-95-edits"]
+source_ref: ["schema/action_slot_templates.json", "04-policies-and-orders/returns-exchanges-and-refunds.md", "04-policies-and-orders/keep-unit-discount-and-wrong-item-matrix.md", "05-evidence-and-safety/electrical-safety-waiver-and-legacy-channel-policy.md", "schema/trusted_sources.json"]
+updated_at: "2026-12-31"
 ---
 
 # 五大核心售后动作英文槽位模板与渲染契约（供 AI-Escalation 接入）
 
-Ikarao After-Sales AI Upgrade 接入 [模板源文件 v1.0](../schema/action_slot_templates.json)。五套模板均为红灯待审，仅供 `ikarao-after-sales-agent-optimized / AI-Escalation` 生成人工复核草稿，禁止自动发送。
+Ikarao After-Sales AI Upgrade 接入 [模板源文件 v1.0](../schema/action_slot_templates.json)。五套模板已核准用于 `AI-Escalation` 生成人工复核草稿，禁止自动发送。
 
 1. 先查未解除的安全风险。P5 立即急停并升级，保护性提示不等商业审批。普通场景按触发条件选用，命中排除项即停用该模板。
 2. 表内槽位均为必填字符串。按指定来源填入英文，逐一替换方括号及槽名。无审批记录不推算金额、比例或豁免上限。

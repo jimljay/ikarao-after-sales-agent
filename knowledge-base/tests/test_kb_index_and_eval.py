@@ -15,6 +15,8 @@ import validate_kb
 REVIEW_IDS = {
     "evidence-social-media-dm-triage-and-handoff",
     "templates-social-media-dm-short-replies",
+}
+PROMOTED_IDS = {
     "policies-keep-unit-discount-and-wrong-item-matrix",
     "evidence-electrical-safety-waiver-and-legacy-channel",
     "apps-account-password-email-error-and-parental-control",
@@ -32,14 +34,26 @@ class IndexAndRetrievalTests(unittest.TestCase):
         data = json.dumps(fresh, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         self.assertTrue(build_kb_index.DEFAULT_INDEX_PATH.read_bytes() == data.encode("utf-8"),
                         "Stale index. Run build_kb_index.py")
-        self.assertEqual(fresh["stats"]["ready_count"], 43)
-        self.assertEqual(fresh["stats"]["excluded_count"], 6)
+        self.assertEqual(fresh["stats"]["ready_count"], 50)
+        self.assertEqual(fresh["stats"]["excluded_count"], 2)
         self.assertIn(("products-cross-source-spec-discrepancies", "ready"),
                       {(c["id"], c["status"]) for c in fresh["cards"]})
         self.assertEqual({c["id"] for c in fresh["excluded_cards"] if c["status"] == "review"},
                          REVIEW_IDS)
         self.assertTrue(REVIEW_IDS.isdisjoint(c["id"] for c in fresh["cards"]))
         self.assertTrue(all(c["status"] == "ready" for c in fresh["cards"]))
+        self.assertTrue(all(set(c) == {"id", "status", "path"} for c in fresh["excluded_cards"]))
+
+    def test_human_approval_for_promoted_policies(self):
+        cards = {c["id"]: c for c in self.index["cards"]}
+        for cid in PROMOTED_IDS:
+            with self.subTest(card=cid):
+                card = cards[cid]
+                data = validate_kb.parse((ROOT / card["path"]).read_text(encoding="utf-8-sig"))
+                self.assertEqual(data["approved_by"], "human")
+                self.assertEqual(data["updated_at"], "2026-12-31")
+                self.assertIn("historical-hitl-dec30-31-95-edits", data["source_id"])
+                self.assertNotRegex(card["body"], "待定标|红灯待审")
 
     def test_pending_review_and_watchlist_are_not_indexed(self):
         data = build_kb_index.DEFAULT_INDEX_PATH.read_text(encoding="utf-8").casefold()
@@ -71,7 +85,7 @@ class IndexAndRetrievalTests(unittest.TestCase):
         card = self.index["cards"][0]
         probes = [
             dict(card, id="review-probe", status="review", body="社交媒体私信 left on read"),
-            dict(card, id="templates-social-media-dm-short-replies", body="社交媒体私信 left on read"),
+            *(dict(card, id=cid, body="社交媒体私信 left on read") for cid in REVIEW_IDS),
         ]
         index = dict(self.index, cards=self.index["cards"] + probes)
         for query in ("社交媒体私信", "left on read"):
@@ -150,10 +164,37 @@ class IndexAndRetrievalTests(unittest.TestCase):
     def test_golden_queries(self):
         queries = json.loads(eval_kb_retrieval.DEFAULT_QUERIES.read_text(encoding="utf-8-sig"))
         report = eval_kb_retrieval.evaluate(queries, self.index)
-        self.assertEqual(report["total"], 51)
+        self.assertEqual(report["total"], 57)
         self.assertEqual(report["leakage"], 0, report["leaks"])
         self.assertGreaterEqual(report["top3_rate"], 0.95, report["misses"])
-        self.assertEqual(report["top3_hits"], 51, report["misses"])
+        self.assertEqual(report["top3_hits"], 57, report["misses"])
+        self.assertEqual(report["fact_hits"], 6, report["fact_misses"])
+
+    def test_hitl_diagnostics_and_approval_boundaries(self):
+        hotlist = "apps-known-software-regressions-hotlist"
+        electrical = "evidence-electrical-safety-waiver-and-legacy-channel"
+        for question, model, expected, facts in (
+            ("Stingray Karaoke crashes on launch", "Shell S2", hotlist,
+             ("已付费订阅", "SN", "系统版本", "应用版本", "短视频", "技术团队")),
+            ("HDMI drops out while playing Apple Music on firmware 0.4.69", "Break X2", hotlist,
+             ("暂停画面稳定", "SN", "固件版本", "HDMI 连接详情", "不支持固件降级回退")),
+            ("One mic shuts off after a few seconds but my tablet shows full battery.", "Shell S3",
+             "troubleshooting-microphone-and-audio", ("清洁", "跳过换槽", "实际充电", "SN", "短视频")),
+            ("YouTube keeps buffering on Wi-Fi", "Shell S2",
+             "troubleshooting-wifi-youtube-mic-field-fixes",
+             ("其他应用", "2.4 GHz", "5 GHz", "距离路由器", "手机热点", "最新版 YouTube App")),
+            ("discount to keep the unit", "ALL", "policies-keep-unit-discount-and-wrong-item-matrix",
+             ("人工议价审批", "严禁自报任何退款或折扣比例、金额")),
+            ("电气安全事故，充电线熔化冒火花，二手拍卖商", "Break X2", electrical,
+             ("立即停用", "严禁要求客户靠近、触碰、拔电", "暂停退运")),
+            ("危险解除且获批，FedEx 退运交寄点和手写纸条", "Break X2", electrical,
+             ("安全负责人已确认危险解除", "人工已批准", "继续暂停退运", "手写纸条", "FedEx 交寄点")),
+        ):
+            with self.subTest(question=question):
+                first = query_kb.search_kb(question, self.index, model=model)[0]
+                self.assertEqual(first["id"], expected)
+                for fact in facts:
+                    self.assertIn(fact, first["snippet"])
 
 
 class BilingualRetrievalTests(unittest.TestCase):
@@ -166,6 +207,20 @@ class BilingualRetrievalTests(unittest.TestCase):
         cls.cases = json.loads(eval_kb_retrieval.BILINGUAL_QUERIES.read_text(encoding="utf-8"))
         cls.golden = {q["query_id"]: q for q in json.loads(
             eval_kb_retrieval.DEFAULT_QUERIES.read_text(encoding="utf-8-sig"))}
+
+    def test_spotify_retention_alongside_christmas_ota_and_apk_exclusion(self):
+        case = self.golden["KB-057"]
+        for question in (case["question"], "I downloaded Spotify but there are no lyrics. Can I return it?"):
+            with self.subTest(question=question):
+                hits = query_kb.search_kb(question, self.index, model=case["model_context"], top_k=3)
+                snippets = {hit["id"]: hit["snippet"] for hit in hits}
+                for fact in ("授权的歌词", "只传音频", "内置 KaraFun", "Music / Music Library",
+                             "预装官方 Spotify", "不以测试作为退货前提"):
+                    self.assertIn(fact, snippets["apps-streaming-and-ota-communication"])
+        hits = query_kb.search_kb("I want to sideload a Spotify APK from USB.", self.index,
+                                  model="Shell S3", top_k=50)
+        self.assertNotIn("apps-usb-apk-sideload-and-app-install", {hit["id"] for hit in hits})
+        self.assertIn("严禁手动安装第三方 Spotify APK", hits[0]["snippet"])
 
     def test_factual_queries_collect_only_template_metadata(self):
         for query in ("My wireless mic won't pair", "我的无线麦克风无法配对"):

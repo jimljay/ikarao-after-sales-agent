@@ -132,8 +132,8 @@ class StructuredKBTests(unittest.TestCase):
     def test_status(self):
         status = kb_status()
         self.assertTrue(status["available"])
-        self.assertEqual(status["ready_count"], 43)
-        self.assertEqual(status["excluded_count"], 6)
+        self.assertEqual(status["ready_count"], 50)
+        self.assertEqual(status["excluded_count"], 2)
         self.assertTrue(status["content_digest"])
         self.assertTrue(status["latest_updated_at"])
 
@@ -215,10 +215,14 @@ class StructuredKBTests(unittest.TestCase):
     def test_no_review_leakage(self):
         index = json.loads(Path(kb_status()["index_path"]).read_text(encoding="utf-8"))
         excluded = {card["id"] for card in index["excluded_cards"]}
+        self.assertEqual(excluded, {"evidence-social-media-dm-triage-and-handoff",
+                                    "templates-social-media-dm-short-replies"})
+        self.assertTrue(all(card["status"] == "review" for card in index["excluded_cards"]))
         for query in ("社交媒体私信", "left on read", "留机折扣阶梯", "ACTION_SLOT"):
             with self.subTest(query=query):
                 result = retrieve_kb(query, top_k=50)
                 self.assertIn(result["status"], ("found", "not_found"))
+                self.assertNotIn(result.get("template_reference", {}).get("id"), excluded)
                 for match in result["matches"]:
                     self.assertEqual(match["status"], "ready")
                     self.assertNotIn(match["id"], excluded)

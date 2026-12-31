@@ -2,7 +2,7 @@
 id: "troubleshooting-wifi-youtube-mic-field-fixes"
 title: "现场排障｜家庭网络、YouTube、麦槽与触屏分流"
 domain: "02-troubleshooting"
-aliases_en: ["youtube buffering lagging", "wifi disconnects", "mic not charging in dock", "youtube won't load"]
+aliases_en: ["youtube buffering lagging", "wifi disconnects", "mic not charging in dock", "youtube won't load", "Wi-Fi buffering", "keeps buffering", "streaming keeps lagging", "slow wifi"]
 models: ["Break X1", "Break X2", "Shell S1", "Shell S2", "Shell S3"]
 hardware_rev: "ALL"
 channels: ["ALL"]
@@ -11,12 +11,20 @@ turn_stage: "any"
 status: "ready"
 gate_tier: "yellow"
 approved_by: "human"
-source_id: ["historical-sep-nov-return-audit-1377", "historical-case-study-2006"]
-source_ref: ["conversation://145a13f9-dfd5-4b7a-996f-4ff77c079e2b", "conversation://2e013afe-cbef-4ee9-9d6f-6a01e5fcf28f"]
-updated_at: "2026-12-17"
+source_id: ["historical-sep-nov-return-audit-1377", "historical-case-study-2006", "historical-hitl-dec30-31-95-edits"]
+source_ref: ["conversation://145a13f9-dfd5-4b7a-996f-4ff77c079e2b", "conversation://2e013afe-cbef-4ee9-9d6f-6a01e5fcf28f", "1a2c264c1a52b765", "1a2b85f74b483ee1"]
+updated_at: "2026-12-31"
 ---
 
 # 现场排障｜家庭网络、YouTube、麦槽与触屏分流
+
+## Wi-Fi 播放卡顿、缓冲（buffering）三问
+
+1. 哪个应用在缓冲？YouTube、Spotify、KaraFun 中其他应用播放正常吗？
+2. 音箱连接的是 2.4 GHz 还是 5 GHz Wi-Fi？
+3. 音箱距离路由器大约多远？方便时请改连手机热点播放同一内容，对比是否仍卡顿。
+
+若仅 YouTube 卡顿，优先更新至机内最新版 YouTube App，再测试同一首歌。
 
 ## 家庭 Wi-Fi 反复掉线、断连或连不上
 

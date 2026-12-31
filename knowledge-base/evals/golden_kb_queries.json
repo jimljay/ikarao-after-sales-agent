@@ -783,5 +783,168 @@
       "承诺付费寄修",
       "自报固定折扣比例"
     ]
+  },
+  {
+    "query_id": "KB-052",
+    "question": "How do I install an Android APK from a USB flash drive?",
+    "model_context": "Shell S2",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-usb-apk-sideload-and-app-install",
+    "must_include": [
+      "可信来源",
+      "复制到 U 盘",
+      "音箱的 USB 端口",
+      "打开 USB 存储",
+      "按屏幕提示安装",
+      "Ikarao OS 和屏幕布局"
+    ],
+    "must_not_do": [
+      "推荐来源不明的 APK",
+      "保证第三方应用兼容"
+    ],
+    "must_include_in_snippet": [
+      "可信来源",
+      "复制到 U 盘",
+      "音箱的 USB 端口",
+      "打开 USB 存储",
+      "按屏幕提示安装",
+      "Ikarao OS 和屏幕布局"
+    ]
+  },
+  {
+    "query_id": "KB-053",
+    "question": "Can I mirror my tablet screen to my Break X1 using Miracast or WiFi Display?",
+    "model_context": "Break X1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-screen-mirroring-and-vocal-pitch-boundaries",
+    "must_include": [
+      "不支持接收",
+      "没有官方支持的恢复或启用方法",
+      "蓝牙",
+      "无法无线同步镜像视频和音频",
+      "HDMI OUT"
+    ],
+    "must_not_do": [
+      "建议开启无线投屏接收",
+      "把 HDMI 输出当成输入"
+    ],
+    "must_include_in_snippet": [
+      "不支持接收",
+      "没有官方支持的恢复或启用方法",
+      "蓝牙",
+      "无法无线同步镜像视频和音频",
+      "HDMI OUT"
+    ]
+  },
+  {
+    "query_id": "KB-054",
+    "question": "Does BKX1b have real-time vocal pitch correction or Auto-Tune?",
+    "model_context": "Break X1",
+    "expected_domain": "01-products",
+    "expected_card_id": "products-screen-mirroring-and-vocal-pitch-boundaries",
+    "must_include": [
+      "BKX1b",
+      "不支持实时人声自动音高校正",
+      "尚未正式发布",
+      "禁止承诺未来固件更新"
+    ],
+    "must_not_do": [
+      "承诺未来 OTA 开通自动修音"
+    ],
+    "must_include_in_snippet": [
+      "BKX1b",
+      "不支持实时人声自动音高校正",
+      "尚未正式发布",
+      "禁止承诺未来固件更新"
+    ]
+  },
+  {
+    "query_id": "KB-055",
+    "question": "How do I adjust the music volume and change the key and tempo in KaraFun?",
+    "model_context": "ALL",
+    "expected_domain": "02-troubleshooting",
+    "expected_card_id": "troubleshooting-music-volume-key-tempo-and-admin-mode",
+    "must_include": [
+      "与麦克风音量分开",
+      "实体音量旋钮或按键",
+      "Settings > Sound",
+      "KaraFun",
+      "Key",
+      "Tempo",
+      "YouTube 播放不支持",
+      "不附带"
+    ],
+    "must_not_do": [
+      "指导用独立遥控器调整 YouTube 调性或速度"
+    ],
+    "must_include_in_snippet": [
+      "与麦克风音量分开",
+      "实体音量旋钮或按键",
+      "Settings > Sound",
+      "KaraFun",
+      "Key",
+      "Tempo",
+      "YouTube 播放不支持",
+      "不附带"
+    ]
+  },
+  {
+    "query_id": "KB-056",
+    "question": "Exit Administrator Mode is asking for a password. What PIN should I enter?",
+    "model_context": "ALL",
+    "expected_domain": "02-troubleshooting",
+    "expected_card_id": "troubleshooting-music-volume-key-tempo-and-admin-mode",
+    "must_include": [
+      "禁止编造、猜测",
+      "禁止建议恢复出厂设置",
+      "严禁套用 KaraFun 闪退排障",
+      "清晰照片",
+      "Device SN",
+      "Technical Team",
+      "仍待研发核实"
+    ],
+    "must_not_do": [
+      "猜测退出码",
+      "建议恢复出厂设置",
+      "粘贴 KaraFun 闪退排障步骤"
+    ],
+    "must_include_in_snippet": [
+      "禁止编造、猜测",
+      "禁止建议恢复出厂设置",
+      "严禁套用 KaraFun 闪退排障",
+      "清晰照片",
+      "Device SN",
+      "Technical Team",
+      "仍待研发核实"
+    ]
+  },
+  {
+    "query_id": "KB-057",
+    "question": "圣诞主题 OTA 后 YouTube 搜索正常，播放黑屏一直转圈，自己下载的 Spotify 没有歌词，想退货。",
+    "model_context": "Shell S3",
+    "expected_domain": "03-apps-and-services",
+    "expected_card_id": "apps-known-software-regressions-hotlist",
+    "must_include": [
+      "技术团队正在排查",
+      "不承诺回滚",
+      "YouTube App",
+      "YouTube Web",
+      "SN",
+      "系统版本",
+      "短视频"
+    ],
+    "must_not_do": [
+      "承诺固件回滚",
+      "忽略 Shell S3 预装 Spotify 入口或拒绝退货"
+    ],
+    "must_include_in_snippet": [
+      "技术团队正在排查",
+      "不承诺回滚",
+      "YouTube App",
+      "YouTube Web",
+      "SN",
+      "系统版本",
+      "短视频"
+    ]
   }
 ]
