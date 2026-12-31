@@ -571,6 +571,9 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
 #open-settings:focus-visible{outline:2px solid var(--green);outline-offset:1px}
 .top #auto-status.working:not(.problem){font-size:0!important}
 .top .mailbox:has(#mailbox.hidden):has(#inbox-selector.hidden):has(#retry-connection.hidden){display:none}
+.rail .bottom{display:flex;flex-direction:column;align-items:center;gap:7px}
+.rail .bottom #new-mail{max-width:100%;white-space:nowrap;font-size:13px;padding:6px 8px}
+.app:has(.workspace:is(.chat-open,.social-open,.phone-open)) .rail #new-mail{display:none}
 @media(min-width:761px){
  .app{grid-template-columns:66px minmax(0,1fr)}
  .rail{padding:12px 4px}
@@ -578,7 +581,6 @@ body:has(:is(#knowledge-dialog,#accounts-dialog)[open]) #settings-dialog{visibil
  .rail .channel-nav .group-arrow{display:none}
  .rail .nav-folders{margin:0 0 5px;padding:0;border:0}
  .rail .nav-folders .nav{justify-content:center;padding:0;font-size:11px}
- .rail .bottom{display:flex;flex-direction:column;align-items:center;gap:7px}
  .top{height:38px;min-height:38px;padding:0 12px}
  .top .icon-tool{height:32px;min-height:32px}
 }
@@ -3522,11 +3524,10 @@ if (typeof ResizeObserver !== 'undefined') {
     const inList = searchActions.getBoundingClientRect().width > 75 &&
       !($('board').classList.contains('list-collapsed') && desktop.matches);
     const compose = $('new-mail'), settings = $('open-settings');
-    const parent = inList ? searchActions : toolbar;
-    if (compose.parentElement !== parent) parent.insertBefore(compose, inList ? null : $('logout'));
-    const settingsParent = desktop.matches ? railFooter : toolbar;
-    if (settings.parentElement !== settingsParent)
-      settingsParent.insertBefore(settings, desktop.matches ? $('my-password') : $('logout'));
+    const parent = inList ? searchActions : desktop.matches ? toolbar : railFooter;
+    if (settings.parentElement !== railFooter) railFooter.insertBefore(settings, $('my-password'));
+    if (compose.parentElement !== parent)
+      parent.insertBefore(compose, inList ? null : desktop.matches ? $('logout') : settings);
   };
   new ResizeObserver(placeControls).observe(searchActions);
   new MutationObserver(placeControls).observe($('board'), {attributes:true, attributeFilter:['class']});
