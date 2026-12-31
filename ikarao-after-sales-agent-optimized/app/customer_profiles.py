@@ -246,6 +246,9 @@ def ingest(view,summary=None,s=None):
             from app.email_parser import is_website_support_form,parse_website_form_submission
             if is_website_support_form({'from':t.get('sender') or t.get('from',''),'subject':t.get('subject','')}):
                 form=parse_website_form_submission(t.get('body',''))
+                from app.form_profile import model
+                if selected:=model(t):
+                    form['product_model']=selected
                 for key,field in [('customer_name','name'),('purchase_platform','channel'),('product_model','product'),('order_number','order_number')]:
                     if form.get(key):
                         candidates.append({'field':field,'value':form[key],'message_id':t.get('id',''),'thread_id':view['thread_id'],

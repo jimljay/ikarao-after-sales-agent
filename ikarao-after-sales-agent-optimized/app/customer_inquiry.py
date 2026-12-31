@@ -243,6 +243,10 @@ def current_photo_model(view, turn):
 def visible_photo_model(view, turn, inquiry):
     if inquiry.get('manual') or inquiry.get('models') or inquiry.get('latest_message_id')!=turn.get('id'):
         return inquiry
+    from app.form_profile import fallback
+    projected = fallback(inquiry,turn)
+    if projected is not inquiry:
+        return projected
     if photo := current_photo_model(view,turn):
         return {**inquiry,'models':[photo['value']],'status':'identified','source':photo}
     return inquiry
@@ -316,7 +320,13 @@ def ensure(s,view,email):
             serial_hints=sn_device.hints(profile.get('fields',{}).get('serial_number',''),latest_key,'manual')
         fingerprint=hashlib.sha256(json.dumps([8,manual_sn,serial_hints,attachment_keys,turn_keys,attachment_context],
                                               ensure_ascii=False,sort_keys=True).encode()).hexdigest()
-        if current.get('fingerprint')==fingerprint:return {**current,'revision':row[1],'thread_id':tid,'email':email}
+        if current.get('fingerprint')==fingerprint:
+            from app.form_profile import fallback
+            projected=fallback(current,latest)
+            if projected is not current:
+                db.execute('UPDATE customer_inquiries SET value=?,revision=revision+1 WHERE mailbox=? AND thread_id=? AND email=?',
+                           (json.dumps(projected),s.mailbox,tid,email))
+            return {**projected,'revision':row[1]+int(projected is not current),'thread_id':tid,'email':email}
         keep_manual=current.get('manual') and (not last_models and not reset or current.get('latest_message_id')==latest_key)
         history=copy.deepcopy(current.get('history',[]))
         if not keep_manual and current.get('models')!=selected and current.get('models'):
@@ -327,6 +337,8 @@ def ensure(s,view,email):
         if current.get('latest_message_id')!=latest_key or not keep_manual:
             for key in ('resolution_key','resolution_status','relevant_facts','issue','reason','retry_after','source_message_ids','model_sources'):
                 value.pop(key,None)
+        if current.get('latest_message_id')!=latest_key:
+            value.pop('form_sn_evidence',None)
         value['topic_start_message_id']=(current.get('topic_start_message_id') or topic_start) if keep_manual or not reset and current.get('models')==selected else topic_start
         value['source']=current.get('source',{}) if keep_manual else {'method':'customer_attachment_context' if origin.get('attachment') else 'current_customer_message' if origin is latest else 'same_conversation_customer_context','message_id':origin.get('id',''),**({'attachment':origin['attachment']} if origin.get('attachment') else {})}
         value['status']='comparison' if len(value['models'])>1 else 'identified' if value['models'] else 'unknown'
@@ -579,5 +591,8 @@ def product_summary(view,email,inquiry,profile,mailbox,with_sources=False):
             summary['serial_number']=carried['value']
             sources['serial_number']=carried
     from app import purchase_channels
+    if not serial_blocked:
+        from app.form_profile import supplement as supplement_form
+        supplement_form(view,email,mailbox,inquiry,profile,summary,ambiguous,sources)
     purchase_channels.project(summary,sources,ambiguous,[] if presales else candidates,inquiry,view)
     return (summary,ambiguous,{k:v for k,v in sources.items() if k in summary}) if with_sources else (summary,ambiguous)

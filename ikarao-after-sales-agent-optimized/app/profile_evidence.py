@@ -26,6 +26,11 @@ def augment(candidates, turns, thread_id, mailbox, headers):
         if not mid or turn.get('profile_file') or not isinstance(mid, str):
             continue
         if is_website_support_form({'from':turn.get('sender') or turn.get('from',''), 'subject':turn.get('subject','')}):
+            from app.form_profile import phone
+            value = phone(turn)
+            if value and (mid,'phone',value.casefold()) not in seen:
+                candidates.append(dict(message_id=mid,thread_id=thread_id,field='phone',value=value,
+                                       date=turn.get('date',''),method='customer_mail',status='自动识别'))
             continue
         scope = {'mailbox':mailbox, 'thread':thread_id, 'message':mid}
         body = clean(turn.get('body'))

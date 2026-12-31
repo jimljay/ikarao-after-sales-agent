@@ -224,10 +224,12 @@ async def resolve(s, view, email, settings, provider=None):
     if not current:
         return {**base, 'models': [], 'status':'unknown', 'relevant_facts': []}
     if not settings.llm_api_key and provider is None:
-        return with_serial({**base,'models':[],'status':'unknown','relevant_facts':[],
+        from app.form_profile import fallback
+        result=with_serial({**base,'models':[],'status':'unknown','relevant_facts':[],
                 'source':{'method':'analysis_unavailable','message_id':current['message_id']},
                 'topic_start_message_id':current['message_id'],'resolution_status':'unconfigured',
                 'reason':'未配置用于会话解析的模型。'})
+        return fallback(result,view['turns'][-1])
     encoded = json.dumps(inputs,ensure_ascii=False,sort_keys=True)
     key = hashlib.sha256(json.dumps([7,s.mailbox,view['thread_id'],email,settings.llm_provider,settings.llm_model,encoded]).encode()).hexdigest()
     def cached(row):
@@ -269,6 +271,9 @@ async def resolve(s, view, email, settings, provider=None):
                              'latest_message_id':current['message_id'],'message_ids':ids})
         value['status'] = 'comparison' if len(value['models'])>1 else 'identified' if value['models'] else 'unknown'
         value=with_serial(value)
+        if value.get('resolution_status')=='failed' and view.get('turns'):
+            from app.form_profile import fallback
+            value=fallback(value,view['turns'][-1])
         with s.db() as db:
             db.execute('UPDATE customer_inquiries SET value=?, revision=revision+1 WHERE mailbox=? AND thread_id=? AND email=? AND revision=?',
                        (json.dumps(value,ensure_ascii=False),s.mailbox,view['thread_id'],email,base['revision']))

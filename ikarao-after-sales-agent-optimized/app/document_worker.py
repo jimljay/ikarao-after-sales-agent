@@ -66,8 +66,8 @@ def run(command, data, timeout, env, cwd):
             raise TimeoutError('document process exited')
 
 
-def decode(data,filename,mime,preview=False,page=None):
-    operation = 'preview' if preview else 'read'
+def decode(data,filename,mime,preview=False,page=None,*,single_image=False):
+    operation = 'single_image' if single_image else 'preview' if preview else 'read'
     return _request(data, operation, filename, mime, page)
 
 
@@ -119,7 +119,7 @@ def child(folder):
         elif operation == 'preview':
             result = docs._preview_local(data, filename, mime, page)
         else:
-            result = docs._read_local(data, filename, mime)
+            result = docs._read_local(data, filename, mime, single_image=operation=='single_image')
         if isinstance(result,bytes):
             (folder/'result').write_bytes(b'B'+result)
             return

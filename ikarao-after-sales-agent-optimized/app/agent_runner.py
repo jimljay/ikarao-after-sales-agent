@@ -703,7 +703,7 @@ class AfterSalesAgentRunner:
         from app.sn_device import color_question
         color_relevant=color_question(focus.get('latest_customer_update') or subject)
         draft_inquiry={k:v for k,v in inquiry.items() if k not in
-                       {'history','resolution_key','fingerprint','prior_customer_message_ids','sn_color','sn_hints'}}
+                       {'history','resolution_key','fingerprint','prior_customer_message_ids','sn_color','sn_hints','form_sn_evidence'}}
         if inquiry.get('sn_hints') or inquiry.get('sn_conflict'):
             focus['serial_device']={k:inquiry.get(k) for k in ('models','sn_conflict','manual')}
             if color_relevant and not inquiry.get('sn_conflict'):

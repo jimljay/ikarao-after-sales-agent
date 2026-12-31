@@ -477,16 +477,23 @@ def _decode(data,filename,mime,preview=False,page=None):
         raise WorkerBusy('附件处理繁忙或超时，请稍后重试。') from None
 
 
-def read_document(data,filename,mime):
+def read_document(data,filename,mime,*,single_image=False):
+    if single_image:
+        try:
+            return worker.decode(data,filename,mime,single_image=True)
+        except (OSError,TimeoutError):
+            raise WorkerBusy('附件处理繁忙或超时，请稍后重试。') from None
     return _decode(data,filename,mime)
 
 
-def _read_local(data,filename,mime):
+def _read_local(data,filename,mime,*,single_image=False):
     ext=Path(filename).suffix.lower()
     if mime.startswith('image/') or ext in {'.jpg','.jpeg','.png','.webp','.tif','.tiff','.gif','.bmp'}:
         with _open_image(data) as image:
             _check_image_size(image)
-            count = _image_frame_count(image, MAX_PAGES)
+            if single_image and (image.format, mime) not in {('JPEG','image/jpeg'),('PNG','image/png')}:
+                raise DocumentError('表单图片的实际格式与声明不一致。')
+            count = _image_frame_count(image, 1 if single_image else MAX_PAGES)
             frames=[]
             for index in range(count):
                 if index:

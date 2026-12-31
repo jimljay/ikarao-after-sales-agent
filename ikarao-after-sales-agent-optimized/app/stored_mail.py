@@ -279,6 +279,14 @@ async def enrich_profile(archive):
         profiles = store()
         if profiles.mailbox!=archive.mailbox:
             return
+        from app import form_profile
+        if form_profile.gateway(turns[-1]):
+            outcome = await asyncio.to_thread(form_profile.refresh,archive,profiles,thread,turns[-1].get('id'),
+                                              apply=True,guard=mailboxes.recheck)
+            pending = pending or outcome in ('pending','retry','changed')
+            view = await asyncio.to_thread(current)
+            if not view:
+                return
         view = {**view,'attachment_readings':readings}
         options = dict(require_archived=True,archived_worker=True)
         activation = await asyncio.to_thread(company_device_lookup.lookup,profiles,view,email,**options)

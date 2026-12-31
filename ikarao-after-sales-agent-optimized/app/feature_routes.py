@@ -669,6 +669,7 @@ async def customer(thread_id:str):
     if activation.get('serial_number') and (activation['serial_number']!=profile['product_summary'].get('serial_number')
             or activation.get('message_id')!=inquiry.get('latest_message_id')):
         activation=lookup_status('unavailable','changed')
+    inquiry = {k:v for k,v in inquiry.items() if k!='form_sn_evidence'}
     response={'image_evidence':images,'shipment_channel':shipment,'activation':activation,'activation_queue':activation_pending.enabled(),'activation_open':stored_only,'phone_hit':None,'email':email,'profile':profile,'candidates':list(unique.values())[:100],'erp':erp,'inquiry':inquiry}
     # scoped_view has already verified each turn belongs to this customer.
     from app.email_parser import is_website_support_form

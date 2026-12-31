@@ -7,7 +7,9 @@ from urllib.parse import urlsplit
 from browser_fixture import synthetic_page
 from test_api import HEADERS
 from test_workbench import TestWorkbench
-from app import mail_sync
+from unittest.mock import patch
+from app import mail_sync, feature_routes, form_profile, document_reading
+from test_form_profile import BODY, BUYER, SN, PHONE, ORDER, raw, ocr
 
 
 def run(out):
@@ -23,7 +25,7 @@ def run(out):
     relay = 'Forms <no-reply@powerfulform.com>'
     customer = 'case03@example.test'
     subject = 'Amazon Product Support!'
-    body = 'Name: Sample Customer\nEmail: '+customer+'\nDescription Of Problem: There is no sound.'
+    body = BODY.replace(BUYER,customer)
     path = '/review/threads/case03/customer-profile'
     errors, outgoing, delayed = [], [], []
     fault = ''
@@ -32,9 +34,17 @@ def run(out):
         fx.setUp()
         stack.callback(fx.doCleanups)
         stack.callback(fx.tearDown)
-        turn = dict(id='message03',subject=subject,sender=relay,body=body,attachments=[])
+        turn = dict(id='message03',subject=subject,sender=relay,reply_to=customer,body=body,attachments=[])
         data = dict(fx.data,thread_id='case03',latest_customer_message_id=turn['id'],subject=subject,turns=[turn])
-        mail_sync.store().save(data,dict(reply_state='pending',customer=customer,latest_customer_message_id='message03'),[])
+        original = raw()
+        original['id']='case03'
+        original['messages'][0]['id']='message03'
+        original['messages'][0]['payload']['headers'][1]['value']=customer
+        archive = mail_sync.store()
+        archive.save(data,dict(reply_state='pending',customer=customer,latest_customer_message_id='message03'),[],original)
+        download=stack.enter_context(patch.object(form_profile,'download',return_value=(b'image','image/png')))
+        stack.enter_context(patch.object(document_reading,'read_document',return_value=ocr()))
+        assert form_profile.refresh(archive,feature_routes.store(),'case03','message03',apply=True,expected_order=ORDER)=='verified'
         page = stack.enter_context(synthetic_page(out,viewport={'width':1440,'height':900}))
         page.on('pageerror',lambda e:errors.append(str(e)))
         page.set_default_timeout(6000)
@@ -74,6 +84,10 @@ def run(out):
         loc('[data-id="case03"]').click()
         page.wait_for_function("selected?.thread_id==='case03'&&!selected.fromList&&document.querySelector('#customer-profile-panel').getAttribute('aria-busy')==='false'&&(document.querySelector('#profile-email').textContent||document.querySelector('#customer-error').textContent)")
         assert edit.is_visible(),loc('#customer-error').inner_text()
+        values=loc('#customer-profile-view').inner_text()
+        assert all(value in values for value in (SN,PHONE,ORDER)),values
+        assert 'Shell S1' in loc('#customer-profile-panel').inner_text()
+        download.assert_called_once()
         loc('#editor').fill('Keep this unsaved reply.')
         edit.click()
         loc('#customer-phone').fill('202-555-0103')
