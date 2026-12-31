@@ -221,7 +221,7 @@ with ExitStack() as stack:
     assert row(0).bounding_box()['height']==112
     page.screenshot(path=out/'mixed.png')
     time_sort=page.locator('#mail-sort')
-    urgency=page.get_by_role('switch',name='紧急优先')
+    urgency=page.get_by_role('switch',name='紧急排序')
     newest=page.locator('#draft-list .draft').evaluate_all('(nodes)=>nodes.map(n=>n.dataset.key)')
     def ordering():
         until('!paging')
@@ -444,17 +444,13 @@ with ExitStack() as stack:
     page.click('#new-mail')
     assert page.input_value('#write-channel')==second['id'] and page.input_value('#write-body')=='Separate outgoing note'
     page.click('#write-close')
-    page.click('[data-filter="ready"]')
-    until("!document.querySelector('#draft-list .draft') && document.querySelector('#list-state').textContent.includes('已同步')")
-    page.click('[data-filter="attention"]')
-    until("document.querySelectorAll('#draft-list .draft').length===1")
+    assert page.locator('[data-filter]').count()==0
     starts=len(prepare_languages)
     for control in (time_sort,urgency,urgency,time_sort):
         control.click()
         assert len(ordering())==1 and page.input_value('#mail-source-filter')==second['id']
-        assert page.locator('[data-filter="attention"]').evaluate("b=>b.classList.contains('active')")
     assert len(prepare_languages)==starts
-    print('PASS Source plus draft filters, empty mirror count explanation, independent new composer retained')
+    print('PASS Source selection, priority sorting, independent new composer retained')
     page.click('[data-tab="archive"]')
     until("document.querySelector('#history-export-count').textContent.includes('可导出')")
     assert ('GET','/review/mailbox/export-count',second['id']) in traffic
@@ -533,7 +529,7 @@ with ExitStack() as stack:
         assert res.status_code==200,res.text
     page.fill('#search','timing-')
     until("!paging&&rows.length===4")
-    page.get_by_role('switch',name='紧急优先').click()
+    page.get_by_role('switch',name='紧急排序').click()
     until("!paging&&rows.map(r=>r.thread_id).join(',')==='timing-soon,timing-follow,timing-original,timing-unknown'")
     assert page.locator('#draft-list .business-priority').all_text_contents()==['优先级 4/5']*4
     assert not errors,errors

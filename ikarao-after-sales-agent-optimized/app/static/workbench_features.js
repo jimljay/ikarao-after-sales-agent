@@ -1456,7 +1456,7 @@ mailboxChooser=()=>{
     if(previous!=='all'&&!available.some(b=>b.id===previous))source.add(new Option('原邮箱不可用',previous));
     source.value=previous;source.dataset.initialized='1';
     source.classList.remove('hidden');select.classList.add('hidden');
-    $('mailbox').classList.remove('hidden');$('mailbox').textContent='统一收件箱';
+    $('mailbox').classList.add('hidden');
   }
   $('new-mail').disabled=isUnified()?!available.length:!ready;
   if(!ready){
